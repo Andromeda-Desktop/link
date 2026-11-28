@@ -5,6 +5,7 @@
 #include "render/scene/node.h"
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -90,8 +91,14 @@ namespace linkapp {
     float m_yaw = 0.0F;
     float m_pitch = 0.0F;
     float m_zoom = 1.0F;
+    // The Hero turn by hand: Drag follows the pointer, Spin carries the last drag speed on and slows (as the phone).
+    enum class Hand : std::uint8_t { Idle, Drag, Spin };
+    Hand m_hand = Hand::Idle;
     std::array<float, 2> m_dragAt{};
-    bool m_dragging = false;
+    std::chrono::steady_clock::time_point m_movedAt; // the last drag motion that moved
+    std::array<float, 2> m_turnPerMs{}; // yaw and pitch rad per ms of the last drag motion
+    void press(bool down);
+    void spin();
     SkyLife m_life = SkyLife::Still;
     std::uint32_t m_loop = 0;     // AnimationManager id while the life loop runs
     float m_loopStart = 0.0F;     // seconds of life before the current loop cycle

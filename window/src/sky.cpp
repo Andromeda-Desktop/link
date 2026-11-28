@@ -37,8 +37,13 @@ namespace linkapp {
     constexpr float kZoomStep = 0.1F;
     constexpr float kDistMin = 1.6F;
     constexpr float kDistMax = 6.0F;
-    // A wheel zoom counts as moving until the wheel rests this long; then the points redraw in full.
-    constexpr float kWheelRestMs = 160.0F;
+    // After a drag the turn keeps its speed, times kSpinDecay per 60 Hz frame, until it is below kSpinMin rad per frame
+    // (GalaxyView.kt SPIN_DECAY, SPIN_MIN).
+    constexpr float kFrameMs = 1000.0F / 60.0F;
+    constexpr float kSpinDecay = 0.93F;
+    constexpr float kSpinMin = 2e-5F;
+    // A drag that rests this long before its release does not spin (as ScrollView's fling).
+    constexpr std::chrono::milliseconds kSpinRest{80};
     // A star this close above the sky's bottom hides its leader (the sheet covers it).
     constexpr float kLeaderFloor = 30.0F;
     // A leader meets its card this far below the card's top at most (the card's first line).
@@ -182,38 +187,43 @@ namespace linkapp {
     m_galaxy = static_cast<GalaxyNode*>(layer->addChild(std::move(galaxy)));
 
     std::unique_ptr<InputArea> drag;
+    // The drag's input area goes with the old layer, and its release never comes.
+    if (m_hand == Hand::Drag) {
+      m_turnPerMs = {};
+      press(false);
+    }
     if (look.mode == SkyMode::Hero) {
       auto area = ui::inputArea({.width = width, .height = std::max(0.0F, height - top)});
       area->setPosition(0.0F, top);
       area->setOnPress([this](const InputArea::PointerData& data) {
-        m_dragging = data.pressed;
         m_dragAt = {data.sceneX, data.sceneY};
-        if (m_galaxy != nullptr) m_galaxy->setMoving(m_dragging || m_morph.has_value());
+        press(data.pressed);
       });
       area->setOnMotion([this](const InputArea::PointerData& data) {
-        if (!m_dragging) return;
+        if (m_hand != Hand::Drag) return;
         const float dx = (data.sceneX - m_dragAt[0]) / m_scale;
         const float dy = (data.sceneY - m_dragAt[1]) / m_scale;
+        if (dx == 0.0F && dy == 0.0F) return;
         m_dragAt = {data.sceneX, data.sceneY};
-        m_yaw -= dx * kYawPerPx;
-        m_pitch = std::clamp(kHero.pitch + m_pitch + dy * kPitchPerPx, kPitchMin, kPitchMax) - kHero.pitch;
+        const float yaw = -dx * kYawPerPx;
+        const float pitch = std::clamp(kHero.pitch + m_pitch + dy * kPitchPerPx, kPitchMin, kPitchMax) - kHero.pitch - m_pitch;
+        const auto now = std::chrono::steady_clock::now();
+        const float dt = std::max(std::chrono::duration<float, std::milli>(now - m_movedAt).count(), 1.0F);
+        m_movedAt = now;
+        m_turnPerMs = {yaw / dt, pitch / dt};
+        m_yaw += yaw;
+        m_pitch += pitch;
         applyCamera();
       });
       area->setOnCancel([this] {
-        m_dragging = false;
-        if (m_galaxy != nullptr) m_galaxy->setMoving(m_morph.has_value());
+        m_turnPerMs = {};
+        press(false);
       });
       area->setOnAxisHandler([this](const InputArea::PointerData& data) {
         const float steps = data.scrollSteps();
         if (steps == 0.0F) return true;
         m_zoom = std::clamp(m_zoom * std::exp(steps * kZoomStep), kDistMin / kHero.dist, kDistMax / kHero.dist);
-        if (m_galaxy != nullptr) m_galaxy->setMoving(true);
         applyCamera();
-        AnimationManager& animations = m_window.animations();
-        animations.cancelForOwner(&m_zoom);
-        animations.animateTimer(0.0F, 1.0F, kWheelRestMs, Easing::Linear, [](float) {}, [this] {
-          if (m_galaxy != nullptr && !m_dragging && !m_morph) m_galaxy->setMoving(false);
-        }, &m_zoom);
         return true;
       });
       drag = std::move(area);
@@ -269,6 +279,39 @@ namespace linkapp {
     endMorph();
   }
 
+  // The only change of m_hand: a press stops a spin and drags; a release spins when the drag was still moving.
+  void Sky::press(bool down) {
+    m_window.animations().cancelForOwner(&m_hand);
+    if (down) {
+      m_hand = Hand::Drag;
+      m_movedAt = std::chrono::steady_clock::now();
+      m_turnPerMs = {};
+      return;
+    }
+    const bool moving = m_hand == Hand::Drag && std::chrono::steady_clock::now() - m_movedAt < kSpinRest
+                        && (std::abs(m_turnPerMs[0]) + std::abs(m_turnPerMs[1])) * kFrameMs > kSpinMin && motionAllowed();
+    m_hand = moving ? Hand::Spin : Hand::Idle;
+    if (moving) spin();
+  }
+
+  // The turn left after f frames of decay d is v (1 - d^f) / (1 - d); it ends when v d^f is below kSpinMin.
+  void Sky::spin() {
+    const float v = (std::abs(m_turnPerMs[0]) + std::abs(m_turnPerMs[1])) * kFrameMs;
+    const float frames = std::log(kSpinMin / v) / std::log(kSpinDecay);
+    const std::array<float, 2> perFrame{m_turnPerMs[0] * kFrameMs, m_turnPerMs[1] * kFrameMs};
+    const float startYaw = m_yaw;
+    const float startPitch = m_pitch;
+    m_window.animations().animateTimer(
+        0.0F, frames, frames * kFrameMs, Easing::Linear,
+        [this, perFrame, startYaw, startPitch](float f) {
+          const float carried = (1.0F - std::pow(kSpinDecay, f)) / (1.0F - kSpinDecay);
+          m_yaw = startYaw + perFrame[0] * carried;
+          m_pitch = std::clamp(kHero.pitch + startPitch + perFrame[1] * carried, kPitchMin, kPitchMax) - kHero.pitch;
+          applyCamera();
+        },
+        [this] { m_hand = Hand::Idle; }, &m_hand);
+  }
+
   void Sky::startMorph() {
     AnimationManager& animations = m_window.animations();
     animations.cancelForOwner(&m_morph);
@@ -298,7 +341,6 @@ namespace linkapp {
     const float e = m_morph ? m_morph->eased : 1.0F;
     const float height = m_morph ? m_morph->fromHeight + (m_height - m_morph->fromHeight) * e : m_height;
     m_galaxy->setFrameSize(m_layer->width(), height);
-    m_galaxy->setMoving(m_morph.has_value() || m_dragging);
     m_galaxy->setCamera(camera());
     // Only Hero and Band morph: the scrim fades in toward Band and out toward Hero.
     const float scrim = m_look.mode == SkyMode::Band ? e : m_morph ? 1.0F - e : 0.0F;
