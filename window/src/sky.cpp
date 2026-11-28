@@ -181,6 +181,7 @@ namespace linkapp {
     galaxy->setLife({.angle = m_angle, .glow = 1.0F});
     m_galaxy = static_cast<GalaxyNode*>(layer->addChild(std::move(galaxy)));
 
+    std::unique_ptr<InputArea> drag;
     if (look.mode == SkyMode::Hero) {
       auto area = ui::inputArea({.width = width, .height = std::max(0.0F, height - top)});
       area->setPosition(0.0F, top);
@@ -215,7 +216,7 @@ namespace linkapp {
         }, &m_zoom);
         return true;
       });
-      layer->addChild(std::move(area));
+      drag = std::move(area);
     }
 
     m_anchors = std::move(anchors);
@@ -233,9 +234,16 @@ namespace linkapp {
 
     if (front != nullptr) {
       front->setSize(width, height);
-      front->setPosition(0.0F, 0.0F);
-      layer->front = layer->addChild(std::move(front));
+      if (drag != nullptr) {
+        // The front is the drag area's child: a hit on its empty space falls to the drag.
+        front->setPosition(0.0F, -drag->y());
+        layer->front = drag->addChild(std::move(front));
+      } else {
+        front->setPosition(0.0F, 0.0F);
+        layer->front = layer->addChild(std::move(front));
+      }
     }
+    if (drag != nullptr) layer->addChild(std::move(drag));
     layer->buttons = layer->addChild(m_window.buildWindowButtons());
     if (m_life != SkyLife::Still && m_loop == 0) startLoop();
     const auto morphs = [](SkyMode mode) { return mode == SkyMode::Hero || mode == SkyMode::Band; };
