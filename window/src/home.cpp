@@ -538,7 +538,9 @@ namespace linkapp {
     system(phone.wifi, "link.home.wifi", "wifi", "set-wifi", "wifi");
     system(phone.bluetooth, "link.home.bluetooth", "bluetooth", "set-bluetooth", "bluetooth");
     system(phone.torch, "link.home.torch", "bulb", "set-torch", "");
-    sw->addChild(capsule(i18n::tr("link.home.find"), "bell-ringing", false, chip, s, [this, pid] { m_client->ring(pid); }, !away));
+    const bool ringing = m_client->ringing(pid);
+    sw->addChild(capsule(i18n::tr(ringing ? "link.home.find-stop" : "link.home.find"), "bell-ringing", ringing, chip, s, [this, pid, ringing] { m_client->ring(pid, !ringing); },
+                         !away));
     id->addChild(std::move(sw));
     return id;
   }
@@ -743,6 +745,7 @@ namespace linkapp {
     auto waiting = column(i18n::tr("link.home.waiting", "count", items.size()), widths[1], std::move(seeAll));
     // Wide, the sheet keeps its height and a card that would not fit whole is left out; narrow, the sheet grows.
     float room = height - grid->paddingTop() - waiting->measure(renderer, LayoutConstraints::available(widths[1], 1.0e6F)).height;
+    if (items.empty()) waiting->addChild(emptyState("bell", i18n::tr("link.waiting.empty-title"), i18n::tr("link.waiting.empty-body"), s));
     const int shown = std::min(kHomeWaiting, static_cast<int>(items.size()));
     for (int i = 0; i < shown; ++i) {
       const FeedItem& item = items[static_cast<std::size_t>(i)];

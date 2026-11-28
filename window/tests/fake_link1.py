@@ -210,6 +210,8 @@ def stream_mirror(sock, codec="h264"):
 
 def call(_conn, _sender, _path, _iface, method, params, invocation):
     print("call", method, params, flush=True)
+    if method == "Ring":
+        GLib.timeout_add(100, lambda: emit("PhoneRinging", "(sb)", params[0], params[1]) and False)
     if method == "CallAction" and params[1] == "decline":
         GLib.timeout_add(100, lambda: emit("Call", "(sssss)", params[0], "idle", "", "", "") and False)
     if method in ("OpenMirror", "OpenMirrorWith"):

@@ -208,6 +208,7 @@
     "vibrate": "Vibrate",
     "silent": "Silent",
     "find": "Find phone",
+    "find-stop": "Stop ringing",
     "lock-tip": "Link reaches the phone over {transport}",
     "use-here": "Use the phone here",
     "webcam": "Webcam",

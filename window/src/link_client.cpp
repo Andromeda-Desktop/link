@@ -131,6 +131,11 @@ namespace linkapp {
           call.app = app;
           changed();
         });
+    m_proxy->uponSignal("PhoneRinging").onInterface(kInterface).call([this](const std::string& device, bool on) {
+      const auto phone = std::ranges::find(m_phones, device, &Phone::id);
+      if (on && (phone == m_phones.end() || !phone->connected)) return;
+      if (on ? m_ringing.insert(device).second : m_ringing.erase(device) > 0) changed();
+    });
     m_proxy->uponSignal("HotspotRequested")
         .onInterface(kInterface)
         .call([this](const std::string& device, const std::string& ssid) {
@@ -253,6 +258,7 @@ namespace linkapp {
           m_phones.clear();
           if (error.has_value()) {
             m_phoneCalls.clear();
+            m_ringing.clear();
             kLog.debug("link unavailable: {}", error->getMessage());
             changed();
             return;
@@ -314,6 +320,10 @@ namespace linkapp {
           // A phone that left takes its call with it: no idle Call comes for it.
           std::erase_if(m_phoneCalls, [this](const auto& entry) {
             const auto phone = std::ranges::find(m_phones, entry.first, &Phone::id);
+            return phone == m_phones.end() || !phone->connected;
+          });
+          std::erase_if(m_ringing, [this](const std::string& id) {
+            const auto phone = std::ranges::find(m_phones, id, &Phone::id);
             return phone == m_phones.end() || !phone->connected;
           });
           // Missed calls of the last day; the Calls page holds the rest.
@@ -1306,8 +1316,10 @@ namespace linkapp {
         });
   }
 
-  void LinkClient::ring(const std::string& deviceId) {
-    m_proxy->callMethodAsync("Ring").onInterface(kInterface).withArguments(deviceId, true)
+  bool LinkClient::ringing(const std::string& deviceId) const { return m_ringing.contains(deviceId); }
+
+  void LinkClient::ring(const std::string& deviceId, bool on) {
+    m_proxy->callMethodAsync("Ring").onInterface(kInterface).withArguments(deviceId, on)
         .uponReplyInvoke([](std::optional<bus::Error> error) {
           if (error) kLog.warn("Ring: {}", error->getMessage());
         });

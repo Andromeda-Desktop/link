@@ -145,7 +145,9 @@ namespace linkapp {
     void connect(const std::string& deviceId);
     // Ends the phone's session and refuses it until connect(); it stays paired.
     void disconnect(const std::string& deviceId);
-    void ring(const std::string& deviceId);
+    // Starts or stops Find phone; ringing() follows the phone's PhoneRinging reports.
+    void ring(const std::string& deviceId, bool on);
+    [[nodiscard]] bool ringing(const std::string& deviceId) const;
     // The call on a connected phone, or null.
     [[nodiscard]] const PhoneCall* call(const std::string& deviceId) const;
     // CallAction: "mute" silences the ringer until the call ends; "decline" ends a ringing or active call.
@@ -260,6 +262,7 @@ namespace linkapp {
     std::uint64_t m_nearbyApplied = 0;
     std::vector<CallEntry> m_calls;
     std::map<std::string, PhoneCall> m_phoneCalls; // by device id; only connected phones
+    std::set<std::string> m_ringing;               // connected phones that report Find phone ringing
     CallLog m_callLog = CallLog::Ready;
     std::set<std::string> m_dismissed; // missed calls the user cleared; Calls keeps reporting them
   };
