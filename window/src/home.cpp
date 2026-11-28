@@ -14,6 +14,7 @@
 #include "ui/controls/segmented.h"
 #include "ui/controls/slider.h"
 #include "ui/style.h"
+#include "render/animation/motion_service.h"
 
 #include <algorithm>
 #include <format>
@@ -219,6 +220,8 @@ namespace linkapp {
       m_sky->hide();
       return pageBody(renderer, width, height);
     }
+    m_window->animations().cancelForOwner(&m_bandPage);
+    const std::optional<Page> lastBand = std::exchange(m_bandPage, std::nullopt);
     const Presence presence = m_client->presence();
     if (m_page == Page::Home && !pairShown()) return home(renderer, width, height);
     if (presence.kind == Presence::Kind::NotPaired || pairShown()) {
@@ -250,11 +253,18 @@ namespace linkapp {
     const float bodyWidth = std::max(0.0F, width - 2.0F * margin - 2.0F * padH);
     const float bodyHeight = std::max(0.0F, sheetHeight - padTop - padH);
     auto sheet = sheetPlane(width - 2.0F * margin, sheetHeight, false);
+    Node* body = nullptr;
     if (splitPage()) {
-      sheet->addChild(pageBody(renderer, width - 2.0F * margin, sheetHeight));
+      body = sheet->addChild(pageBody(renderer, width - 2.0F * margin, sheetHeight));
     } else {
       sheet->setPadding(padTop, padH, padH, padH);
-      sheet->addChild(pageBody(renderer, bodyWidth, bodyHeight));
+      body = sheet->addChild(pageBody(renderer, bodyWidth, bodyHeight));
+    }
+    m_bandPage = m_page;
+    if (lastBand && *lastBand != m_page && MotionService::instance().enabled() && !MotionService::instance().reduced()) {
+      body->setOpacity(0.0F);
+      m_window->animations().animateTimer(0.0F, 1.0F, static_cast<float>(Tokens::componentLinkFadeMs), Easing::EaseOutQuad,
+                                          [body](float e) { body->setOpacity(e); }, {}, &m_bandPage);
     }
     m_sky->setFollower(column->addChild(sheetHolder(std::move(sheet), width, sheetHeight, overlap, height, s)));
     return column;

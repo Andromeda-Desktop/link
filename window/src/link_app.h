@@ -428,6 +428,7 @@ namespace linkapp {
     std::optional<std::uint64_t> m_call; // the call whose contact Calls shows (CallAdapter key); the newest when unset
     AppWindow* m_window = nullptr;
     std::unique_ptr<Sky> m_sky;
+    std::optional<Page> m_bandPage; // the Band page last built; another one fades its body in
     ScrollViewState m_homeScroll;
     struct LiveView {
       ProgressBar* seek = nullptr;
