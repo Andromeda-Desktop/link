@@ -1,0 +1,38 @@
+# Releases main's head once its CI passed (tools/release-ready.sh): it pushes the next tag and starts release.yml on
+# it. A tag the workflow token pushes starts no workflow, so this dispatches the release itself.
+name: auto-release
+on:
+  push:
+    branches: [main]
+  workflow_run:
+    workflows: [window, windows]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: auto-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          # The push's CI runs start with it; the wait lets them be listed before the check below reads them.
+          [[ $EVENT != push ]] || sleep 30
+          sha=$(git rev-parse HEAD)
+          tag=$(tools/release-ready.sh "$sha") || exit 0
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$sha" > /dev/null
+          gh workflow run release.yml -R "$GITHUB_REPOSITORY" --ref "$tag"
+          echo "release $tag at $sha" >> "$GITHUB_STEP_SUMMARY"

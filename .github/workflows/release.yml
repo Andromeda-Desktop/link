@@ -1,5 +1,6 @@
-# A tag v* builds every Link package and publishes them as one GitHub release: the Android APK, Ubuntu .debs,
-# Fedora RPMs, Arch packages, the Link window package for each of them, and the macOS app zip. Secrets:
+# A tag v* (pushed, or a dispatch on the tag by auto-release.yml) builds every Link package and publishes them as one
+# GitHub release: the Android APK, Ubuntu .debs, Fedora RPMs, Arch packages, the Link window package for each of them,
+# and the macOS app zip. Secrets:
 # LINK_KEYSTORE_BASE64, LINK_KEYSTORE_PASSWORD, and LINK_KEY_ALIAS for the APK; without them the APK is unsigned.
 name: release
 on:
@@ -132,12 +133,12 @@ jobs:
             dist/**/*.pkg.tar.zst
             dist/**/*.zip
           generate_release_notes: true
-          draft: ${{ github.event_name == 'workflow_dispatch' }}
+          draft: ${{ github.ref_type != 'tag' }}
 
   # andromeda-link-bin on the AUR follows each published release. Secret: AUR_SSH_KEY, the AUR account's private key.
   aur:
     needs: publish
-    if: github.event_name == 'push'
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     # Without the key the release still publishes; the AUR package waits for the next tag.
     env: { AUR_KEY: "${{ secrets.AUR_SSH_KEY }}" }
