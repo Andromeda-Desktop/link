@@ -32,7 +32,8 @@ jobs:
           # The push's CI runs start with it; the wait lets them be listed before the check below reads them.
           [[ $EVENT != push ]] || sleep 30
           sha=$(git rev-parse HEAD)
-          tag=$(tools/release-ready.sh "$sha") || exit 0
+          tag=$(tools/release-ready.sh "$sha")
+          [[ -n $tag ]] || exit 0
           gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$sha" > /dev/null
           gh workflow run release.yml -R "$GITHUB_REPOSITORY" --ref "$tag"
           echo "release $tag at $sha" >> "$GITHUB_STEP_SUMMARY"

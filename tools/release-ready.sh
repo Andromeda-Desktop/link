@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
-# Whether main's commit SHA is due for an automatic release: prints the next tag (exit 0), or exits 1 with the reason
-# on stderr. It is due when it is main's head, every CI workflow its push started has passed, and shipped files changed
-# since the last tag v*. The next tag raises the patch number. auto-release.yml asks on each push to main and each CI
-# run that ends on main, so the last CI run to pass starts the release; a push that starts no CI releases at once.
+# Whether main's commit SHA is due for an automatic release: it prints the next tag when due, else nothing (the reason
+# on stderr); an error fails it. It is due when it is main's head, every CI workflow its push started has passed, and
+# shipped files changed since the last tag v*. The next tag raises the patch number. auto-release.yml asks on each push
+# to main and each CI run that ends on main, so the last CI run to pass starts the release; a push that starts no CI
+# releases at once.
 #   tools/release-ready.sh SHA
 set -euo pipefail
 sha=$1
 cd "$(dirname "$0")/.."
 no() {
   echo "release-ready: $*" >&2
-  exit 1
+  exit 0
 }
 head=$(git ls-remote origin refs/heads/main | cut -f1)
 [[ $head == "$sha" ]] || no "$sha is not main's head $head"
