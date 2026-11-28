@@ -443,6 +443,8 @@ namespace linkapp {
     AsyncTextureCache m_viewCache;    // decodes off the UI thread: the viewer's full-size photo, the live card's art
     std::unique_ptr<desk::FileChooser> m_chooser;
     Page m_page = Page::Home;
+    ColorScheme m_scheme = ColorScheme::System; // saved in the state dir file appearance
+    void setScheme(ColorScheme scheme);
     float m_scale = 1.0F;
     Renderer* m_renderer = nullptr;   // the window's, from the last content build
     TextureHandle m_mirrorTexture;    // owned here; the video Image shows it without owning it

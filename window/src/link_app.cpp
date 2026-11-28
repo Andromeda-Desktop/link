@@ -894,6 +894,16 @@ namespace linkapp {
         [this] { m_window->dismissSheet(); });
   }
 
+  namespace {
+    std::filesystem::path schemeFile() { return std::filesystem::path(g_get_user_state_dir()) / "andromeda" / "link-app" / "appearance"; }
+  } // namespace
+
+  void LinkApp::setScheme(ColorScheme scheme) {
+    m_scheme = scheme;
+    andromeda::writeFileAsync(schemeFile(), scheme == ColorScheme::Light ? "light\n" : scheme == ColorScheme::Dark ? "dark\n" : "system\n");
+    setColorScheme(scheme);
+  }
+
   AppWindow& LinkApp::createWindow() {
     AppWindow& window = addWindow({.appId = info().id, .title = i18n::tr("link.pages.waiting"), .width = 1280, .height = 800, .minWidth = 760,
                                    .sidebarWidth = Tokens::componentSidebarWidth,
@@ -902,6 +912,10 @@ namespace linkapp {
     // The sky reaches the window's top: no header, the sky holds the window buttons.
     window.setContentCards(true);
     if (m_client == nullptr) {
+      std::string saved;
+      std::getline(std::ifstream(schemeFile()), saved);
+      m_scheme = saved == "light" ? ColorScheme::Light : saved == "dark" ? ColorScheme::Dark : ColorScheme::System;
+      setColorScheme(m_scheme);
       m_client = std::make_unique<LinkClient>([this](const std::vector<std::string>& paths) { showInFolder(paths); });
       const FeedAdapter::Hooks hooks{.textTo =
                                          [this](const std::string& number) {

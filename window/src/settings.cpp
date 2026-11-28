@@ -7,6 +7,7 @@
 #include "ui/builders.h"
 #include "ui/controls/flex.h"
 #include "ui/controls/input.h"
+#include "ui/controls/segmented.h"
 #include "ui/style.h"
 
 #include <algorithm>
@@ -441,6 +442,17 @@ namespace linkapp {
                toggle(desk.nearbyVisible, [this](bool on) { m_client->setNearbyVisible(on); }), s);
     settingRow(*deskCard, "share", i18n::tr("link.settings.localsend"), i18n::tr("link.settings.localsend-hint"),
                toggle(desk.localSendVisible, [this](bool on) { m_client->setLocalSendVisible(on); }), s);
+    settingRow(*deskCard, "palette", i18n::tr("link.settings.appearance"), {},
+               ui::segmented({.options = std::vector<ui::SegmentedOption>{{.label = i18n::tr("link.settings.scheme-system")},
+                                                                          {.label = i18n::tr("link.settings.scheme-light")},
+                                                                          {.label = i18n::tr("link.settings.scheme-dark")}},
+                              .selectedIndex = static_cast<std::size_t>(m_scheme), .scale = s, .surfaceRole = ColorRole::Card,
+                              .onChange = [this](std::size_t i) { setScheme(static_cast<ColorScheme>(i)); },
+                              .configure = [](Segmented& seg) {
+                                seg.setThumbRoles(ColorRole::Label1, ColorRole::View);
+                                seg.setSurfaceStroke(ColorRole::Separator);
+                              }}),
+               s);
     right->addChild(std::move(deskCard));
 
     right->addChild(sectionHead(i18n::tr("link.settings.paired"), s));
