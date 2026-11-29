@@ -418,6 +418,8 @@
     "input-blocked-hint": "The desktop session cannot take input from the phone",
     "input-blocked-title": "Touchpad and keyboard do not work in this session",
     "input-hint": "Touchpad and keyboard",
+    "terminal": "Use the terminal",
+    "terminal-hint": "View, type in, open and close terminal sessions",
     "localsend": "Visible to LocalSend",
     "localsend-hint": "Receive files from LocalSend apps on this network",
     "appearance": "Appearance",

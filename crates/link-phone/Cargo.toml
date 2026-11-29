@@ -11,6 +11,7 @@ name = "andromeda-link-phone"
 path = "src/main.rs"
 
 [dependencies]
+andromeda-ptyd-proto.workspace = true
 link-core.workspace = true
 anyhow.workspace = true
 base64.workspace = true

@@ -394,6 +394,7 @@ namespace linkapp {
                              .nearby = granted("nearby"), .commands = granted("commands"),
                              .files = granted("files"), .media = granted("media"), .input = granted("input"),
                              .system = granted("system"), .ring = granted("ring"), .calls = granted("calls"),
+                             .terminal = granted("terminal"),
                              .autoAccept = std::ranges::contains(property<std::vector<std::string>>(props, "AutoAccept"), phone),
                              .notificationsOff = std::ranges::contains(property<std::vector<std::string>>(props, "NotificationsOff"), phone),
                              .inputBlocked = granted("input") && !std::ranges::contains(

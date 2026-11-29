@@ -184,6 +184,7 @@ namespace linkapp {
     bool system = false;
     bool ring = false;
     bool calls = false;
+    bool terminal = false;       // grant "terminal": view and type in Andromeda Terminal sessions
     bool autoAccept = false;
     bool notificationsOff = false; // Link1 NotificationsOff: the phone's notification access is off
     bool inputBlocked = false;     // grant "input" held, but SessionCapabilities lacks "input"

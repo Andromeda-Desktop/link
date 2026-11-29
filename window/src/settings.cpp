@@ -382,6 +382,7 @@ namespace linkapp {
       settingRow(*may, "alert-triangle", i18n::tr("link.settings.input-blocked-title"), i18n::tr("link.settings.input-blocked-hint"), nullptr, s);
     }
     grant(*may, "hand-click", "link.settings.input", "link.settings.input-hint", phone.input, "input");
+    grant(*may, "prompt", "link.settings.terminal", "link.settings.terminal-hint", phone.terminal, "terminal");
     grant(*may, "player-play", "link.settings.media", "link.settings.media-hint", phone.media, "media");
     grant(*may, "adjustments", "link.settings.system", "link.settings.system-hint", phone.system, "system");
     grant(*may, "bell-ringing", "link.settings.ring", "link.settings.ring-hint", phone.ring, "ring");

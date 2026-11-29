@@ -14,6 +14,7 @@ mod notify;
 mod status;
 mod system;
 mod telephony;
+mod term;
 mod transfer;
 
 pub use clip::*;
@@ -24,6 +25,7 @@ pub use notify::*;
 pub use status::*;
 pub use system::*;
 pub use telephony::*;
+pub use term::*;
 pub use transfer::*;
 
 pub const MAX_NAME_LEN: usize = 64;
@@ -160,6 +162,9 @@ pub const PHONE_TOGGLES: &str = "feature:phone-toggles";
 /// A desktop's hello carries this when its `status` takes `wifi`, `bluetooth` and `torch`; older desktops close a
 /// session on the fields.
 pub const STATUS_TOGGLES: &str = "feature:status-toggles";
+
+/// A desktop's hello carries this when it takes `term-up`; older desktops close a session on the type.
+pub const TERMINAL: &str = "feature:terminal";
 
 /// The address in a `bt:` entry, upper-case, or None when `entry` is not one.
 pub fn bluetooth_address(entry: &str) -> Option<String> {
@@ -450,8 +455,8 @@ pub const PRESENTING: &str = "feature:presenting";
 pub const CAPABILITIES: &str = "feature:capabilities";
 
 /// Desktop to phone, on connect and after each change: what the desktop's session can do now, so the phone hides
-/// the rest. Known entries: [`CAN_CLIPBOARD`], [`CAN_INPUT`], [`CAN_NOTIFICATIONS`], [`CAN_VOLUME`]; a phone skips
-/// others.
+/// the rest. Known entries: [`CAN_CLIPBOARD`], [`CAN_INPUT`], [`CAN_NOTIFICATIONS`], [`CAN_VOLUME`], [`CAN_SCREEN`],
+/// [`CAN_CONTROL`], [`CAN_TERMINAL`]; a phone skips others.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Capabilities {
@@ -466,6 +471,8 @@ pub const CAN_VOLUME: &str = "volume";
 pub const CAN_SCREEN: &str = "screen";
 /// Per phone: the desktop granted it "Control system", so the phone obeys the desktop's commands.
 pub const CAN_CONTROL: &str = "control";
+/// Per phone: the desktop granted it the terminal, so `term-up` reaches andromeda-ptyd.
+pub const CAN_TERMINAL: &str = "terminal";
 pub const MAX_CAPABILITIES: usize = 16;
 pub const MAX_CAPABILITY_LEN: usize = 32;
 
@@ -667,6 +674,10 @@ pub enum Message {
     RemoteInput(RemoteInput),
     Commands(Commands),
     RunCommand(RunCommand),
+    TermUp(TermUp),
+    /// The first frame of the stream that carries andromeda-ptyd frames to the phone.
+    TermStream(TermStream),
+    TermClosed(TermClosed),
     Ping(Ping),
     Heartbeat(Heartbeat),
     HeartbeatAck(HeartbeatAck),
@@ -776,6 +787,9 @@ impl Message {
             Self::RemoteInput(_) => "remote-input",
             Self::Commands(_) => "commands",
             Self::RunCommand(_) => "run-command",
+            Self::TermUp(_) => "term-up",
+            Self::TermStream(_) => "term-stream",
+            Self::TermClosed(_) => "term-closed",
             Self::Ping(_) => "ping",
             Self::Heartbeat(_) => "heartbeat",
             Self::HeartbeatAck(_) => "heartbeat-ack",
@@ -788,6 +802,7 @@ impl Message {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "one arm per message type")]
     fn body(&self) -> Result<Value, ciborium::value::Error> {
         match self {
             Self::Hello(body) => Value::serialized(body),
@@ -877,6 +892,9 @@ impl Message {
             Self::RemoteInput(body) => Value::serialized(body),
             Self::Commands(body) => Value::serialized(body),
             Self::RunCommand(body) => Value::serialized(body),
+            Self::TermUp(body) => Value::serialized(body),
+            Self::TermStream(body) => Value::serialized(body),
+            Self::TermClosed(body) => Value::serialized(body),
             Self::Ping(body) => Value::serialized(body),
             Self::Heartbeat(body) => Value::serialized(body),
             Self::HeartbeatAck(body) => Value::serialized(body),
@@ -1034,6 +1052,9 @@ impl Message {
             "remote-input" => Self::RemoteInput(body.deserialized()?),
             "commands" => Self::Commands(body.deserialized()?),
             "run-command" => Self::RunCommand(body.deserialized()?),
+            "term-up" => Self::TermUp(body.deserialized()?),
+            "term-stream" => Self::TermStream(body.deserialized()?),
+            "term-closed" => Self::TermClosed(body.deserialized()?),
             "ping" => Self::Ping(body.deserialized()?),
             "heartbeat" => Self::Heartbeat(body.deserialized()?),
             "heartbeat-ack" => Self::HeartbeatAck(body.deserialized()?),
@@ -1089,6 +1110,8 @@ impl Message {
             | Self::TextSent(_)
             | Self::CallsList(_)
             | Self::CallsChanged
+            | Self::TermStream(_)
+            | Self::TermClosed(_)
             | Self::Dialed(_)
             | Self::PhotoRequest(_) => true,
             Self::Calls(page) => {
@@ -1193,6 +1216,7 @@ impl Message {
             Self::RemoteInput(input) => input.valid(),
             Self::Commands(commands) => commands.valid(),
             Self::RunCommand(run) => sized(&run.id, 1, MAX_COMMAND_ID_LEN),
+            Self::TermUp(up) => (1..=MAX_TERM_FRAME).contains(&up.frame.len()),
             Self::Ping(ping) => ping.message.as_ref().is_none_or(|message| sized(message, 1, MAX_PING_LEN)),
             Self::Capabilities(capabilities) => {
                 capabilities.can.len() <= MAX_CAPABILITIES

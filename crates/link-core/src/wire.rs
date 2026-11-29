@@ -27,6 +27,8 @@ pub const CLIP_PRIORITY: i32 = i32::MAX - 1;
 /// The mirror's first stream (audio and the first picture); later video streams rank below it by sequence.
 pub const MIRROR_PRIORITY: i32 = i32::MAX - 2;
 const _: () = assert!(CONTROL_PRIORITY > CLIP_PRIORITY && CLIP_PRIORITY > MIRROR_PRIORITY);
+/// The terminal stream: small frames paced by the phone's acks, at the clipboard's rank, above the mirror.
+pub const TERM_PRIORITY: i32 = CLIP_PRIORITY;
 
 pub struct SendStream(quinn::SendStream);
 

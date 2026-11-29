@@ -11,6 +11,7 @@ name = "andromeda-linkd"
 path = "src/main.rs"
 
 [dependencies]
+andromeda-ptyd-proto.workspace = true
 link-api.workspace = true
 link-core.workspace = true
 link-quickshare.workspace = true

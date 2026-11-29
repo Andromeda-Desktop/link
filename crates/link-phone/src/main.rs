@@ -8,6 +8,7 @@ mod library;
 mod mirror;
 mod present;
 mod relay;
+mod term;
 mod transcript;
 
 use std::net::SocketAddr;
@@ -141,6 +142,16 @@ enum Command {
         #[arg(long)]
         json: String,
     },
+    /// Opens a terminal tab running `argv` through the desktop's ptyd and prints each ptyd message as a JSON line.
+    Term {
+        #[arg(long, default_value_t = 10)]
+        seconds: u64,
+        /// Hostile: send a frame a viewer may not send (`TakeSize`) first.
+        #[arg(long)]
+        refused: bool,
+        #[arg(last = true, required = true)]
+        argv: Vec<String>,
+    },
     /// Tells the paired desktop this phone unpaired, then forgets it.
     Unpair,
     /// Lists desktops answering mDNS.
@@ -218,6 +229,11 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             });
             let options = present::Options { seconds, on_offer, status, mirror, messages };
             return Box::pin(present::hold(phone, inbox()?, id, options)).await;
+        }
+        Command::Term { seconds, refused, argv } => {
+            let id = only_desktop(&phone)?;
+            let plan = if refused { term::Plan::Refused(argv) } else { term::Plan::Spawn(argv) };
+            return term::run(phone, id, plan, seconds).await;
         }
         Command::Flood { kind, count } => {
             let id = only_desktop(&phone)?;

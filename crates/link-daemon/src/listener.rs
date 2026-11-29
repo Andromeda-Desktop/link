@@ -14,7 +14,7 @@ use link_core::proto::message::{
     BLUETOOTH_SCHEME, BT_PAIRING, CALL_APP, CALLS, CAPABILITIES, CLIP_CLOCK, CLIP_ITEMS, CONTROL, GROUP_CHANNEL,
     HEARTBEAT, LATE_HASH, MESSAGES, MIRROR_STREAMS, NOTIFICATION_REPLIES, NOTIFICATION_SYNC, PRESENTING, PUBLIC_SCHEME,
     RELAY_SCHEME, SCREEN_SHAPE, SHARE_OUTBOX, SHARING, STATUS_SIGNAL, STATUS_STORAGE, STATUS_TOGGLES, SYSTEM,
-    SYSTEM_CONTROL, TEXTS_MMS, WIFI_DIRECT_JOIN,
+    SYSTEM_CONTROL, TERMINAL, TEXTS_MMS, WIFI_DIRECT_JOIN,
 };
 use link_core::proto::session::Role;
 use link_core::proto::{CloseCode, VERSION};
@@ -246,6 +246,9 @@ impl Context {
         }
         if cfg!(target_os = "linux") {
             addresses.extend([WIFI_DIRECT_JOIN.to_owned(), GROUP_CHANNEL.to_owned()]);
+        }
+        if cfg!(unix) {
+            addresses.push(TERMINAL.to_owned());
         }
         addresses.extend(
             [

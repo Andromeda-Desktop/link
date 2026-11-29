@@ -5,10 +5,12 @@ resolver = "3"
 [workspace.package]
 edition = "2024"
 license = "GPL-3.0-or-later"
-rust-version = "1.88"
+rust-version = "1.89"
 publish = false
 
 [workspace.dependencies]
+# Andromeda Terminal's pty holder wire types, pinned to a desktop commit.
+andromeda-ptyd-proto = { git = "https://github.com/Andromeda-Desktop/desktop", rev = "63d904e0efca29877088713d567ff814d6e91494" }
 link-api = { path = "crates/link-api" }
 link-proto = { path = "crates/link-proto" }
 link-core = { path = "crates/link-core" }

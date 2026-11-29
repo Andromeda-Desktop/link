@@ -19,8 +19,8 @@ use link_core::outbox::{self, Outbox, OutboxActor, Seen, Sent};
 use link_core::path::LinkKind;
 use link_core::proto::CloseCode;
 use link_core::proto::message::{
-    CALLS, CAMERA, CAN_CONTROL, CAN_INPUT, CAPABILITIES, CLIP_CLOCK, CLIP_ITEMS, CONTROL, Call, CallState,
-    Capabilities, DesktopStatus, FEATURE, FS_STAT, FS_WRITE, Facing, FsRefusal, Hello, Hotspot, HotspotEnd,
+    CALLS, CAMERA, CAN_CONTROL, CAN_INPUT, CAN_TERMINAL, CAPABILITIES, CLIP_CLOCK, CLIP_ITEMS, CONTROL, Call,
+    CallState, Capabilities, DesktopStatus, FEATURE, FS_STAT, FS_WRITE, Facing, FsRefusal, Hello, Hotspot, HotspotEnd,
     HotspotJoined, LATE_HASH, MAX_SYSTEM_ERROR_LEN, MESSAGES, MediaPlayer, Message, MessagesRefusal,
     NotificationPosted, NotificationPull, PHONE_TOGGLES, PHOTOS_PAGE, PHOTOS_RECENT, PhotoMedia, PhotoRefusal, Ping,
     RemoteInput, Ringer, SHARE_OUTBOX, SYSTEM, SYSTEM_CONTROL, Share, Status, SystemCommand, SystemCommandKind,
@@ -557,6 +557,8 @@ pub struct Hub {
     /// What each connected phone lets this desktop use, from its last `sharing`; none yet (an older phone): every
     /// action goes out and the phone decides.
     sharing: HashMap<DeviceId, Vec<Feature>>,
+    /// Each phone's andromeda-ptyd connection, from its first `term-up`.
+    terminals: crate::term::Terminals,
     capabilities: capabilities::Reports,
     /// The desktop's state as `link-session` last reported it.
     desktop_status: Option<DesktopStatus>,
@@ -699,6 +701,7 @@ impl Hub {
             usb_cables: 0,
             features: HashMap::new(),
             sharing: HashMap::new(),
+            terminals: crate::term::Terminals::default(),
             outbox,
             outbox_actor: Some(outbox_actor),
             seen: Seen::default(),
@@ -1071,6 +1074,7 @@ impl Hub {
     async fn unpaired(&mut self, from: DeviceId) {
         log::info!("{from} unpaired itself");
         self.sessions.remove(&from);
+        self.terminals.close(&from);
         self.store.remove(&from);
         self.outbox.forget(from.clone());
         self.messages.forget(&from);
@@ -1156,6 +1160,11 @@ impl Hub {
                     None => log::info!("{from}: no command {}", run.id),
                 }
             }
+            Message::TermUp(up) => {
+                if let Some(session) = self.sessions.get(&from) {
+                    self.terminals.up(&from, session, up.frame);
+                }
+            }
             other => log::warn!("{from}: a desktop session delivered {}", other.kind()),
         }
     }
@@ -1202,6 +1211,7 @@ impl Hub {
         }
         if let Some(older) = self.sessions.insert(id.clone(), session.clone()) {
             older.close(CloseCode::Done);
+            self.terminals.close(&id);
         }
         self.hotspot_asked.remove(&id);
         self.publish();
@@ -1423,6 +1433,12 @@ impl Hub {
             Feature::Commands => self.send_commands(id).await,
             // Tells the phone whether it obeys this desktop's commands, or may send it input.
             Feature::System | Feature::Input => self.send_capabilities(id).await,
+            Feature::Terminal => {
+                if !granted {
+                    self.terminals.revoke(id, self.sessions.get(id));
+                }
+                self.send_capabilities(id).await;
+            }
             _ => {}
         }
         true
@@ -1479,6 +1495,9 @@ impl Hub {
             }
             if self.phone_has(id, SYSTEM_CONTROL) && self.store.peer(id).is_some_and(|peer| peer.grants.system) {
                 can.push(CAN_CONTROL.to_owned());
+            }
+            if cfg!(unix) && self.store.peer(id).is_some_and(|peer| peer.grants.terminal) {
+                can.push(CAN_TERMINAL.to_owned());
             }
             self.send_to(id, Message::Capabilities(Capabilities { can })).await;
         }
@@ -1632,6 +1651,7 @@ impl Hub {
         self.transfers.detach(id.clone(), stable_id).await;
         if self.sessions.get(&id).is_some_and(|live| live.stable_id() == stable_id) {
             self.sessions.remove(&id);
+            self.terminals.close(&id);
             self.hotspot_asked.remove(&id);
             self.browsing.disconnected(&id);
             self.messages.disconnected(&id);
@@ -1671,6 +1691,7 @@ impl Hub {
         if let Some(session) = self.sessions.remove(id) {
             session.close(CloseCode::Unpaired);
         }
+        self.terminals.close(id);
         self.store.revoked.push(id.clone());
         self.outbox.forget(id.clone());
         self.messages.forget(id);

@@ -18,7 +18,7 @@ envelope = hello-msg / pair-spake-msg / pair-confirm-msg / unpair-msg / share-ms
   contacts-list-msg / contacts-msg / contacts-changed-msg /
   texts-list-msg / texts-msg / texts-changed-msg / text-send-msg / text-sent-msg / text-part-msg /
   calls-list-msg / calls-msg / calls-changed-msg / dial-msg / dialed-msg /
-  remote-input-msg / remote-request-msg / remote-started-msg / remote-stop-msg / commands-msg / run-command-msg / ping-msg / presenting-msg / capabilities-msg / sharing-msg / desktop-status-msg / system-command-msg / system-result-msg /
+  remote-input-msg / remote-request-msg / remote-started-msg / remote-stop-msg / commands-msg / run-command-msg / term-up-msg / term-stream-msg / term-closed-msg / ping-msg / presenting-msg / capabilities-msg / sharing-msg / desktop-status-msg / system-command-msg / system-result-msg /
   offer-msg / offer-reply-msg / resume-msg / resume-at-msg / cancel-msg / file-done-msg / file-hash-msg / file-data-msg /
   clip-offer-msg / clip-pull-msg / clip-data-msg / status-msg
 
@@ -445,6 +445,16 @@ commands-msg = { type: "commands", id: uint, body: {
   commands: [* { id: tstr .size (1..64), name: tstr .size (1..512) }],  ; at most 64
 } }
 run-command-msg = { type: "run-command", id: uint, body: { id: tstr .size (1..64) } }
+; Terminal, under the terminal grant (off by default; set only on the desktop): the phone views Andromeda Terminal
+; sessions through the desktop's andromeda-ptyd (desktop apps/terminal/ptyd/PROTOCOL.md). term-up carries one ptyd
+; client frame; the desktop passes on only viewer types (Hello, Watch, View, Unview, Input, FrameAck, History, Key,
+; Mouse, Paste, SpawnView, Close, AnswerAsk), only to a desktop with feature:terminal. A term-up with a ptyd Hello opens
+; a new ptyd connection (it replaces the phone's last one); other frames go to the live connection or are dropped. The
+; desktop opens one stream per connection that starts with term-stream (conn: the connection's number) and then
+; carries ptyd's frames unchanged; term-closed names the connection that ended.
+term-up-msg = { type: "term-up", id: uint, body: { frame: bstr .size (1..61440) } }
+term-stream-msg = { type: "term-stream", id: uint, body: { conn: uint } }
+term-closed-msg = { type: "term-closed", id: uint, body: { conn: uint, reason: "unavailable" / "ended" / "revoked" } }
 ; Remote control, under the same input switch, only over the same network: the phone asks for the desktop's screen, or
 ; to switch to one of the sources (remote-request). The desktop lists the monitors and windows its user shared, and
 ; which one shows (remote-started), then opens a mirror-data stream to the phone, in mirroring's framing, with the
@@ -462,8 +472,8 @@ ping-msg = { type: "ping", id: uint, body: { ? message: tstr .size (1..256) } }
 presenting-msg = { type: "presenting", id: uint, body: { on: bool } }
 
 ; Desktop to phone, only when both hellos listed "feature:capabilities"; on connect and after each change: what the
-; desktop's session can do now ("clipboard", "input", "notifications", "volume"). The phone hides the rest and skips
-; entries it does not know.
+; desktop's session can do now ("clipboard", "input", "notifications", "volume", "screen", "control", "terminal"). The
+; phone hides the rest and skips entries it does not know.
 capabilities-msg = { type: "capabilities", id: uint, body: { can: [* tstr .size (1..32)] } }  ; at most 16
 
 ; Phone to desktop, only when the desktop's hello listed "feature:sharing"; on each session open and after each

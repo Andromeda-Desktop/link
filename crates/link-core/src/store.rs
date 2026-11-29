@@ -94,10 +94,13 @@ pub enum Feature {
     Mic,
     /// The desktop may ask for the phone's camera as a webcam; a phone-side switch, off after pairing.
     Webcam,
+    /// The phone may view, type in, open and close Andromeda Terminal sessions; a desktop-side switch, off after
+    /// pairing.
+    Terminal,
 }
 
 /// One switch per feature and paired device, all on after pairing but `browse`, `screen`, `messages`, `input`,
-/// `system`, `dnd_sync`, `nearby`, `mic`, and `webcam`. A store from before a feature gets its value after pairing.
+/// `system`, `dnd_sync`, `nearby`, `mic`, `webcam`, and `terminal`. A store from before a feature gets its value after pairing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 #[expect(clippy::struct_excessive_bools, reason = "one independent switch per feature")]
@@ -119,6 +122,7 @@ pub struct Grants {
     pub speaker: bool,
     pub mic: bool,
     pub webcam: bool,
+    pub terminal: bool,
 }
 
 impl Default for Grants {
@@ -141,12 +145,13 @@ impl Default for Grants {
             speaker: true,
             mic: false,
             webcam: false,
+            terminal: false,
         }
     }
 }
 
 impl Feature {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Clipboard,
         Self::Files,
         Self::Notifications,
@@ -164,6 +169,7 @@ impl Feature {
         Self::Speaker,
         Self::Mic,
         Self::Webcam,
+        Self::Terminal,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -185,6 +191,7 @@ impl Feature {
             Self::Speaker => "speaker",
             Self::Mic => "mic",
             Self::Webcam => "webcam",
+            Self::Terminal => "terminal",
         }
     }
 
@@ -261,6 +268,7 @@ pub fn feature_of(message: &Message) -> Option<Feature> {
         | Message::CameraKeyframe
         | Message::CameraSwitch
         | Message::CameraData(_) => Some(Feature::Webcam),
+        Message::TermUp(_) | Message::TermStream(_) | Message::TermClosed(_) => Some(Feature::Terminal),
         _ => None,
     }
 }
@@ -294,6 +302,7 @@ impl Grants {
             Feature::Speaker => self.speaker,
             Feature::Mic => self.mic,
             Feature::Webcam => self.webcam,
+            Feature::Terminal => self.terminal,
         }
     }
 
@@ -316,6 +325,7 @@ impl Grants {
             Feature::Speaker => &mut self.speaker,
             Feature::Mic => &mut self.mic,
             Feature::Webcam => &mut self.webcam,
+            Feature::Terminal => &mut self.terminal,
         };
         *flag = on;
     }

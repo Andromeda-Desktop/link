@@ -41,6 +41,7 @@ mod sealed;
 mod socket;
 #[cfg(windows)]
 mod supervisor;
+mod term;
 #[cfg_attr(windows, path = "usb_none.rs")]
 mod usb;
 #[cfg_attr(any(target_os = "macos", windows), path = "wifi_direct_none.rs")]

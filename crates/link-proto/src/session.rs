@@ -107,6 +107,7 @@ fn receives(role: Role, message: &Message) -> bool {
         | Message::RemoteInput(_)
         | Message::RemoteRequest(_)
         | Message::RunCommand(_)
+        | Message::TermUp(_)
         | Message::Presenting(_)
         | Message::Sharing(_) => role == Role::Desktop,
         Message::NotificationAction(_)
@@ -143,6 +144,7 @@ fn receives(role: Role, message: &Message) -> bool {
         | Message::MicRequest
         | Message::SoundRequest
         | Message::Capabilities(_)
+        | Message::TermClosed(_)
         | Message::DesktopStatus(_) => role == Role::Phone,
         Message::HotspotEnd(_)
         | Message::MicStop
