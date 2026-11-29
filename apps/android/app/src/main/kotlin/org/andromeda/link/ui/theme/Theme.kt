@@ -11,7 +11,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 
@@ -44,7 +44,7 @@ fun LinkTheme(
     content: @Composable () -> Unit,
 ) {
     val scheme = if (dark) phoneDark(monochrome(Tok.Scheme.dark)) else monochrome(Tok.Scheme.light)
-    val resources = LocalContext.current.resources
+    val resources = LocalResources.current
     val type = remember(resources) { PhoneType(monoFamily(resources)) }
     val view = LocalView.current
     if (!view.isInEditMode) {
