@@ -112,10 +112,10 @@ fun TerminalScreen(
         toast = copied
     }
 
-    // A first table with no session chosen opens the one that needs the user, else the first; with none, the drawer.
+    // A first table with no session chosen opens firstPick; with none, the drawer.
     LaunchedEffect(state.seq) {
         if (state.selected == null && state.seq >= 0) {
-            val pick = state.sessions.firstOrNull(::needsYou) ?: state.sessions.firstOrNull()
+            val pick = firstPick(state.sessions, state.last)
             if (pick != null) viewModel.select(pick.id) else drawer = true
         }
     }

@@ -120,4 +120,16 @@ class TerminalTextTest {
         // Matches do not overlap.
         assertEquals(listOf(FindHit(0, 0, 0)), findHits(listOf(listOf("aaa")), "aa"))
     }
+
+    @Test
+    fun a_visit_reopens_the_session_left_last_and_falls_back_when_it_is_gone() {
+        fun session(
+            id: Long,
+            state: TermState? = null,
+        ) = TermSession(id, 1, true, "fish", "/", TermLastCommand.None, state?.let { TermStatus(it, null, null, null) })
+        val sessions = listOf(session(1), session(2, TermState.Blocked), session(3))
+        assertEquals(3L, firstPick(sessions, last = 3)?.id)
+        assertEquals(2L, firstPick(sessions, last = 7)?.id)
+        assertEquals(1L, firstPick(listOf(session(1), session(3)), last = null)?.id)
+    }
 }

@@ -107,6 +107,12 @@ fun blocks(
 fun needsYou(session: TermSession): Boolean =
     session.status?.state == TermState.Blocked || (session.command as? TermLastCommand.Done)?.let { it.exit != 0 } == true
 
+/** The session a first table opens: the one left last while it exists, else one that needs the user, else the first. */
+fun firstPick(
+    sessions: List<TermSession>,
+    last: Long?,
+): TermSession? = sessions.firstOrNull { it.id == last } ?: sessions.firstOrNull(::needsYou) ?: sessions.firstOrNull()
+
 /** A drawer section: sessions that need the user, one workspace, or sessions of no known workspace. */
 sealed interface DrawerGroup {
     val sessions: List<TermSession>

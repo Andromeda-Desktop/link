@@ -118,6 +118,8 @@ data class TerminalState(
      * `Viewing`. Only for the selected session, and only while the link can still come back.
      */
     val held: List<TermSend.Input> = emptyList(),
+    /** The session open when the user last left; the next visit opens it again while it exists. */
+    val last: Long? = null,
 )
 
 sealed interface TerminalInput {
@@ -278,7 +280,7 @@ private fun step(
         TerminalInput.Open -> if (state.link == Link.Off) connect(state.copy(attempts = 0)) else state to emptyList()
         TerminalInput.Leave -> {
             val unview = state.selected?.takeIf { state.link is Link.Live }?.let { listOf(Effect.Send(TermSend.Unview(it))) }
-            TerminalState(seen = state.seen, wanted = state.wanted) to unview.orEmpty()
+            TerminalState(seen = state.seen, wanted = state.wanted, last = state.selected ?: state.last) to unview.orEmpty()
         }
         TerminalInput.LinkUp -> if (state.link == Link.Offline) connect(state.copy(attempts = 0)) else state to emptyList()
         // A new link session numbers connections from 1 again, so the newest number seen resets in every state.

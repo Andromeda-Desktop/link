@@ -242,7 +242,10 @@ class TerminalModelTest {
         if (stale) assertEquals(where, before, next.copy(seen = before.seen))
         // The screen shown is the selected session's.
         if (next.screen != null) assertTrue(where, next.selected != null)
-        if (input == TerminalInput.Leave) assertEquals(where, Link.Off, next.link)
+        if (input == TerminalInput.Leave) {
+            assertEquals(where, Link.Off, next.link)
+            assertEquals("a Leave keeps the session it leaves: $where", before.selected ?: before.last, next.last)
+        }
         checkSize(before, input, next, effects, where)
     }
 
