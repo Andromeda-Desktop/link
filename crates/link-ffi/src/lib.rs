@@ -23,9 +23,11 @@ use tokio::sync::{Mutex, mpsc};
 mod audio;
 mod bridge;
 mod convert;
+mod term;
 
 use bridge::{Camera, Hotspots, Library, Messages, Opener, WifiDirects};
 use convert::{describe, parse_id, parse_transfer, source, stopped, translate};
+pub use term::*;
 
 uniffi::setup_scaffolding!();
 
@@ -314,6 +316,18 @@ pub enum LinkEvent {
     SpeakerStream {
         desktop_id: String,
         stream: Arc<RemoteView>,
+    },
+    /// The desktop opened its andromeda-ptyd connection `conn` for this phone, after a [`TermSend::Hello`].
+    TerminalStream {
+        desktop_id: String,
+        conn: u64,
+        terminal: Arc<Terminal>,
+    },
+    /// The desktop's ptyd connection `conn` ended; ignore one for a connection the app no longer uses.
+    TerminalClosed {
+        desktop_id: String,
+        conn: u64,
+        reason: TermEnd,
     },
     /// Remote control's video and sound, width x height; a switch to another source sends a new one.
     RemoteStream {
@@ -1316,6 +1330,14 @@ impl LinkClient {
         self.run(async move { client.send(desktop, message).await }).await
     }
 
+    /// Sends one message to the desktop's andromeda-ptyd; it reaches ptyd only while the desktop grants this phone
+    /// the terminal.
+    pub async fn term_send(&self, desktop_id: String, send: TermSend) -> Result<(), LinkError> {
+        let (client, id) = (self.client.clone(), parse_id(&desktop_id)?);
+        let frame = andromeda_ptyd_proto::proto::ClientMsg::from(send).encode();
+        self.run(async move { client.send(id, Message::TermUp(message::TermUp { frame })).await }).await
+    }
+
     /// Runs one of the commands from [`LinkEvent::CommandsChanged`] on the desktop.
     pub async fn run_command(&self, desktop_id: String, command_id: String) -> Result<(), LinkError> {
         let (client, id) = (self.client.clone(), parse_id(&desktop_id)?);
@@ -1441,7 +1463,7 @@ impl LinkClient {
     pub async fn next_event(&self) -> Option<LinkEvent> {
         let mut events = self.events.lock().await;
         loop {
-            if let Some(event) = translate(events.recv().await?, self.runtime.handle()) {
+            if let Some(event) = translate(events.recv().await?, self.runtime.handle(), &self.client) {
                 return Some(event);
             }
         }

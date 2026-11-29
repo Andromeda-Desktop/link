@@ -1792,6 +1792,7 @@ dependencies = [
 name = "link-core"
 version = "0.1.0"
 dependencies = [
+ "andromeda-ptyd-proto",
  "base64",
  "bluer",
  "bytes",
@@ -1856,6 +1857,7 @@ name = "link-ffi"
 version = "0.1.0"
 dependencies = [
  "android_logger",
+ "andromeda-ptyd-proto",
  "link-core",
  "log",
  "opus",

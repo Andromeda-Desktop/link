@@ -68,6 +68,13 @@ impl Hub {
                 }
                 return;
             }
+            TransferEvent::Terminal { from, stream, .. } => {
+                log::info!("{from}: refusing a term-stream; only desktops send one");
+                if let Some(mut recv) = stream.take() {
+                    recv.stop(link_core::proto::CloseCode::ProtocolError as u32);
+                }
+                return;
+            }
             TransferEvent::Mirror { from, stream } => {
                 let lag = self.sessions.get(&from).filter(|_| self.phone_has(&from, MIRROR_LAG)).cloned();
                 self.mirrors.stream(from, &stream, lag);

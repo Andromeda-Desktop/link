@@ -2,13 +2,14 @@
 
 use std::time::Duration;
 
-use andromeda_ptyd_proto::proto::{ClientMsg, HolderMsg, VERSION, WinSize, split_frame};
+use andromeda_ptyd_proto::proto::{ClientMsg, HolderMsg, VERSION, WinSize};
 use anyhow::{Context, bail};
 use link_core::control::read_frame;
 use link_core::identity::DeviceId;
 use link_core::phone::{Phone, Session};
 use link_core::proto::CloseCode;
 use link_core::proto::message::{Envelope, Message, TermStream, TermUp};
+use link_core::terminal::{Event, Viewer};
 use serde_json::json;
 use tokio::sync::mpsc;
 
@@ -20,7 +21,7 @@ pub enum Plan {
     Refused(Vec<String>),
 }
 
-/// Prints each ptyd message from the desktop as a JSON line (frames as their row text), acks every frame, and stops
+/// Prints each event of the desktop's ptyd stream as a JSON line (screens as their row text), acks every frame, and stops
 /// at `Exited`, a `term-closed`, or after `seconds`.
 pub async fn run(mut phone: Phone, id: DeviceId, plan: Plan, seconds: u64) -> anyhow::Result<()> {
     let Session { connection, control, .. } = phone.connect(&id).await.context("connecting")?;
@@ -55,7 +56,7 @@ pub async fn run(mut phone: Phone, id: DeviceId, plan: Plan, seconds: u64) -> an
     let Message::TermStream(TermStream { conn }) = header.message else {
         bail!("the stream starts with {}", header.message.kind());
     };
-    let mut buf = Vec::new();
+    let mut viewer = Viewer::default();
     loop {
         let chunk = tokio::select! {
             chunk = stream.read_chunk(64 * 1024) => chunk?,
@@ -75,30 +76,33 @@ pub async fn run(mut phone: Phone, id: DeviceId, plan: Plan, seconds: u64) -> an
             }
             break;
         };
-        buf.extend_from_slice(&chunk);
-        while let Some((tag, payload, used)) = split_frame(&buf).map_err(|e| anyhow::anyhow!("ptyd frame: {e:?}"))? {
-            let message = HolderMsg::decode_for(tag, payload, VERSION)
-                .map_err(|e| anyhow::anyhow!("ptyd message {tag}: {e:?}"))?;
-            buf.drain(..used);
-            let line = match &message {
-                HolderMsg::Version { version, min } => json!({ "kind": "version", "version": version, "min": min }),
-                HolderMsg::SpawnedView { req, id } => json!({ "kind": "spawned-view", "req": req, "id": id }),
-                HolderMsg::Viewing { id, .. } => json!({ "kind": "viewing", "id": id }),
-                HolderMsg::Frame { id, frame } => {
-                    let rows: Vec<String> = frame
+        let out = viewer.push(&chunk)?;
+        for message in out.send {
+            control.send(Message::TermUp(TermUp { frame: message.encode() })).await?;
+        }
+        for event in out.events {
+            let line = match &event {
+                Event::Ready { version } => json!({ "kind": "ready", "version": version }),
+                Event::Mismatch { version, min } => json!({ "kind": "mismatch", "version": version, "min": min }),
+                Event::Screen { id, screen } => {
+                    let rows: Vec<String> = screen
                         .lines
                         .iter()
-                        .map(|(_, line)| line.runs.iter().map(|run| run.text.as_str()).collect())
+                        .map(|line| line.runs.iter().map(|run| run.text.as_str()).collect())
                         .collect();
-                    let ack = ClientMsg::FrameAck { id: *id, seq: frame.seq };
-                    control.send(Message::TermUp(TermUp { frame: ack.encode() })).await?;
-                    json!({ "kind": "frame", "id": id, "seq": frame.seq, "rows": rows })
+                    json!({ "kind": "screen", "id": id, "rows": rows })
                 }
-                HolderMsg::Exited { id, status } => json!({ "kind": "exited", "id": id, "status": status }),
-                other => json!({ "kind": "other", "debug": format!("{other:?}") }),
+                Event::Holder(HolderMsg::SpawnedView { req, id }) => {
+                    json!({ "kind": "spawned-view", "req": req, "id": id })
+                }
+                Event::Holder(HolderMsg::Viewing { id, .. }) => json!({ "kind": "viewing", "id": id }),
+                Event::Holder(HolderMsg::Exited { id, status }) => {
+                    json!({ "kind": "exited", "id": id, "status": status })
+                }
+                Event::Holder(other) => json!({ "kind": "other", "debug": format!("{other:?}") }),
             };
             println!("{line}");
-            if matches!(message, HolderMsg::Exited { .. }) {
+            if matches!(event, Event::Holder(HolderMsg::Exited { .. })) {
                 connection.close(CloseCode::Done);
                 phone.finish().await;
                 return Ok(());

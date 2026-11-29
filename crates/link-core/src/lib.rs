@@ -25,6 +25,7 @@ pub mod session;
 pub mod slot;
 pub mod store;
 pub mod sys;
+pub mod terminal;
 pub mod tls;
 pub mod transfer;
 pub mod transport;

@@ -90,6 +90,8 @@ pub enum TransferEvent {
     Mic { from: DeviceId, stream: crate::mirror::MirrorStream },
     /// A phone opened the stream of its media sound; the handler takes it or drops it.
     Sound { from: DeviceId, stream: crate::mirror::MirrorStream },
+    /// A desktop opened the stream of its andromeda-ptyd connection `conn`; the handler takes it or drops it.
+    Terminal { from: DeviceId, conn: u64, stream: crate::terminal::TermStream },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -901,6 +903,10 @@ impl TransferActor {
             Ok(Envelope { message: Message::SoundData, .. }) => {
                 let stream = crate::mirror::MirrorStream::new(crate::mirror::MirrorReceiver::sound(recv));
                 return self.emit(TransferEvent::Sound { from: peer.clone(), stream });
+            }
+            Ok(Envelope { message: Message::TermStream(header), .. }) => {
+                let stream = crate::terminal::TermStream::new(recv);
+                return self.emit(TransferEvent::Terminal { from: peer.clone(), conn: header.conn, stream });
             }
             // A mirror's video stream may be reset before its header arrives.
             Err(Error::Timeout | Error::StreamEnded) => {

@@ -12,6 +12,7 @@ name = "link_ffi"
 
 [dependencies]
 link-core.workspace = true
+andromeda-ptyd-proto.workspace = true
 quinn.workspace = true
 quinn-proto.workspace = true
 log.workspace = true

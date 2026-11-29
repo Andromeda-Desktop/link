@@ -31,7 +31,8 @@ pub(super) fn transfer_event(event: TransferEvent) -> Option<LinkEvent> {
         | TransferEvent::Camera { .. }
         | TransferEvent::Speaker { .. }
         | TransferEvent::Mic { .. }
-        | TransferEvent::Sound { .. } => return None,
+        | TransferEvent::Sound { .. }
+        | TransferEvent::Terminal { .. } => return None,
     })
 }
 
@@ -69,7 +70,7 @@ impl LinkClient {
 }
 
 #[expect(clippy::too_many_lines, reason = "one arm per event")]
-pub(super) fn translate(event: ClientEvent, runtime: &tokio::runtime::Handle) -> Option<LinkEvent> {
+pub(super) fn translate(event: ClientEvent, runtime: &tokio::runtime::Handle, client: &Client) -> Option<LinkEvent> {
     Some(match event {
         ClientEvent::Connected { desktop, .. } => LinkEvent::Connected { desktop_id: desktop.id.to_string() },
         ClientEvent::Disconnected { id, .. } => LinkEvent::Disconnected { desktop_id: id.to_string() },
@@ -103,6 +104,11 @@ pub(super) fn translate(event: ClientEvent, runtime: &tokio::runtime::Handle) ->
                 runtime: runtime.clone(),
                 receiver: Arc::new(tokio::sync::Mutex::new(stream.take()?)),
             }),
+        },
+        ClientEvent::Transfer(TransferEvent::Terminal { from, conn, stream }) => LinkEvent::TerminalStream {
+            desktop_id: from.to_string(),
+            conn,
+            terminal: Arc::new(Terminal::new(runtime, client, from, stream.take()?)),
         },
         ClientEvent::Transfer(event) => return transfer_event(event),
         ClientEvent::SystemCommand { from, id, command } => LinkEvent::SystemCommand {
@@ -185,6 +191,9 @@ pub(super) fn translate(event: ClientEvent, runtime: &tokio::runtime::Handle) ->
                 Message::CameraSwitch => LinkEvent::CameraSwitchRequested { desktop_id },
                 Message::SoundRequest => LinkEvent::SoundRequested { desktop_id },
                 Message::SoundStop => LinkEvent::SoundStopped { desktop_id },
+                Message::TermClosed(closed) => {
+                    LinkEvent::TerminalClosed { desktop_id, conn: closed.conn, reason: closed.reason.into() }
+                }
                 Message::RemoteStarted(started) => LinkEvent::RemoteStarted {
                     desktop_id,
                     sources: started

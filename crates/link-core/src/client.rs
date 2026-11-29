@@ -768,7 +768,8 @@ impl ClientActor {
                     | Message::DesktopStatus(_)
                     | Message::SystemResult(_)
                     | Message::RemoteStarted(_)
-                    | Message::RemoteStop(_)),
+                    | Message::RemoteStop(_)
+                    | Message::TermClosed(_)),
             } => {
                 if let Message::Capabilities(capabilities) = &message {
                     if capabilities.can.iter().any(|can| can == CAN_CONTROL) {

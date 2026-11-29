@@ -61,14 +61,14 @@ record '{"step":"no-grant","stream":false}'
 link SetGrant "$ID" terminal true > /dev/null
 phone term --seconds 10 -- "${TAB[@]}" > "$OUT/term-on.jsonl" 2> "$OUT/term-on.log" || fail "term: $(cat "$OUT/term-on.log")"
 grep -q '"kind":"spawned-view"' "$OUT/term-on.jsonl" || fail "no spawned-view: $(cat "$OUT/term-on.jsonl")"
-grep '"kind":"frame"' "$OUT/term-on.jsonl" | grep -q 'term-e2e-42' || fail "no output frame: $(cat "$OUT/term-on.jsonl")"
+grep '"kind":"screen"' "$OUT/term-on.jsonl" | grep -q 'term-e2e-42' || fail "no output screen: $(cat "$OUT/term-on.jsonl")"
 grep -q '"kind":"exited".*"status":0' "$OUT/term-on.jsonl" || fail "no exit: $(cat "$OUT/term-on.jsonl")"
 record '{"step":"grant","output":true,"exited":0}'
 
 phone term --refused --seconds 10 -- "${TAB[@]}" > "$OUT/term-refused.jsonl" 2> "$OUT/term-refused.log" \
   || fail "term --refused: $(cat "$OUT/term-refused.log")"
 grep -q "dropped a term-up frame a viewer may not send" "$OUT/linkd.log" || fail "linkd passed TakeSize on"
-grep '"kind":"frame"' "$OUT/term-refused.jsonl" | grep -q 'term-e2e-42' || fail "the frames after TakeSize did not pass"
+grep '"kind":"screen"' "$OUT/term-refused.jsonl" | grep -q 'term-e2e-42' || fail "the frames after TakeSize did not pass"
 record '{"step":"viewer-only","take_size":"dropped"}'
 
 phone term --seconds 20 -- sh -c 'echo term-e2e-long; sleep 30' > "$OUT/term-revoked.jsonl" 2> "$OUT/term-revoked.log" &
