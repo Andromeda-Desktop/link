@@ -5,6 +5,7 @@ import org.andromeda.link.core.domain.TermEnd
 import org.andromeda.link.core.domain.TermEvent
 import org.andromeda.link.core.domain.TermScreen
 import org.andromeda.link.core.domain.TermSend
+import org.andromeda.link.core.domain.TermSizeOwner
 import org.andromeda.link.core.domain.TerminalStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -43,9 +44,24 @@ class TerminalModelTest {
         val old = mutableListOf<Long>()
         val pending = ArrayDeque<TerminalInput>()
         var timers = mutableListOf<Int>()
+        // What ptyd knows for the selected session on the connection in use: the session the phone asked a size for,
+        // and the newest size owner it told the phone.
+        var askedFor: Long? = null
+        var owner: TermSizeOwner? = null
         repeat(200) {
             val input =
-                when (random.nextInt(14)) {
+                when (random.nextInt(17)) {
+                    14 ->
+                        TerminalInput.PhoneGrid(
+                            if (random.nextInt(3) ==
+                                0
+                            ) {
+                                null
+                            } else {
+                                Grid(random.nextInt(40, 42), random.nextInt(20, 22))
+                            },
+                        )
+                    15 -> TerminalInput.Refit
                     0 -> TerminalInput.Open
                     1 -> TerminalInput.Leave
                     2 -> TerminalInput.LinkDown
@@ -85,10 +101,44 @@ class TerminalModelTest {
             if (input is TerminalInput.Opened && input.conn == lastHello && before.link is Link.Connecting) {
                 assertEquals("$input on $before", input.conn, (next.link as? Link.Opening)?.conn)
             }
+            if (next.selected != before.selected ||
+                inUse(next) != inUse(before) ||
+                (input is TerminalInput.Events && input.events.any { it is TermEvent.Ready })
+            ) {
+                askedFor = null
+                owner = null
+            }
+            if (input is TerminalInput.Events && input.conn == inUse(before)) {
+                for (e in input.events) {
+                    if (e is TermEvent.Viewing && e.sessionId == next.selected) owner = e.owner
+                    if (e is TermEvent.SizeChanged && e.sessionId == next.selected) owner = e.owner
+                }
+            }
+            for (send in effects.filterIsInstance<Effect.Send>().map { it.send }) {
+                if (send is TermSend.TakeSize) askedFor = send.sessionId
+                if (send is TermSend.ReleaseSize) askedFor = null
+            }
+            val size = next.size
+            if (size is PhoneSize.Asking || size is PhoneSize.Holding) {
+                assertEquals("no TakeSize for the session it holds: $input on $before", next.selected, askedFor)
+            }
+            if (size is PhoneSize.Holding) assertEquals("holds a size ptyd gave away: $input on $before", TermSizeOwner.You, owner)
             state = next
             for (effect in effects) {
                 when (effect) {
-                    is Effect.Send ->
+                    is Effect.Send -> {
+                        val send = effect.send
+                        // ptyd answers a take with the new size, owner You.
+                        if (send is TermSend.TakeSize) {
+                            inUse(next)?.let {
+                                pending.addLast(
+                                    TerminalInput.Events(
+                                        it,
+                                        listOf(TermEvent.SizeChanged(send.sessionId, send.cols, send.rows, TermSizeOwner.You)),
+                                    ),
+                                )
+                            }
+                        }
                         if (effect.send == TermSend.Hello) {
                             val conn = nextConn++
                             lastHello = conn
@@ -98,6 +148,7 @@ class TerminalModelTest {
                                 else -> pending.addLast(TerminalInput.Opened(conn, NoStream))
                             }
                         }
+                    }
                     is Effect.Collect -> {}
                     is Effect.Timer -> timers.add(effect.attempt)
                 }
@@ -122,7 +173,9 @@ class TerminalModelTest {
     ): TerminalInput? {
         val conn = (state.link as? Link.Opening)?.conn ?: (state.link as? Link.Live)?.conn ?: return null
         val event =
-            when (random.nextInt(7)) {
+            when (random.nextInt(9)) {
+                7 -> TermEvent.Viewing(random.nextLong(1, 4), TermSizeOwner.entries.random(random))
+                8 -> TermEvent.SizeChanged(random.nextLong(1, 4), 40, 20, TermSizeOwner.entries.random(random))
                 0 -> TermEvent.Ready(3)
                 5 -> TermEvent.Workspaces(random.nextLong(0, 1000), emptyList(), emptyList())
                 1 -> TermEvent.Mismatch(9, 5, 3)
@@ -164,5 +217,50 @@ class TerminalModelTest {
         // The screen shown is the selected session's.
         if (next.screen != null) assertTrue(where, next.selected != null)
         if (input == TerminalInput.Leave) assertEquals(where, Link.Off, next.link)
+        checkSize(before, input, next, effects, where)
+    }
+
+    /** Phone layout: the phone asks for its grid on every viewed session, never fights the desktop, and gives back. */
+    private fun checkSize(
+        before: TerminalState,
+        input: TerminalInput,
+        next: TerminalState,
+        effects: List<Effect>,
+        where: String,
+    ) {
+        val viewed = next.link is Link.Live && (next.view == View.Waiting || next.view == View.Live) && next.selected != null
+        val wanted = next.wanted
+        when {
+            wanted == null -> assertEquals(where, PhoneSize.Off, next.size)
+            !viewed -> assertTrue(where, next.size == PhoneSize.Off || next.size == PhoneSize.Lost)
+            else -> assertTrue(where, next.size in setOf(PhoneSize.Asking(wanted), PhoneSize.Holding(wanted), PhoneSize.Lost))
+        }
+        val sends = effects.filterIsInstance<Effect.Send>().map { it.send }
+        for (send in sends) {
+            when (send) {
+                is TermSend.TakeSize -> {
+                    assertEquals(where, next.selected, send.sessionId)
+                    assertEquals(where, wanted, Grid(send.cols, send.rows))
+                    // After the desktop took the size back, only the user asks again (Refit or another session).
+                    if (before.size == PhoneSize.Lost) assertTrue(where, input == TerminalInput.Refit || next.selected != before.selected)
+                }
+                is TermSend.ReleaseSize -> {
+                    assertEquals(where, before.selected, send.sessionId)
+                    assertTrue(where, before.size is PhoneSize.Asking || before.size is PhoneSize.Holding)
+                }
+                else -> {}
+            }
+        }
+        // Holding only on ptyd's word that this phone owns the size.
+        if (next.size is PhoneSize.Holding && before.size !is PhoneSize.Holding) {
+            val events = (input as? TerminalInput.Events)?.events.orEmpty()
+            assertTrue(
+                where,
+                events.any {
+                    (it is TermEvent.Viewing && it.owner == TermSizeOwner.You) ||
+                        (it is TermEvent.SizeChanged && it.owner == TermSizeOwner.You)
+                },
+            )
+        }
     }
 }

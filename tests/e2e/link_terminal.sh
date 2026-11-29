@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The phone's terminal through linkd and a real andromeda-ptyd, in a user and network namespace. Proves: without the
 # terminal grant linkd drops every term-up and opens no stream; with it the phone starts a tab, sees its output in a
-# frame and its exit; a frame a viewer may not send (TakeSize) is dropped while the rest pass; a grant taken back
+# frame and its exit; a frame a viewer may not send (List) is dropped while the rest pass; a grant taken back
 # during a tab ends it with term-closed "revoked"; with ptyd gone the phone gets term-closed "unavailable". Needs
 # andromeda-ptyd (PTYD, default the desktop checkout's debug build). Writes results.jsonl, term-*.jsonl, ptyd.log and
 # linkd.log to $OUT (default ./artifacts/link-terminal).
@@ -67,8 +67,8 @@ record '{"step":"grant","output":true,"exited":0}'
 
 phone term --refused --seconds 10 -- "${TAB[@]}" > "$OUT/term-refused.jsonl" 2> "$OUT/term-refused.log" \
   || fail "term --refused: $(cat "$OUT/term-refused.log")"
-grep -q "dropped a term-up frame a viewer may not send" "$OUT/linkd.log" || fail "linkd passed TakeSize on"
-grep '"kind":"screen"' "$OUT/term-refused.jsonl" | grep -q 'term-e2e-42' || fail "the frames after TakeSize did not pass"
+grep -q "dropped a term-up frame a viewer may not send" "$OUT/linkd.log" || fail "linkd passed List on"
+grep '"kind":"screen"' "$OUT/term-refused.jsonl" | grep -q 'term-e2e-42' || fail "the frames after List did not pass"
 record '{"step":"viewer-only","take_size":"dropped"}'
 
 phone term --seconds 20 -- sh -c 'echo term-e2e-long; sleep 30' > "$OUT/term-revoked.jsonl" 2> "$OUT/term-revoked.log" &

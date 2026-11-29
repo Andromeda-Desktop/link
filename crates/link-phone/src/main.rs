@@ -146,7 +146,7 @@ enum Command {
     Term {
         #[arg(long, default_value_t = 10)]
         seconds: u64,
-        /// Hostile: send a frame a viewer may not send (`TakeSize`) first.
+        /// Hostile: send a frame a viewer may not send (`List`) first.
         #[arg(long)]
         refused: bool,
         #[arg(last = true, required = true)]

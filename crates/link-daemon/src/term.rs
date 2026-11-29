@@ -44,10 +44,11 @@ pub fn classify(frame: &[u8]) -> Up {
         | ClientMsg::Paste { .. }
         | ClientMsg::SpawnView { .. }
         | ClientMsg::Close { .. }
-        | ClientMsg::AnswerAsk { .. } => Up::Viewer,
-        // The phone never resizes a session; the rest belong to the window, the watcher or an agent adapter.
-        ClientMsg::TakeSize { .. }
-        | ClientMsg::Spawn { .. }
+        | ClientMsg::AnswerAsk { .. }
+        | ClientMsg::TakeSize { .. }
+        | ClientMsg::ReleaseSize { .. } => Up::Viewer,
+        // The rest belong to the window, the watcher or an agent adapter.
+        ClientMsg::Spawn { .. }
         | ClientMsg::Attach { .. }
         | ClientMsg::Snapshot { .. }
         | ClientMsg::List
@@ -220,7 +221,9 @@ mod tests {
         assert_eq!(classify(&ClientMsg::Hello { version: 1 }.encode()), Up::Hello);
         assert_eq!(classify(&view), Up::Viewer);
         assert_eq!(classify(&ClientMsg::Input { id: 7, bytes: b"ls\r".to_vec() }.encode()), Up::Viewer);
-        assert_eq!(classify(&ClientMsg::TakeSize { id: 7, size }.encode()), Up::Refused);
+        assert_eq!(classify(&ClientMsg::TakeSize { id: 7, size }.encode()), Up::Viewer);
+        assert_eq!(classify(&ClientMsg::ReleaseSize { id: 7 }.encode()), Up::Viewer);
+        assert_eq!(classify(&ClientMsg::List.encode()), Up::Refused);
         assert_eq!(classify(&ClientMsg::Attach { id: 7 }.encode()), Up::Refused);
         assert_eq!(classify(&view[..view.len() - 1]), Up::Refused);
         let mut two = view.clone();

@@ -16,6 +16,7 @@ import org.andromeda.link.core.domain.TermScreen
 import org.andromeda.link.core.domain.TermSemantic
 import org.andromeda.link.core.domain.TermSend
 import org.andromeda.link.core.domain.TermSession
+import org.andromeda.link.core.domain.TermSizeOwner
 import org.andromeda.link.core.domain.TermState
 import org.andromeda.link.core.domain.TermStatus
 import org.andromeda.link.core.domain.TermToolState
@@ -35,6 +36,7 @@ import org.andromeda.link.ffi.TermScreen as FfiScreen
 import org.andromeda.link.ffi.TermSemantic as FfiSemantic
 import org.andromeda.link.ffi.TermSend as FfiSend
 import org.andromeda.link.ffi.TermSession as FfiSession
+import org.andromeda.link.ffi.TermSizeOwner as FfiSizeOwner
 import org.andromeda.link.ffi.TermState as FfiState
 import org.andromeda.link.ffi.TermToolState as FfiToolState
 
@@ -65,6 +67,8 @@ internal fun TermSend.ffi(): FfiSend =
             FfiSend.SpawnView(req.toUInt(), cols.toUShort(), rows.toUShort(), cwd, argv, emptyList(), workspace.toULong())
         is TermSend.Close -> FfiSend.Close(sessionId.toULong())
         is TermSend.AnswerAsk -> FfiSend.AnswerAsk(sessionId.toULong(), n.toULong(), choice.toUInt())
+        is TermSend.TakeSize -> FfiSend.TakeSize(sessionId.toULong(), cols.toUShort(), rows.toUShort())
+        is TermSend.ReleaseSize -> FfiSend.ReleaseSize(sessionId.toULong())
     }
 
 private fun FfiEvent.domain(): TermEvent? =
@@ -77,11 +81,10 @@ private fun FfiEvent.domain(): TermEvent? =
                 workspaces.map { TermWorkspace(it.id.toLong(), it.name, it.root, it.symbol) },
                 sessions.map { it.domain() },
             )
-        is FfiEvent.Viewing -> TermEvent.Viewing(sessionId.toLong())
+        is FfiEvent.Viewing -> TermEvent.Viewing(sessionId.toLong(), owner.domain())
         is FfiEvent.ViewFailed -> TermEvent.ViewFailed(sessionId.toLong())
         is FfiEvent.Screen -> TermEvent.Screen(sessionId.toLong(), screen.domain())
-        // The phone never resizes a session; the next screen carries the new size.
-        is FfiEvent.SizeChanged -> null
+        is FfiEvent.SizeChanged -> TermEvent.SizeChanged(sessionId.toLong(), cols.toInt(), rows.toInt(), owner.domain())
         is FfiEvent.InputDropped -> TermEvent.InputDropped(sessionId.toLong())
         is FfiEvent.Exited -> TermEvent.Exited(sessionId.toLong(), status)
         is FfiEvent.SpawnedView -> TermEvent.SpawnedView(req.toInt(), sessionId.toLong())
@@ -201,4 +204,11 @@ private fun FfiChatBody.domain(): TermChatBody =
                 },
             )
         FfiChatBody.TurnEnd -> TermChatBody.TurnEnd
+    }
+
+private fun FfiSizeOwner.domain(): TermSizeOwner =
+    when (this) {
+        FfiSizeOwner.WINDOW -> TermSizeOwner.Window
+        FfiSizeOwner.YOU -> TermSizeOwner.You
+        FfiSizeOwner.VIEWER -> TermSizeOwner.Viewer
     }

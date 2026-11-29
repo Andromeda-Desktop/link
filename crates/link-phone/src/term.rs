@@ -17,7 +17,7 @@ use tokio::sync::mpsc;
 pub enum Plan {
     /// Starts `argv` as a phone tab.
     Spawn(Vec<String>),
-    /// Sends one frame a viewer may not send (`TakeSize`), then spawns `argv`: the desktop must drop only the first.
+    /// Sends one frame a viewer may not send (`List`), then spawns `argv`: the desktop must drop only the first.
     Refused(Vec<String>),
 }
 
@@ -33,7 +33,7 @@ pub async fn run(mut phone: Phone, id: DeviceId, plan: Plan, seconds: u64) -> an
     let argv = match plan {
         Plan::Spawn(argv) => argv,
         Plan::Refused(argv) => {
-            up.push(ClientMsg::TakeSize { id: 1, size });
+            up.push(ClientMsg::List);
             argv
         }
     };

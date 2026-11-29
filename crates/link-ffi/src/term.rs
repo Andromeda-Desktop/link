@@ -3,7 +3,7 @@
 
 use super::*;
 use andromeda_ptyd_proto::frame;
-use andromeda_ptyd_proto::proto::{ChatBody, ClientMsg, HolderMsg, LastCommand, VERSION, WinSize};
+use andromeda_ptyd_proto::proto::{ChatBody, ClientMsg, HolderMsg, LastCommand, SizeOwner, VERSION, WinSize};
 use andromeda_ptyd_proto::{proto, status};
 use link_core::terminal::{Event, Viewer};
 
@@ -13,16 +13,86 @@ use link_core::terminal::{Event, Viewer};
 pub enum TermSend {
     Hello,
     Watch,
-    View { session_id: u64 },
-    Unview { session_id: u64 },
-    Input { session_id: u64, bytes: Vec<u8> },
-    History { session_id: u64, from: u64, count: u32 },
-    Key { session_id: u64, key: u16, mods: u16, action: u8, text: String },
-    Mouse { session_id: u64, action: u8, button: u8, mods: u16, x: f32, y: f32 },
-    Paste { session_id: u64, text: Vec<u8>, force: bool },
-    SpawnView { req: u32, cols: u16, rows: u16, cwd: String, argv: Vec<String>, env: Vec<String>, workspace: u64 },
-    Close { session_id: u64 },
-    AnswerAsk { session_id: u64, n: u64, choice: u32 },
+    View {
+        session_id: u64,
+    },
+    Unview {
+        session_id: u64,
+    },
+    Input {
+        session_id: u64,
+        bytes: Vec<u8>,
+    },
+    History {
+        session_id: u64,
+        from: u64,
+        count: u32,
+    },
+    Key {
+        session_id: u64,
+        key: u16,
+        mods: u16,
+        action: u8,
+        text: String,
+    },
+    Mouse {
+        session_id: u64,
+        action: u8,
+        button: u8,
+        mods: u16,
+        x: f32,
+        y: f32,
+    },
+    Paste {
+        session_id: u64,
+        text: Vec<u8>,
+        force: bool,
+    },
+    SpawnView {
+        req: u32,
+        cols: u16,
+        rows: u16,
+        cwd: String,
+        argv: Vec<String>,
+        env: Vec<String>,
+        workspace: u64,
+    },
+    Close {
+        session_id: u64,
+    },
+    AnswerAsk {
+        session_id: u64,
+        n: u64,
+        choice: u32,
+    },
+    /// Phone layout: the session takes this grid until the desktop window acts or `ReleaseSize`.
+    TakeSize {
+        session_id: u64,
+        cols: u16,
+        rows: u16,
+    },
+    ReleaseSize {
+        session_id: u64,
+    },
+}
+
+/// Who sets a session's size, as this phone sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum TermSizeOwner {
+    Window,
+    You,
+    /// Another viewer (another phone).
+    Viewer,
+}
+
+impl From<SizeOwner> for TermSizeOwner {
+    fn from(owner: SizeOwner) -> Self {
+        match owner {
+            SizeOwner::Window => TermSizeOwner::Window,
+            SizeOwner::You => TermSizeOwner::You,
+            SizeOwner::Viewer => TermSizeOwner::Viewer,
+        }
+    }
 }
 
 impl From<TermSend> for ClientMsg {
@@ -51,6 +121,10 @@ impl From<TermSend> for ClientMsg {
             },
             TermSend::Close { session_id } => ClientMsg::Close { id: session_id },
             TermSend::AnswerAsk { session_id, n, choice } => ClientMsg::AnswerAsk { id: session_id, n, choice },
+            TermSend::TakeSize { session_id, cols, rows } => {
+                ClientMsg::TakeSize { id: session_id, size: WinSize { cols, rows, xpixel: 0, ypixel: 0 } }
+            }
+            TermSend::ReleaseSize { session_id } => ClientMsg::ReleaseSize { id: session_id },
         }
     }
 }
@@ -270,6 +344,7 @@ pub enum TermEvent {
         session_id: u64,
         cols: u16,
         rows: u16,
+        owner: TermSizeOwner,
     },
     /// A `View` that cannot apply, or the end of a view.
     ViewFailed {
@@ -283,6 +358,7 @@ pub enum TermEvent {
         session_id: u64,
         cols: u16,
         rows: u16,
+        owner: TermSizeOwner,
     },
     /// The pty's input queue was full: `len` bytes were not typed.
     InputDropped {
@@ -419,12 +495,12 @@ fn event_of(desktop: &DeviceId, event: Event) -> Option<TermEvent> {
                     .collect(),
                 sessions: sessions.into_iter().map(session_of).collect(),
             },
-            HolderMsg::Viewing { id, size, .. } => {
-                TermEvent::Viewing { session_id: id, cols: size.cols, rows: size.rows }
+            HolderMsg::Viewing { id, size, owner } => {
+                TermEvent::Viewing { session_id: id, cols: size.cols, rows: size.rows, owner: owner.into() }
             }
             HolderMsg::ViewFailed { id } => TermEvent::ViewFailed { session_id: id },
-            HolderMsg::SizeChanged { id, size, .. } => {
-                TermEvent::SizeChanged { session_id: id, cols: size.cols, rows: size.rows }
+            HolderMsg::SizeChanged { id, size, owner } => {
+                TermEvent::SizeChanged { session_id: id, cols: size.cols, rows: size.rows, owner: owner.into() }
             }
             HolderMsg::InputDropped { id, len } => TermEvent::InputDropped { session_id: id, len },
             HolderMsg::Exited { id, status } => TermEvent::Exited { session_id: id, status },

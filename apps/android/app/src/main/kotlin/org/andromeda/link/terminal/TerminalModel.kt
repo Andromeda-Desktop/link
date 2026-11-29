@@ -7,6 +7,7 @@ import org.andromeda.link.core.domain.TermEvent
 import org.andromeda.link.core.domain.TermScreen
 import org.andromeda.link.core.domain.TermSend
 import org.andromeda.link.core.domain.TermSession
+import org.andromeda.link.core.domain.TermSizeOwner
 import org.andromeda.link.core.domain.TermWorkspace
 import org.andromeda.link.core.domain.TerminalStream
 
@@ -61,6 +62,30 @@ sealed interface View {
     ) : View
 }
 
+/** A grid in cells. */
+data class Grid(
+    val cols: Int,
+    val rows: Int,
+)
+
+/** Phone layout: whether the selected session runs at the phone's grid. */
+sealed interface PhoneSize {
+    /** The desktop window sets the size. */
+    data object Off : PhoneSize
+
+    /** A `TakeSize` for [grid] went out; ptyd's `SizeChanged` (owner You) confirms it. */
+    data class Asking(
+        val grid: Grid,
+    ) : PhoneSize
+
+    data class Holding(
+        val grid: Grid,
+    ) : PhoneSize
+
+    /** The desktop took the size back; the phone asks again only on [TerminalInput.Refit]. */
+    data object Lost : PhoneSize
+}
+
 data class TerminalState(
     val link: Link = Link.Off,
     val workspaces: List<TermWorkspace> = emptyList(),
@@ -85,6 +110,9 @@ data class TerminalState(
     val attempts: Int = 0,
     /** The newest connection number this link session showed; a `Hello`'s answer is newer. */
     val seen: Long = 0,
+    /** The phone's grid while the grid shows in Phone layout; null otherwise. */
+    val wanted: Grid? = null,
+    val size: PhoneSize = PhoneSize.Off,
 )
 
 sealed interface TerminalInput {
@@ -121,6 +149,12 @@ sealed interface TerminalInput {
         val sessionId: Long,
     ) : TerminalInput
 
+    data class PhoneGrid(
+        val grid: Grid?,
+    ) : TerminalInput
+
+    data object Refit : TerminalInput
+
     data class Spawn(
         val cols: Int,
         val rows: Int,
@@ -154,12 +188,68 @@ const val CONNECT_TIMEOUT_MS = 10_000L
 fun reduce(
     state: TerminalState,
     input: TerminalInput,
+): Pair<TerminalState, List<Effect>> {
+    val (next, effects) = step(state, input)
+    val (synced, more) = syncSize(next)
+    return synced to effects + more
+}
+
+/**
+ * Phone layout's one rule: a selected, viewed session on a live link runs at [TerminalState.wanted] unless the
+ * desktop took the size back. ptyd returns the size itself when the phone stops viewing.
+ */
+private fun syncSize(state: TerminalState): Pair<TerminalState, List<Effect>> {
+    val id = state.selected
+    val viewed = state.link is Link.Live && (state.view == View.Waiting || state.view == View.Live)
+    val wanted = state.wanted
+    return when (val size = state.size) {
+        PhoneSize.Off ->
+            if (id != null && viewed && wanted != null) {
+                state.copy(size = PhoneSize.Asking(wanted)) to listOf(Effect.Send(TermSend.TakeSize(id, wanted.cols, wanted.rows)))
+            } else {
+                state to emptyList()
+            }
+        is PhoneSize.Asking -> follow(state, id.takeIf { viewed }, size.grid, wanted) { PhoneSize.Asking(it) }
+        is PhoneSize.Holding -> follow(state, id.takeIf { viewed }, size.grid, wanted) { PhoneSize.Holding(it) }
+        PhoneSize.Lost -> (if (wanted == null) state.copy(size = PhoneSize.Off) else state) to emptyList()
+    }
+}
+
+/** An asked or held size follows [wanted]: a new grid asks again, none gives the size back. [id] is null when not viewed. */
+private fun follow(
+    state: TerminalState,
+    id: Long?,
+    asked: Grid,
+    wanted: Grid?,
+    same: (Grid) -> PhoneSize,
+): Pair<TerminalState, List<Effect>> =
+    when {
+        id == null -> state.copy(size = PhoneSize.Off) to emptyList()
+        wanted == null -> state.copy(size = PhoneSize.Off) to listOf(Effect.Send(TermSend.ReleaseSize(id)))
+        wanted != asked -> state.copy(size = same(wanted)) to listOf(Effect.Send(TermSend.TakeSize(id, wanted.cols, wanted.rows)))
+        else -> state to emptyList()
+    }
+
+/** A size owner the phone heard for its selected session. */
+private fun onOwner(
+    state: TerminalState,
+    owner: TermSizeOwner,
+): TerminalState =
+    when (val size = state.size) {
+        is PhoneSize.Asking -> if (owner == TermSizeOwner.You) state.copy(size = PhoneSize.Holding(size.grid)) else state
+        is PhoneSize.Holding -> if (owner == TermSizeOwner.You) state else state.copy(size = PhoneSize.Lost)
+        PhoneSize.Off, PhoneSize.Lost -> state
+    }
+
+private fun step(
+    state: TerminalState,
+    input: TerminalInput,
 ): Pair<TerminalState, List<Effect>> =
     when (input) {
         TerminalInput.Open -> if (state.link == Link.Off) connect(state.copy(attempts = 0)) else state to emptyList()
         TerminalInput.Leave -> {
             val unview = state.selected?.takeIf { state.link is Link.Live }?.let { listOf(Effect.Send(TermSend.Unview(it))) }
-            TerminalState(seen = state.seen) to unview.orEmpty()
+            TerminalState(seen = state.seen, wanted = state.wanted) to unview.orEmpty()
         }
         TerminalInput.LinkUp -> if (state.link == Link.Offline) connect(state.copy(attempts = 0)) else state to emptyList()
         // A new link session numbers connections from 1 again, so the newest number seen resets in every state.
@@ -210,6 +300,8 @@ fun reduce(
                 state to emptyList()
             }
         is TerminalInput.Select -> select(state, input.sessionId)
+        is TerminalInput.PhoneGrid -> state.copy(wanted = input.grid) to emptyList()
+        TerminalInput.Refit -> (if (state.size == PhoneSize.Lost) state.copy(size = PhoneSize.Off) else state) to emptyList()
         is TerminalInput.Spawn ->
             if (state.link is Link.Live && state.spawning == null) {
                 val req = state.nextReq
@@ -243,7 +335,9 @@ private fun select(
     id: Long,
 ): Pair<TerminalState, List<Effect>> {
     if (state.selected == id) return state to emptyList()
-    val next = state.copy(selected = id, view = View.Waiting, screen = null, chat = emptyMap(), commands = emptyList())
+    // The Unview gives the old session's size back; the new one starts at the desktop's size.
+    val next =
+        state.copy(selected = id, view = View.Waiting, screen = null, chat = emptyMap(), commands = emptyList(), size = PhoneSize.Off)
     if (state.link !is Link.Live) return next to emptyList()
     val unview = state.selected?.let { Effect.Send(TermSend.Unview(it)) }
     return next to listOfNotNull(unview, Effect.Send(TermSend.View(id)))
@@ -256,7 +350,9 @@ private fun onEvent(
     when (event) {
         is TermEvent.Ready -> {
             val view = state.selected?.let { Effect.Send(TermSend.View(it)) }
-            state.copy(link = Link.Live(conn(state) ?: 0), view = if (view != null) View.Waiting else View.None) to
+            // A new connection views afresh: the old one's size went back with it.
+            val size = if (state.size == PhoneSize.Lost) PhoneSize.Lost else PhoneSize.Off
+            state.copy(link = Link.Live(conn(state) ?: 0), view = if (view != null) View.Waiting else View.None, size = size) to
                 listOfNotNull(Effect.Send(TermSend.Watch), view)
         }
         is TermEvent.Mismatch -> state.copy(link = Link.Mismatch(event.version, event.min, event.phone)) to emptyList()
@@ -267,7 +363,8 @@ private fun onEvent(
             } else {
                 state to emptyList()
             }
-        is TermEvent.Viewing -> mine(state, event.sessionId) { it.copy(view = View.Waiting, attempts = 0) }
+        is TermEvent.Viewing -> mine(state, event.sessionId) { onOwner(it.copy(view = View.Waiting, attempts = 0), event.owner) }
+        is TermEvent.SizeChanged -> mine(state, event.sessionId) { onOwner(it, event.owner) }
         is TermEvent.ViewFailed -> mine(state, event.sessionId) { it.copy(view = View.Failed) }
         is TermEvent.Screen -> mine(state, event.sessionId) { it.copy(view = View.Live, screen = event.screen, attempts = 0) }
         is TermEvent.Exited -> mine(state, event.sessionId) { it.copy(view = View.Exited(event.status)) }

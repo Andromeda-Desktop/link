@@ -105,7 +105,21 @@ sealed interface TermSend {
         val n: Long,
         val choice: Int,
     ) : TermSend
+
+    /** Phone layout: the session takes this grid until the desktop window acts or [ReleaseSize]. */
+    data class TakeSize(
+        val sessionId: Long,
+        val cols: Int,
+        val rows: Int,
+    ) : TermSend
+
+    data class ReleaseSize(
+        val sessionId: Long,
+    ) : TermSend
 }
+
+/** Who sets a session's size, as this phone sees it; [Viewer] is another phone. */
+enum class TermSizeOwner { Window, You, Viewer }
 
 sealed interface TermColor {
     data object Default : TermColor
@@ -271,6 +285,14 @@ sealed interface TermEvent {
 
     data class Viewing(
         val sessionId: Long,
+        val owner: TermSizeOwner,
+    ) : TermEvent
+
+    data class SizeChanged(
+        val sessionId: Long,
+        val cols: Int,
+        val rows: Int,
+        val owner: TermSizeOwner,
     ) : TermEvent
 
     data class ViewFailed(
