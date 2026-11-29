@@ -1,5 +1,6 @@
 package org.andromeda.link.ui.theme
 
+import android.content.res.Resources
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
@@ -7,6 +8,7 @@ import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.Typeface
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import org.andromeda.link.R
@@ -20,12 +22,30 @@ val Inter =
         },
     )
 
-/** Fira Code (SIL OFL 1.1, license in assets/licenses), the token mono family. */
-val FiraCode = FontFamily(Font(R.font.fira_code_regular))
+/**
+ * The token mono family: Fira Code, then a Noto Sans Symbols 2 subset for the symbols it lacks (agent CLIs draw ⏵ and
+ * ⏺; no phone font has them), chosen per glyph. Both SIL OFL 1.1, licenses in assets/licenses.
+ */
+fun monoFamily(resources: Resources): FontFamily {
+    fun family(id: Int) =
+        android.graphics.fonts.FontFamily
+            .Builder(
+                android.graphics.fonts.Font
+                    .Builder(resources, id)
+                    .build(),
+            ).build()
+    val typeface =
+        android.graphics.Typeface
+            .CustomFallbackBuilder(family(R.font.fira_code_regular))
+            .addCustomFallback(family(R.font.noto_sans_symbols2_subset))
+            .build()
+    return FontFamily(Typeface(typeface))
+}
 
 /** The token type roles at phone size: desktop size x text_scale_l, in sp so text follows the user's size. */
 @Immutable
 data class PhoneType(
+    val monoFamily: FontFamily = FontFamily.Monospace,
     val caption: TextStyle = phone(Tok.Type.caption),
     val footnote: TextStyle = phone(Tok.Type.footnote),
     val body: TextStyle = phone(Tok.Type.body, singleLine = true),
@@ -35,7 +55,7 @@ data class PhoneType(
     val title2: TextStyle = phone(Tok.Type.title2),
     val title1: TextStyle = phone(Tok.Type.title1),
     val large: TextStyle = phone(Tok.Type.large),
-    val mono: TextStyle = phone(Tok.Type.mono).copy(fontFamily = FiraCode),
+    val mono: TextStyle = phone(Tok.Type.mono).copy(fontFamily = monoFamily),
 )
 
 /** Token tracking is already in em. [singleLine] roles (row text) take the unscaled paragraph line, as the mockups do. */

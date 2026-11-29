@@ -27,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -141,8 +142,8 @@ fun TerminalScreen(
                     })
                 }
             }
-            NewTabSheet(newTab, state, workspace, { newTab = false }) { cwd, argv ->
-                viewModel.spawn(SPAWN_COLS, SPAWN_ROWS, cwd, argv)
+            NewTabSheet(newTab, state, workspace, { newTab = false }) { cwd, argv, space ->
+                viewModel.spawn(SPAWN_COLS, SPAWN_ROWS, cwd, argv, space)
             }
             LaunchedEffect(state.spawning, state.spawnError) {
                 if (newTab && state.spawning == null && state.spawnError == null && state.selected != null) newTab = false
@@ -388,15 +389,17 @@ private fun Body(
                     Text(stringResource(R.string.term_view_failed), t.paragraph, Modifier.padding(Tok.Space.p16.dp), color = s.label2)
                 screen != null && (screenPage || kind == Kind.App) -> GridView(screen, gridMode, onGridMode, Modifier.fillMaxSize())
                 kind == Kind.Agent ->
-                    ChatStream(
-                        state.chat.values.sortedBy { it.n },
-                        session?.status?.app ?: session?.program.orEmpty(),
-                        desktopName,
-                        find,
-                        { n, choice -> session?.let { send(TermSend.AnswerAsk(it.id, n, choice)) } },
-                        Modifier.fillMaxSize(),
-                        header = { screen?.let { LiveRow(it, onScreen) } },
-                    )
+                    key(session?.id) {
+                        ChatStream(
+                            state.chat.values.sortedBy { it.n },
+                            session?.status?.app ?: session?.program.orEmpty(),
+                            desktopName,
+                            find,
+                            { n, choice -> session?.let { send(TermSend.AnswerAsk(it.id, n, choice)) } },
+                            Modifier.fillMaxSize(),
+                            header = { screen?.let { LiveRow(it, onScreen) } },
+                        )
+                    }
                 screen != null -> {
                     val blocks = remember(screen, state.commands) { blocks(screen, state.commands) }
                     OutputStream(

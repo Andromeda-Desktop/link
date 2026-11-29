@@ -10,7 +10,7 @@ publish = false
 
 [workspace.dependencies]
 # Andromeda Terminal's pty holder wire types, pinned to a desktop commit.
-andromeda-ptyd-proto = { git = "https://github.com/Andromeda-Desktop/desktop", rev = "63d904e0efca29877088713d567ff814d6e91494" }
+andromeda-ptyd-proto = { git = "https://github.com/Andromeda-Desktop/desktop", rev = "ea4d1cf8c955b0f9bc20c83bc276b4ca7b38342b" }
 link-api = { path = "crates/link-api" }
 link-proto = { path = "crates/link-proto" }
 link-core = { path = "crates/link-core" }
@@ -44,7 +44,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 serde = { version = "1", features = ["derive"] }
 serde_bytes = "0.11"
 serde_json = "1"
-spake2 = "0.4"
+spake2 = { version = "=0.5.0-pre.0", features = ["getrandom"] }
 thiserror = "2"
 uniffi = { version = "0.29", default-features = false }
 tokio = { version = "1", features = ["rt", "macros", "net", "time", "signal", "sync", "io-util", "fs"] }

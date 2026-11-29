@@ -20,7 +20,7 @@ pub enum TermSend {
     Key { session_id: u64, key: u16, mods: u16, action: u8, text: String },
     Mouse { session_id: u64, action: u8, button: u8, mods: u16, x: f32, y: f32 },
     Paste { session_id: u64, text: Vec<u8>, force: bool },
-    SpawnView { req: u32, cols: u16, rows: u16, cwd: String, argv: Vec<String>, env: Vec<String> },
+    SpawnView { req: u32, cols: u16, rows: u16, cwd: String, argv: Vec<String>, env: Vec<String>, workspace: u64 },
     Close { session_id: u64 },
     AnswerAsk { session_id: u64, n: u64, choice: u32 },
 }
@@ -41,9 +41,14 @@ impl From<TermSend> for ClientMsg {
                 ClientMsg::Mouse { id: session_id, action, button, mods, x, y }
             }
             TermSend::Paste { session_id, text, force } => ClientMsg::Paste { id: session_id, text, force },
-            TermSend::SpawnView { req, cols, rows, cwd, argv, env } => {
-                ClientMsg::SpawnView { req, size: WinSize { cols, rows, xpixel: 0, ypixel: 0 }, cwd, argv, env }
-            }
+            TermSend::SpawnView { req, cols, rows, cwd, argv, env, workspace } => ClientMsg::SpawnView {
+                req,
+                size: WinSize { cols, rows, xpixel: 0, ypixel: 0 },
+                cwd,
+                argv,
+                env,
+                workspace,
+            },
             TermSend::Close { session_id } => ClientMsg::Close { id: session_id },
             TermSend::AnswerAsk { session_id, n, choice } => ClientMsg::AnswerAsk { id: session_id, n, choice },
         }

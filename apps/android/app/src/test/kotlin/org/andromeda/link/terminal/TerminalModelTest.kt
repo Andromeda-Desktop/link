@@ -52,7 +52,7 @@ class TerminalModelTest {
                     3 -> TerminalInput.LinkUp
                     4 -> TerminalInput.Retry
                     5 -> TerminalInput.Select(random.nextLong(1, 4))
-                    6 -> TerminalInput.Spawn(80, 24, "/", listOf("sh"))
+                    6 -> TerminalInput.Spawn(80, 24, "/", listOf("sh"), 0)
                     7 -> if (timers.isEmpty()) TerminalInput.Open else TerminalInput.TimedOut(timers.removeAt(random.nextInt(timers.size)))
                     8, 9, 10 -> pending.removeFirstOrNull() ?: TerminalInput.Open
                     11 ->

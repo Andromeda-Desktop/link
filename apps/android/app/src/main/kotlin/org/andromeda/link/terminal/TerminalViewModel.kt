@@ -68,7 +68,8 @@ class TerminalViewModel(
         rows: Int,
         cwd: String,
         argv: List<String>,
-    ) = post(TerminalInput.Spawn(cols, rows, cwd, argv))
+        workspace: Long,
+    ) = post(TerminalInput.Spawn(cols, rows, cwd, argv, workspace))
 
     /** Sends [send] for the selected session's live connection; dropped when there is none. */
     fun send(send: TermSend) {

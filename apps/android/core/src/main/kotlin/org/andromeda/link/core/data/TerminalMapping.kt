@@ -62,7 +62,7 @@ internal fun TermSend.ffi(): FfiSend =
         is TermSend.Key -> FfiSend.Key(sessionId.toULong(), key.toUShort(), mods.toUShort(), action.toUByte(), text)
         is TermSend.Paste -> FfiSend.Paste(sessionId.toULong(), text, force)
         is TermSend.SpawnView ->
-            FfiSend.SpawnView(req.toUInt(), cols.toUShort(), rows.toUShort(), cwd, argv, emptyList())
+            FfiSend.SpawnView(req.toUInt(), cols.toUShort(), rows.toUShort(), cwd, argv, emptyList(), workspace.toULong())
         is TermSend.Close -> FfiSend.Close(sessionId.toULong())
         is TermSend.AnswerAsk -> FfiSend.AnswerAsk(sessionId.toULong(), n.toULong(), choice.toUInt())
     }

@@ -126,6 +126,7 @@ sealed interface TerminalInput {
         val rows: Int,
         val cwd: String,
         val argv: List<String>,
+        val workspace: Long,
     ) : TerminalInput
 }
 
@@ -213,7 +214,7 @@ fun reduce(
             if (state.link is Link.Live && state.spawning == null) {
                 val req = state.nextReq
                 state.copy(spawning = req, nextReq = req + 1, spawnError = null) to
-                    listOf(Effect.Send(TermSend.SpawnView(req, input.cols, input.rows, input.cwd, input.argv)))
+                    listOf(Effect.Send(TermSend.SpawnView(req, input.cols, input.rows, input.cwd, input.argv, input.workspace)))
             } else {
                 state to emptyList()
             }

@@ -157,6 +157,7 @@ internal fun DrawerContent(
     val found = state.sessions.filter { query.isBlank() || listOf(title(it), it.cwd, it.program).any { f -> f.contains(query, true) } }
     val needs = found.filter(::needsYou)
     val here = found.filter { it.workspace == workspace && !needsYou(it) }
+    val loose = found.filter { session -> !needsYou(session) && state.workspaces.none { it.id == session.workspace } }
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.padding(horizontal = Tok.Space.p16.dp, vertical = Tok.Space.p12.dp)) {
             Text(desktopName, t.title1, maxLines = 1)
@@ -198,7 +199,11 @@ internal fun DrawerContent(
                 item { SectionTitle(stringResource(R.string.term_sessions)) }
                 items(here, key = { "s${it.id}" }) { SessionRow(it, it.id == state.selected, onSession) }
             }
-            if (needs.isEmpty() && here.isEmpty()) {
+            if (loose.isNotEmpty()) {
+                item { SectionTitle(stringResource(R.string.term_no_workspace)) }
+                items(loose, key = { "l${it.id}" }) { SessionRow(it, it.id == state.selected, onSession) }
+            }
+            if (needs.isEmpty() && here.isEmpty() && loose.isEmpty()) {
                 item {
                     val name =
                         state.workspaces
@@ -284,7 +289,7 @@ internal fun BoxScope.NewTabSheet(
     state: TerminalState,
     workspace: Long?,
     onDismiss: () -> Unit,
-    onOpen: (cwd: String, argv: List<String>) -> Unit,
+    onOpen: (cwd: String, argv: List<String>, workspace: Long) -> Unit,
 ) {
     val s = LinkTheme.scheme
     val t = LinkTheme.phoneType
@@ -330,7 +335,7 @@ internal fun BoxScope.NewTabSheet(
         state.spawnError?.let { Text(stringResource(R.string.term_spawn_failed, it), t.footnote, color = s.dangerText) }
         Capsule(
             stringResource(R.string.term_open),
-            { onOpen(root, kind.argv) },
+            { onOpen(root, kind.argv, space ?: 0) },
             Modifier.fillMaxWidth().alpha(if (state.spawning != null) Tok.Phone.offAlpha else 1f),
             kind = CapsuleKind.Primary,
             large = true,

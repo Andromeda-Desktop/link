@@ -92,6 +92,8 @@ sealed interface TermSend {
         val rows: Int,
         val cwd: String,
         val argv: List<String>,
+        /** 0: none. */
+        val workspace: Long,
     ) : TermSend
 
     data class Close(

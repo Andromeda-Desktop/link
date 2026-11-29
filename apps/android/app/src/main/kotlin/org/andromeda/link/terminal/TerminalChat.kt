@@ -1,6 +1,7 @@
 package org.andromeda.link.terminal
 
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,9 +23,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
@@ -57,12 +63,15 @@ fun ChatStream(
     modifier: Modifier = Modifier,
     header: @Composable () -> Unit = {},
 ) {
+    val rows = remember(items) { chatRows(items) }
+    val open = remember { mutableStateMapOf<String, Boolean>() }
+    val toggle = { key: String -> open[key] = open[key] != true }
     val list = rememberLazyListState()
     val last = items.lastOrNull()
     // The stream follows new items only while the user reads the bottom.
     LaunchedEffect(items.size, last) {
-        if (items.isNotEmpty() && (!list.canScrollForward || list.firstVisibleItemIndex >= items.size - 2)) {
-            list.scrollToItem(items.size)
+        if (rows.isNotEmpty() && (!list.canScrollForward || list.firstVisibleItemIndex >= rows.size - 2)) {
+            list.scrollToItem(rows.size)
         }
     }
     LazyColumn(
@@ -72,16 +81,112 @@ fun ChatStream(
         verticalArrangement = Arrangement.spacedBy(Tok.Space.p8.dp),
     ) {
         item(key = "header") { header() }
-        items(items, key = { it.n }) { item ->
-            when (val body = item.body) {
-                is TermChatBody.User -> UserBubble(body.text, find)
-                is TermChatBody.Text -> Found(body.text, LinkTheme.phoneType.title3.copy(fontWeight = null), find)
-                is TermChatBody.Tool -> StepRow(body)
-                is TermChatBody.Ask -> AskCard(body, agent, desktopName) { onAnswer(item.n, it) }
-                TermChatBody.TurnEnd -> Separator(Modifier.padding(vertical = Tok.Space.p4.dp))
+        items(rows, key = { it.key }) { row ->
+            when (row) {
+                is ChatRow.Steps ->
+                    if (row.steps.size == 1) {
+                        StepRow(row.steps[0], open[stepKey(row.steps[0])] == true) { toggle(stepKey(row.steps[0])) }
+                    } else {
+                        StepGroup(row, { open[it] == true }, toggle)
+                    }
+                is ChatRow.One ->
+                    when (val body = row.item.body) {
+                        is TermChatBody.User -> UserBubble(body.text, find)
+                        is TermChatBody.Text -> Found(body.text, LinkTheme.phoneType.title3.copy(fontWeight = null), find)
+                        is TermChatBody.Tool -> StepRow(row.item, open[stepKey(row.item)] == true) { toggle(stepKey(row.item)) }
+                        is TermChatBody.Ask -> AskCard(body, agent, desktopName) { onAnswer(row.item.n, it) }
+                        TermChatBody.TurnEnd -> Separator(Modifier.padding(vertical = Tok.Space.p4.dp))
+                    }
             }
         }
     }
+}
+
+/** A list row: one chat item, or a run of adjacent tool steps that collapses to one row. */
+private sealed interface ChatRow {
+    val key: String
+
+    data class One(
+        val item: TermChatItem,
+    ) : ChatRow {
+        override val key get() = stepKey(item)
+    }
+
+    /** Keyed by its first step, so the key stays while later steps join the run. */
+    data class Steps(
+        val steps: List<TermChatItem>,
+    ) : ChatRow {
+        override val key get() = "s${steps[0].n}"
+    }
+}
+
+private fun stepKey(item: TermChatItem) = "i${item.n}"
+
+private fun chatRows(items: List<TermChatItem>): List<ChatRow> {
+    val rows = ArrayList<ChatRow>()
+    var run = ArrayList<TermChatItem>()
+    for (item in items) {
+        if (item.body is TermChatBody.Tool) {
+            run.add(item)
+            continue
+        }
+        if (run.isNotEmpty()) rows.add(ChatRow.Steps(run)).also { run = ArrayList() }
+        rows.add(ChatRow.One(item))
+    }
+    if (run.isNotEmpty()) rows.add(ChatRow.Steps(run))
+    return rows
+}
+
+/** A run of steps: one summary row; open, it lists each step. */
+@Composable
+private fun StepGroup(
+    row: ChatRow.Steps,
+    isOpen: (String) -> Boolean,
+    onToggle: (String) -> Unit,
+) {
+    val s = LinkTheme.scheme
+    val t = LinkTheme.phoneType
+    val expanded = isOpen(row.key)
+    val tools = row.steps.map { it.body as TermChatBody.Tool }
+    val failed = tools.count { it.state == TermToolState.Failed }
+    val running = tools.any { it.state == TermToolState.Running }
+    Column(Modifier.fillMaxWidth().animateContentSize()) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 36.dp)
+                .clickable(role = Role.Button) { onToggle(row.key) },
+            horizontalArrangement = Arrangement.spacedBy(Tok.Space.p8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                pluralStringResource(R.plurals.term_steps, tools.size, tools.size),
+                t.body.copy(fontWeight = t.headline.fontWeight),
+                Modifier.weight(1f),
+                color = s.label1,
+                maxLines = 1,
+            )
+            val (meta, color) =
+                when {
+                    running -> stringResource(R.string.term_state_running) to s.label3
+                    failed > 0 -> pluralStringResource(R.plurals.term_steps_failed, failed, failed) to s.dangerText
+                    else -> duration(tools.sumOf { it.durationMs }) to s.label3
+                }
+            Text(meta, t.footnote, color = color, maxLines = 1)
+            Chevron(expanded)
+        }
+        if (expanded) {
+            Column(Modifier.padding(start = Tok.Space.p12.dp)) {
+                row.steps.forEach { StepRow(it, isOpen(stepKey(it))) { onToggle(stepKey(it)) } }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Chevron(expanded: Boolean) {
+    val turn by animateFloatAsState(if (expanded) 90f else 0f, label = "chevron")
+    Symbol(Icons.Chev, LinkTheme.scheme.label3, Modifier.rotate(turn), size = Tok.Size.symbol.dp)
 }
 
 @Composable
@@ -141,25 +246,47 @@ fun matches(
     return n
 }
 
-/** One tool step: verb, object, meta; 36 tall. */
+/** One tool step: verb, object, meta, chevron; 36 tall. Open, the full object shows in a well below. */
 @Composable
-private fun StepRow(tool: TermChatBody.Tool) {
+private fun StepRow(
+    item: TermChatItem,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+) {
+    val tool = item.body as TermChatBody.Tool
     val s = LinkTheme.scheme
     val t = LinkTheme.phoneType
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 36.dp),
-        horizontalArrangement = Arrangement.spacedBy(Tok.Space.p8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(tool.tool, t.body.copy(fontWeight = t.headline.fontWeight), color = s.label1, maxLines = 1)
-        Text(tool.obj, t.mono, Modifier.weight(1f), color = s.label2, maxLines = 1)
-        val (meta, color) =
-            when (tool.state) {
-                TermToolState.Running -> stringResource(R.string.term_state_running) to s.label3
-                TermToolState.Ok -> duration(tool.durationMs) to s.label3
-                TermToolState.Failed -> stringResource(R.string.term_failed) to s.dangerText
-            }
-        Text(meta, t.footnote, color = color, maxLines = 1)
+    Column(Modifier.fillMaxWidth().animateContentSize()) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 36.dp)
+                .clickable(role = Role.Button, onClick = onToggle),
+            horizontalArrangement = Arrangement.spacedBy(Tok.Space.p8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(tool.tool, t.body.copy(fontWeight = t.headline.fontWeight), color = s.label1, maxLines = 1)
+            Text(if (expanded) "" else tool.obj, t.mono, Modifier.weight(1f), color = s.label2, maxLines = 1)
+            val (meta, color) =
+                when (tool.state) {
+                    TermToolState.Running -> stringResource(R.string.term_state_running) to s.label3
+                    TermToolState.Ok -> duration(tool.durationMs) to s.label3
+                    TermToolState.Failed -> stringResource(R.string.term_failed) to s.dangerText
+                }
+            Text(meta, t.footnote, color = color, maxLines = 1)
+            Chevron(expanded)
+        }
+        if (expanded) {
+            Text(
+                tool.obj,
+                t.mono,
+                Modifier
+                    .fillMaxWidth()
+                    .background(s.view, RoundedCornerShape(Tok.Radius.r20.dp))
+                    .padding(Tok.Space.p16.dp),
+                color = s.label2,
+            )
+        }
     }
 }
 

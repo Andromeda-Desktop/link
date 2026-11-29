@@ -37,7 +37,7 @@ pub async fn run(mut phone: Phone, id: DeviceId, plan: Plan, seconds: u64) -> an
             argv
         }
     };
-    up.push(ClientMsg::SpawnView { req: 1, size, cwd: "/".into(), argv, env: Vec::new() });
+    up.push(ClientMsg::SpawnView { req: 1, size, cwd: "/".into(), argv, env: Vec::new(), workspace: 0 });
     for message in up {
         control.send(Message::TermUp(TermUp { frame: message.encode() })).await?;
     }

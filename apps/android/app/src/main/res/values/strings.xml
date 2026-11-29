@@ -403,6 +403,15 @@
         <item quantity="other">%1$d matches</item>
     </plurals>
     <string name="term_failed">Failed</string>
+    <string name="term_no_workspace">No workspace</string>
+    <plurals name="term_steps">
+        <item quantity="one">%1$d step</item>
+        <item quantity="other">%1$d steps</item>
+    </plurals>
+    <plurals name="term_steps_failed">
+        <item quantity="one">%1$d failed</item>
+        <item quantity="other">%1$d failed</item>
+    </plurals>
     <string name="term_copy_screen">Copy screen</string>
     <string name="term_close_session">Close session</string>
     <string name="term_copied">Copied</string>
