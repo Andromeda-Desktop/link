@@ -253,9 +253,11 @@ sealed interface TermEvent {
         val version: Int,
     ) : TermEvent
 
+    /** The desktop's ptyd speaks [min] to [version]; this app speaks [phone]. */
     data class Mismatch(
         val version: Int,
         val min: Int,
+        val phone: Int,
     ) : TermEvent
 
     /** The whole table; drop one with an older [seq]. */

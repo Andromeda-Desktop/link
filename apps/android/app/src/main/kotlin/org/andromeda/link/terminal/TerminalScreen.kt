@@ -486,7 +486,7 @@ private fun MismatchBody(
     Column(modifier.padding(Tok.Space.p24.dp), verticalArrangement = Arrangement.spacedBy(Tok.Space.p16.dp)) {
         Symbol(Icons.Alert, s.label1)
         Text(stringResource(R.string.term_mismatch_title, desktopName), t.title1)
-        Text(stringResource(R.string.term_mismatch_body, link.min, desktopName, link.version), t.paragraph, color = s.label2)
+        Text(stringResource(R.string.term_mismatch_body, link.phone, desktopName, link.version), t.paragraph, color = s.label2)
         Row(
             Modifier
                 .fillMaxWidth()

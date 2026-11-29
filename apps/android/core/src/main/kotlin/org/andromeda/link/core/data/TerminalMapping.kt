@@ -70,7 +70,7 @@ internal fun TermSend.ffi(): FfiSend =
 private fun FfiEvent.domain(): TermEvent? =
     when (this) {
         is FfiEvent.Ready -> TermEvent.Ready(version.toInt())
-        is FfiEvent.Mismatch -> TermEvent.Mismatch(version.toInt(), min.toInt())
+        is FfiEvent.Mismatch -> TermEvent.Mismatch(version.toInt(), min.toInt(), phone.toInt())
         is FfiEvent.Workspaces ->
             TermEvent.Workspaces(
                 seq.toLong(),

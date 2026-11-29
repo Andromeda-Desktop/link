@@ -83,7 +83,9 @@ pub async fn run(mut phone: Phone, id: DeviceId, plan: Plan, seconds: u64) -> an
         for event in out.events {
             let line = match &event {
                 Event::Ready { version } => json!({ "kind": "ready", "version": version }),
-                Event::Mismatch { version, min } => json!({ "kind": "mismatch", "version": version, "min": min }),
+                Event::Mismatch { version, min, phone } => {
+                    json!({ "kind": "mismatch", "version": version, "min": min, "phone": phone })
+                }
                 Event::Screen { id, screen } => {
                     let rows: Vec<String> = screen
                         .lines

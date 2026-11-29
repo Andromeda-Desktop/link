@@ -249,10 +249,11 @@ pub enum TermEvent {
     Ready {
         version: u32,
     },
-    /// ptyd speaks only `min..=version`, which this app does not.
+    /// ptyd speaks only `min..=version`; this app speaks `phone`.
     Mismatch {
         version: u32,
         min: u32,
+        phone: u32,
     },
     /// The whole table after each change; drop one with an older `seq`.
     Workspaces {
@@ -402,7 +403,7 @@ impl Terminal {
 fn event_of(desktop: &DeviceId, event: Event) -> Option<TermEvent> {
     Some(match event {
         Event::Ready { version } => TermEvent::Ready { version },
-        Event::Mismatch { version, min } => TermEvent::Mismatch { version, min },
+        Event::Mismatch { version, min, phone } => TermEvent::Mismatch { version, min, phone },
         Event::Screen { id, screen } => TermEvent::Screen { session_id: id, screen: screen_of(screen) },
         Event::Holder(message) => match message {
             HolderMsg::Workspaces { seq, workspaces, sessions } => TermEvent::Workspaces {

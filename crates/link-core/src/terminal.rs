@@ -6,7 +6,10 @@ use std::sync::{Arc, Mutex as StdMutex};
 
 use crate::wire::RecvStream;
 use andromeda_ptyd_proto::frame::Screen;
-use andromeda_ptyd_proto::proto::{ClientMsg, DecodeError, HolderMsg, MIN_VERSION, VERSION, split_frame};
+use andromeda_ptyd_proto::proto::{ClientMsg, DecodeError, HolderMsg, VERSION, split_frame};
+
+/// ptyd has viewers (`View`, `Frame`) from protocol 3; its `MIN_VERSION` is the floor for windows, not for viewers.
+const VIEWER_VERSION: u32 = 3;
 
 /// A desktop's `term-stream` as a transfer event carries it: whoever handles the event takes it once.
 #[derive(Clone)]
@@ -40,8 +43,8 @@ impl Eq for TermStream {}
 pub enum Event {
     /// ptyd speaks `version` with this phone; the phone may now send `Watch`, `View` and `SpawnView`.
     Ready { version: u32 },
-    /// ptyd speaks only `min..=version`, which this phone does not.
-    Mismatch { version: u32, min: u32 },
+    /// ptyd speaks only `min..=version`; this phone needs `phone` (viewers from protocol 3, at most its own).
+    Mismatch { version: u32, min: u32, phone: u32 },
     /// Session `id`'s whole screen after a frame; its ack is in the same [`Output`].
     Screen { id: u64, screen: Screen },
     /// Any other holder message a viewer gets.
@@ -96,8 +99,8 @@ impl Viewer {
         match message {
             HolderMsg::Version { version, min } => {
                 let common = version.min(VERSION);
-                if common < min.max(MIN_VERSION) {
-                    out.events.push(Event::Mismatch { version, min });
+                if common < min.max(VIEWER_VERSION) {
+                    out.events.push(Event::Mismatch { version, min, phone: VERSION });
                 } else {
                     self.version = Some(common);
                     out.events.push(Event::Ready { version: common });
@@ -163,7 +166,7 @@ mod tests {
     fn frames_build_the_screen_and_each_is_acked() -> Result<(), ViewerError> {
         let mut viewer = Viewer::default();
         let size = WinSize { cols: 10, rows: 2, xpixel: 0, ypixel: 0 };
-        let mut bytes = HolderMsg::Version { version: VERSION, min: MIN_VERSION }.encode();
+        let mut bytes = HolderMsg::Version { version: VERSION, min: 2 }.encode();
         bytes.extend(HolderMsg::Viewing { id: 4, size, owner: SizeOwner::Window }.encode());
         let first = screen(&["a", "b"]);
         let second = screen(&["a", "c"]);
@@ -195,10 +198,18 @@ mod tests {
     }
 
     #[test]
+    fn a_holder_without_viewers_is_a_mismatch() -> Result<(), ViewerError> {
+        let mut viewer = Viewer::default();
+        let out = viewer.push(&HolderMsg::Version { version: 2, min: 2 }.encode())?;
+        assert_eq!(out.events, vec![Event::Mismatch { version: 2, min: 2, phone: VERSION }]);
+        Ok(())
+    }
+
+    #[test]
     fn a_holder_outside_our_range_is_a_mismatch() -> Result<(), ViewerError> {
         let mut viewer = Viewer::default();
         let out = viewer.push(&HolderMsg::Version { version: VERSION + 5, min: VERSION + 1 }.encode())?;
-        assert_eq!(out.events, vec![Event::Mismatch { version: VERSION + 5, min: VERSION + 1 }]);
+        assert_eq!(out.events, vec![Event::Mismatch { version: VERSION + 5, min: VERSION + 1, phone: VERSION }]);
         Ok(())
     }
 }

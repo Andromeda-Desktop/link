@@ -37,6 +37,7 @@ sealed interface Link {
     data class Mismatch(
         val version: Int,
         val min: Int,
+        val phone: Int,
     ) : Link
 
     /** It ended for [reason]; [TerminalInput.Retry] connects again. */
@@ -76,7 +77,11 @@ data class TerminalState(
     val spawning: Int? = null,
     val nextReq: Int = 1,
     val spawnError: String? = null,
-    /** `Hello`s sent since the last `Ready`; the link gives up after [MAX_ATTEMPTS]. */
+    /**
+     * `Hello`s sent since a connection last proved it works (a table while nothing is selected, or the selected
+     * session's view); the link gives up after [MAX_ATTEMPTS]. A holder that drops each connection after `Ready` so
+     * ends at Closed, not in a reconnect loop.
+     */
     val attempts: Int = 0,
     /** The newest connection number this link session showed; a `Hello`'s answer is newer. */
     val seen: Long = 0,
@@ -250,19 +255,20 @@ private fun onEvent(
     when (event) {
         is TermEvent.Ready -> {
             val view = state.selected?.let { Effect.Send(TermSend.View(it)) }
-            state.copy(link = Link.Live(conn(state) ?: 0), attempts = 0, view = if (view != null) View.Waiting else View.None) to
+            state.copy(link = Link.Live(conn(state) ?: 0), view = if (view != null) View.Waiting else View.None) to
                 listOfNotNull(Effect.Send(TermSend.Watch), view)
         }
-        is TermEvent.Mismatch -> state.copy(link = Link.Mismatch(event.version, event.min)) to emptyList()
+        is TermEvent.Mismatch -> state.copy(link = Link.Mismatch(event.version, event.min, event.phone)) to emptyList()
         is TermEvent.Workspaces ->
             if (event.seq > state.seq) {
-                state.copy(seq = event.seq, workspaces = event.workspaces, sessions = event.sessions) to emptyList()
+                val attempts = if (state.selected == null) 0 else state.attempts
+                state.copy(seq = event.seq, workspaces = event.workspaces, sessions = event.sessions, attempts = attempts) to emptyList()
             } else {
                 state to emptyList()
             }
-        is TermEvent.Viewing -> mine(state, event.sessionId) { it.copy(view = View.Waiting) }
+        is TermEvent.Viewing -> mine(state, event.sessionId) { it.copy(view = View.Waiting, attempts = 0) }
         is TermEvent.ViewFailed -> mine(state, event.sessionId) { it.copy(view = View.Failed) }
-        is TermEvent.Screen -> mine(state, event.sessionId) { it.copy(view = View.Live, screen = event.screen) }
+        is TermEvent.Screen -> mine(state, event.sessionId) { it.copy(view = View.Live, screen = event.screen, attempts = 0) }
         is TermEvent.Exited -> mine(state, event.sessionId) { it.copy(view = View.Exited(event.status)) }
         is TermEvent.Chat ->
             mine(state, event.sessionId) { s -> s.copy(chat = s.chat + event.items.associateBy { it.n }) }

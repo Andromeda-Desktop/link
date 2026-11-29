@@ -39,6 +39,7 @@ class TerminalModelTest {
         var state = TerminalState()
         var nextConn = 1L
         var lastHello: Long? = null
+        var hellosSinceProof = 0
         val old = mutableListOf<Long>()
         val pending = ArrayDeque<TerminalInput>()
         var timers = mutableListOf<Int>()
@@ -63,6 +64,22 @@ class TerminalModelTest {
             val before = state
             val (next, effects) = reduce(state, input)
             check(before, input, next, effects, old)
+            // Reconnects are bounded: a connection that never proves it works counts as a try.
+            val proof =
+                input is TerminalInput.Events &&
+                    input.conn == inUse(before) &&
+                    input.events.any {
+                        (it is TermEvent.Workspaces && before.selected == null) ||
+                            (it is TermEvent.Screen && it.sessionId == before.selected) ||
+                            (it is TermEvent.Viewing && it.sessionId == before.selected)
+                    }
+            val fresh =
+                (input == TerminalInput.Open && before.link == Link.Off) ||
+                    (input == TerminalInput.Retry && before.link is Link.Closed) ||
+                    (input == TerminalInput.LinkUp && before.link == Link.Offline)
+            if (proof || fresh) hellosSinceProof = 0
+            hellosSinceProof += effects.count { it == Effect.Send(TermSend.Hello) }
+            assertTrue("$hellosSinceProof Hellos without a working connection: $input on $before", hellosSinceProof <= MAX_ATTEMPTS)
             // The answer to the newest Hello always opens, whatever the link did before (a desktop restart numbers
             // connections from 1 again).
             if (input is TerminalInput.Opened && input.conn == lastHello && before.link is Link.Connecting) {
@@ -105,9 +122,10 @@ class TerminalModelTest {
     ): TerminalInput? {
         val conn = (state.link as? Link.Opening)?.conn ?: (state.link as? Link.Live)?.conn ?: return null
         val event =
-            when (random.nextInt(6)) {
+            when (random.nextInt(7)) {
                 0 -> TermEvent.Ready(3)
-                1 -> TermEvent.Mismatch(9, 5)
+                5 -> TermEvent.Workspaces(random.nextLong(0, 1000), emptyList(), emptyList())
+                1 -> TermEvent.Mismatch(9, 5, 3)
                 2 -> TermEvent.Screen(random.nextLong(1, 4), screen("live"))
                 3 -> TermEvent.Exited(random.nextLong(1, 4), 0)
                 4 -> state.spawning?.let { TermEvent.SpawnedView(it, random.nextLong(1, 4)) } ?: TermEvent.Ready(3)
