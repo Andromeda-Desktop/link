@@ -193,6 +193,8 @@ fun TerminalScreen(
                 screenPage,
                 gridMode,
                 { gridMode = it },
+                viewModel::phoneGrid,
+                viewModel::refit,
                 find.orEmpty(),
                 viewModel::send,
                 viewModel::retry,
@@ -361,6 +363,8 @@ private fun Body(
     screenPage: Boolean,
     gridMode: GridMode,
     onGridMode: (GridMode) -> Unit,
+    onPhoneGrid: (Grid?) -> Unit,
+    onRefit: () -> Unit,
     find: String,
     send: (TermSend) -> Unit,
     onRetry: () -> Unit,
@@ -385,7 +389,8 @@ private fun Body(
                     EmptyBody(state, desktopName, onNewTab)
                 state.view == View.Failed ->
                     Text(stringResource(R.string.term_view_failed), t.paragraph, Modifier.padding(Tok.Space.p16.dp), color = s.label2)
-                screen != null && (screenPage || kind == Kind.App) -> GridView(screen, gridMode, onGridMode, Modifier.fillMaxSize())
+                screen != null && (screenPage || kind == Kind.App) ->
+                    GridView(screen, gridMode, onGridMode, state.size, onPhoneGrid, onRefit, Modifier.fillMaxSize())
                 kind == Kind.Agent ->
                     key(session?.id) {
                         ChatStream(

@@ -440,6 +440,9 @@
     <string name="term_screen">Screen</string>
     <string name="term_fit">Fit</string>
     <string name="term_follow">Follow cursor</string>
+    <string name="term_phone">Phone</string>
+    <string name="term_size_lost">Desktop took the size</string>
+    <string name="term_fit_again">Fit again</string>
     <string name="term_fit_hint">Pinch to zoom. Turn the phone for larger text.</string>
     <string name="term_ended_title">Session ended</string>
     <string name="term_ended_body">%1$s exited with %2$d.</string>

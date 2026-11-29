@@ -63,6 +63,10 @@ class TerminalViewModel(
 
     fun select(sessionId: Long) = post(TerminalInput.Select(sessionId))
 
+    fun phoneGrid(grid: Grid?) = post(TerminalInput.PhoneGrid(grid))
+
+    fun refit() = post(TerminalInput.Refit)
+
     fun spawn(
         cols: Int,
         rows: Int,
