@@ -38,6 +38,7 @@ class TerminalModelTest {
     private fun run(random: Random) {
         var state = TerminalState()
         var nextConn = 1L
+        var lastHello: Long? = null
         val old = mutableListOf<Long>()
         val pending = ArrayDeque<TerminalInput>()
         var timers = mutableListOf<Int>()
@@ -62,12 +63,18 @@ class TerminalModelTest {
             val before = state
             val (next, effects) = reduce(state, input)
             check(before, input, next, effects, old)
+            // The answer to the newest Hello always opens, whatever the link did before (a desktop restart numbers
+            // connections from 1 again).
+            if (input is TerminalInput.Opened && input.conn == lastHello && before.link is Link.Connecting) {
+                assertEquals("$input on $before", input.conn, (next.link as? Link.Opening)?.conn)
+            }
             state = next
             for (effect in effects) {
                 when (effect) {
                     is Effect.Send ->
                         if (effect.send == TermSend.Hello) {
                             val conn = nextConn++
+                            lastHello = conn
                             when (random.nextInt(4)) {
                                 0 -> pending.addLast(TerminalInput.Closed(conn, TermEnd.entries.random(random)))
                                 1 -> {}
@@ -82,6 +89,7 @@ class TerminalModelTest {
             if (input == TerminalInput.LinkDown) {
                 old.clear()
                 nextConn = 1
+                lastHello = null
                 pending.clear()
             }
             if (timers.size > 8) timers = timers.takeLast(8).toMutableList()

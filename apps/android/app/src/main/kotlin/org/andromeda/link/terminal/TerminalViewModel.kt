@@ -27,7 +27,7 @@ import org.andromeda.link.core.domain.Terminals
 class TerminalViewModel(
     private val terminals: Terminals,
     private val desktopId: String,
-    /** Whether the phone link to the desktop is up. */
+    /** Whether a session to the desktop is open; late heartbeats keep it open, and its ptyd connection with it. */
     connected: Flow<Boolean>,
 ) : ViewModel() {
     private val _state = MutableStateFlow(TerminalState())

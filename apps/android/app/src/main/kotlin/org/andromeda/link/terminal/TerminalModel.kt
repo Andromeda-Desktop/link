@@ -156,10 +156,10 @@ fun reduce(
             TerminalState(seen = state.seen) to unview.orEmpty()
         }
         TerminalInput.LinkUp -> if (state.link == Link.Offline) connect(state.copy(attempts = 0)) else state to emptyList()
+        // A new link session numbers connections from 1 again, so the newest number seen resets in every state.
         TerminalInput.LinkDown ->
             when (state.link) {
-                Link.Off, is Link.Mismatch -> state to emptyList()
-                // A new link session numbers connections from 1 again.
+                Link.Off, is Link.Mismatch -> state.copy(seen = 0) to emptyList()
                 Link.Offline, is Link.Connecting, is Link.Opening, is Link.Live, is Link.Closed ->
                     state.copy(link = Link.Offline, seen = 0) to emptyList()
             }

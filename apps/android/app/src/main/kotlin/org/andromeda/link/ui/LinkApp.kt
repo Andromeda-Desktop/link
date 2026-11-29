@@ -31,6 +31,7 @@ import org.andromeda.link.control.RemoteScreen
 import org.andromeda.link.control.RemoteViewModel
 import org.andromeda.link.control.ViewerScreen
 import org.andromeda.link.control.ViewerViewModel
+import org.andromeda.link.core.domain.DesktopLink
 import org.andromeda.link.devices.DeviceScreen
 import org.andromeda.link.devices.DeviceViewModel
 import org.andromeda.link.devices.HomeScreen
@@ -288,7 +289,7 @@ fun LinkApp(
                                         repository,
                                         id,
                                         repository.desktops.map { all ->
-                                            all.any { it.id == id && it.connected }
+                                            all.any { it.id == id && it.link != DesktopLink.Offline }
                                         },
                                     )
                                 },
