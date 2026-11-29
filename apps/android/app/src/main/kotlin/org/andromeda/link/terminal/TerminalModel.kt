@@ -1,0 +1,296 @@
+package org.andromeda.link.terminal
+
+import org.andromeda.link.core.domain.TermChatItem
+import org.andromeda.link.core.domain.TermCommand
+import org.andromeda.link.core.domain.TermEnd
+import org.andromeda.link.core.domain.TermEvent
+import org.andromeda.link.core.domain.TermScreen
+import org.andromeda.link.core.domain.TermSend
+import org.andromeda.link.core.domain.TermSession
+import org.andromeda.link.core.domain.TermWorkspace
+import org.andromeda.link.core.domain.TerminalStream
+
+/** One desktop's ptyd connection as the phone sees it. */
+sealed interface Link {
+    /** The screen is not open. */
+    data object Off : Link
+
+    /** The phone link to the desktop is down; a link up connects again. */
+    data object Offline : Link
+
+    /** A `Hello` went out as try [attempt]; the desktop answers with a stream or a close. */
+    data class Connecting(
+        val attempt: Int,
+    ) : Link
+
+    /** Stream [conn] is open; ptyd's `Version` comes next. */
+    data class Opening(
+        val conn: Long,
+        val attempt: Int,
+    ) : Link
+
+    data class Live(
+        val conn: Long,
+    ) : Link
+
+    /** The desktop's ptyd speaks no version this app does; only leaving ends it. */
+    data class Mismatch(
+        val version: Int,
+        val min: Int,
+    ) : Link
+
+    /** It ended for [reason]; [TerminalInput.Retry] connects again. */
+    data class Closed(
+        val reason: TermEnd,
+    ) : Link
+}
+
+/** The selected session's view. */
+sealed interface View {
+    data object None : View
+
+    data object Waiting : View
+
+    data object Live : View
+
+    data object Failed : View
+
+    data class Exited(
+        val status: Int,
+    ) : View
+}
+
+data class TerminalState(
+    val link: Link = Link.Off,
+    val workspaces: List<TermWorkspace> = emptyList(),
+    val sessions: List<TermSession> = emptyList(),
+    val seq: Long = -1,
+    val selected: Long? = null,
+    val view: View = View.None,
+    /** The selected session's last screen; it stays (dimmed) while the link reconnects. */
+    val screen: TermScreen? = null,
+    /** The selected session's chat by item number. */
+    val chat: Map<Long, TermChatItem> = emptyMap(),
+    val commands: List<TermCommand> = emptyList(),
+    /** The `SpawnView` request in flight. */
+    val spawning: Int? = null,
+    val nextReq: Int = 1,
+    val spawnError: String? = null,
+    /** `Hello`s sent since the last `Ready`; the link gives up after [MAX_ATTEMPTS]. */
+    val attempts: Int = 0,
+    /** The newest connection number this link session showed; a `Hello`'s answer is newer. */
+    val seen: Long = 0,
+)
+
+sealed interface TerminalInput {
+    data object Open : TerminalInput
+
+    data object Leave : TerminalInput
+
+    data object LinkUp : TerminalInput
+
+    data object LinkDown : TerminalInput
+
+    data object Retry : TerminalInput
+
+    data class TimedOut(
+        val attempt: Int,
+    ) : TerminalInput
+
+    class Opened(
+        val conn: Long,
+        val stream: TerminalStream,
+    ) : TerminalInput
+
+    data class Closed(
+        val conn: Long,
+        val reason: TermEnd,
+    ) : TerminalInput
+
+    data class Events(
+        val conn: Long,
+        val events: List<TermEvent>,
+    ) : TerminalInput
+
+    data class Select(
+        val sessionId: Long,
+    ) : TerminalInput
+
+    data class Spawn(
+        val cols: Int,
+        val rows: Int,
+        val cwd: String,
+        val argv: List<String>,
+    ) : TerminalInput
+}
+
+sealed interface Effect {
+    data class Send(
+        val send: TermSend,
+    ) : Effect
+
+    /** Read [stream] and feed its events back as [TerminalInput.Events] for [conn]. */
+    class Collect(
+        val conn: Long,
+        val stream: TerminalStream,
+    ) : Effect
+
+    /** Feed [TerminalInput.TimedOut] for [attempt] after [CONNECT_TIMEOUT_MS]. */
+    data class Timer(
+        val attempt: Int,
+    ) : Effect
+}
+
+const val MAX_ATTEMPTS = 3
+const val CONNECT_TIMEOUT_MS = 10_000L
+
+/** The one place the terminal state changes: the next state and what to do. No I/O. */
+fun reduce(
+    state: TerminalState,
+    input: TerminalInput,
+): Pair<TerminalState, List<Effect>> =
+    when (input) {
+        TerminalInput.Open -> if (state.link == Link.Off) connect(state.copy(attempts = 0)) else state to emptyList()
+        TerminalInput.Leave -> {
+            val unview = state.selected?.takeIf { state.link is Link.Live }?.let { listOf(Effect.Send(TermSend.Unview(it))) }
+            TerminalState(seen = state.seen) to unview.orEmpty()
+        }
+        TerminalInput.LinkUp -> if (state.link == Link.Offline) connect(state.copy(attempts = 0)) else state to emptyList()
+        TerminalInput.LinkDown ->
+            when (state.link) {
+                Link.Off, is Link.Mismatch -> state to emptyList()
+                // A new link session numbers connections from 1 again.
+                Link.Offline, is Link.Connecting, is Link.Opening, is Link.Live, is Link.Closed ->
+                    state.copy(link = Link.Offline, seen = 0) to emptyList()
+            }
+        TerminalInput.Retry -> if (state.link is Link.Closed) connect(state.copy(attempts = 0)) else state to emptyList()
+        is TerminalInput.TimedOut ->
+            when (val link = state.link) {
+                is Link.Connecting -> if (link.attempt == input.attempt) retry(state, TermEnd.Unavailable) else state to emptyList()
+                is Link.Opening -> if (link.attempt == input.attempt) retry(state, TermEnd.Ended) else state to emptyList()
+                Link.Off, Link.Offline, is Link.Live, is Link.Mismatch, is Link.Closed -> state to emptyList()
+            }
+        is TerminalInput.Opened ->
+            when (val link = state.link) {
+                is Link.Connecting ->
+                    if (input.conn > state.seen) {
+                        state.copy(link = Link.Opening(input.conn, link.attempt), seq = -1, seen = input.conn) to
+                            listOf(Effect.Collect(input.conn, input.stream), Effect.Timer(link.attempt))
+                    } else {
+                        state to emptyList()
+                    }
+                Link.Off, Link.Offline, is Link.Opening, is Link.Live, is Link.Mismatch, is Link.Closed ->
+                    state.copy(seen = maxOf(state.seen, input.conn)) to emptyList()
+            }
+        is TerminalInput.Closed -> {
+            val answer = state.link is Link.Connecting && input.conn > state.seen
+            val next = state.copy(seen = maxOf(state.seen, input.conn))
+            if (answer || conn(state) == input.conn) {
+                when (input.reason) {
+                    TermEnd.Ended -> retry(next, TermEnd.Ended)
+                    TermEnd.Unavailable, TermEnd.Revoked -> next.copy(link = Link.Closed(input.reason), spawning = null) to emptyList()
+                }
+            } else {
+                next to emptyList()
+            }
+        }
+        is TerminalInput.Events ->
+            if (conn(state) == input.conn) {
+                input.events.fold(state to emptyList()) { (s, effects), event ->
+                    val (next, more) = onEvent(s, event)
+                    next to effects + more
+                }
+            } else {
+                state to emptyList()
+            }
+        is TerminalInput.Select -> select(state, input.sessionId)
+        is TerminalInput.Spawn ->
+            if (state.link is Link.Live && state.spawning == null) {
+                val req = state.nextReq
+                state.copy(spawning = req, nextReq = req + 1, spawnError = null) to
+                    listOf(Effect.Send(TermSend.SpawnView(req, input.cols, input.rows, input.cwd, input.argv)))
+            } else {
+                state to emptyList()
+            }
+    }
+
+private fun conn(state: TerminalState) =
+    when (val link = state.link) {
+        is Link.Opening -> link.conn
+        is Link.Live -> link.conn
+        Link.Off, Link.Offline, is Link.Connecting, is Link.Mismatch, is Link.Closed -> null
+    }
+
+private fun connect(state: TerminalState): Pair<TerminalState, List<Effect>> {
+    val attempt = state.attempts + 1
+    return state.copy(link = Link.Connecting(attempt), attempts = attempt, spawning = null) to
+        listOf(Effect.Send(TermSend.Hello), Effect.Timer(attempt))
+}
+
+private fun retry(
+    state: TerminalState,
+    reason: TermEnd,
+) = if (state.attempts < MAX_ATTEMPTS) connect(state) else state.copy(link = Link.Closed(reason), spawning = null) to emptyList()
+
+private fun select(
+    state: TerminalState,
+    id: Long,
+): Pair<TerminalState, List<Effect>> {
+    if (state.selected == id) return state to emptyList()
+    val next = state.copy(selected = id, view = View.Waiting, screen = null, chat = emptyMap(), commands = emptyList())
+    if (state.link !is Link.Live) return next to emptyList()
+    val unview = state.selected?.let { Effect.Send(TermSend.Unview(it)) }
+    return next to listOfNotNull(unview, Effect.Send(TermSend.View(id)))
+}
+
+private fun onEvent(
+    state: TerminalState,
+    event: TermEvent,
+): Pair<TerminalState, List<Effect>> =
+    when (event) {
+        is TermEvent.Ready -> {
+            val view = state.selected?.let { Effect.Send(TermSend.View(it)) }
+            state.copy(link = Link.Live(conn(state) ?: 0), attempts = 0, view = if (view != null) View.Waiting else View.None) to
+                listOfNotNull(Effect.Send(TermSend.Watch), view)
+        }
+        is TermEvent.Mismatch -> state.copy(link = Link.Mismatch(event.version, event.min)) to emptyList()
+        is TermEvent.Workspaces ->
+            if (event.seq > state.seq) {
+                state.copy(seq = event.seq, workspaces = event.workspaces, sessions = event.sessions) to emptyList()
+            } else {
+                state to emptyList()
+            }
+        is TermEvent.Viewing -> mine(state, event.sessionId) { it.copy(view = View.Waiting) }
+        is TermEvent.ViewFailed -> mine(state, event.sessionId) { it.copy(view = View.Failed) }
+        is TermEvent.Screen -> mine(state, event.sessionId) { it.copy(view = View.Live, screen = event.screen) }
+        is TermEvent.Exited -> mine(state, event.sessionId) { it.copy(view = View.Exited(event.status)) }
+        is TermEvent.Chat ->
+            mine(state, event.sessionId) { s -> s.copy(chat = s.chat + event.items.associateBy { it.n }) }
+        is TermEvent.Commands -> mine(state, event.sessionId) { it.copy(commands = (it.commands + event.list).takeLast(MAX_COMMANDS)) }
+        is TermEvent.SpawnedView ->
+            if (event.req == state.spawning) {
+                val (next, effects) = select(state.copy(spawning = null), event.sessionId)
+                // SpawnView already views the new session; only the old one needs an Unview.
+                next to effects.filterNot { it == Effect.Send(TermSend.View(event.sessionId)) }
+            } else {
+                state to emptyList()
+            }
+        is TermEvent.SpawnFailed ->
+            if (event.req ==
+                state.spawning
+            ) {
+                state.copy(spawning = null, spawnError = event.message) to emptyList()
+            } else {
+                state to emptyList()
+            }
+        is TermEvent.History, is TermEvent.InputDropped, is TermEvent.PasteUnsafe, is TermEvent.CommandDone -> state to emptyList()
+    }
+
+private inline fun mine(
+    state: TerminalState,
+    id: Long,
+    change: (TerminalState) -> TerminalState,
+): Pair<TerminalState, List<Effect>> = (if (state.selected == id) change(state) else state) to emptyList()
+
+/** Ended commands the phone keeps for the selected session. */
+const val MAX_COMMANDS = 100

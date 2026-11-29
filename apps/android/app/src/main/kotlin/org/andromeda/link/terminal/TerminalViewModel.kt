@@ -1,0 +1,117 @@
+package org.andromeda.link.terminal
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.andromeda.link.core.domain.TermSend
+import org.andromeda.link.core.domain.TerminalEvent
+import org.andromeda.link.core.domain.Terminals
+
+/**
+ * One desktop's Andromeda Terminal on this phone. [reduce] decides every change; this class only feeds it inputs and
+ * runs its effects: sends, one reader per stream, and connect timers.
+ */
+class TerminalViewModel(
+    private val terminals: Terminals,
+    private val desktopId: String,
+    /** Whether the phone link to the desktop is up. */
+    connected: Flow<Boolean>,
+) : ViewModel() {
+    private val _state = MutableStateFlow(TerminalState())
+    val state: StateFlow<TerminalState> = _state
+
+    /** Inputs apply one at a time, in arrival order. */
+    private val lock = Mutex()
+    private val readers = mutableMapOf<Long, Job>()
+
+    init {
+        viewModelScope.launch {
+            terminals.terminal.filter { it.desktopId == desktopId }.collect { event ->
+                when (event) {
+                    is TerminalEvent.Opened -> input(TerminalInput.Opened(event.conn, event.stream))
+                    is TerminalEvent.Closed -> input(TerminalInput.Closed(event.conn, event.reason))
+                }
+            }
+        }
+        viewModelScope.launch {
+            connected.distinctUntilChanged().collect { up -> input(if (up) TerminalInput.LinkUp else TerminalInput.LinkDown) }
+        }
+    }
+
+    fun open() = post(TerminalInput.Open)
+
+    fun leave() = post(TerminalInput.Leave)
+
+    fun retry() = post(TerminalInput.Retry)
+
+    fun select(sessionId: Long) = post(TerminalInput.Select(sessionId))
+
+    fun spawn(
+        cols: Int,
+        rows: Int,
+        cwd: String,
+        argv: List<String>,
+    ) = post(TerminalInput.Spawn(cols, rows, cwd, argv))
+
+    /** Sends [send] for the selected session's live connection; dropped when there is none. */
+    fun send(send: TermSend) {
+        if (_state.value.link !is Link.Live) return
+        viewModelScope.launch { terminals.termSend(desktopId, send) }
+    }
+
+    private fun post(input: TerminalInput) {
+        viewModelScope.launch { input(input) }
+    }
+
+    private suspend fun input(input: TerminalInput) {
+        val effects =
+            lock.withLock {
+                val (next, effects) = reduce(_state.value, input)
+                _state.value = next
+                effects
+            }
+        // A reader of a connection no longer in use stops; its late events would be ignored anyway.
+        val live = (state.value.link as? Link.Opening)?.conn ?: (state.value.link as? Link.Live)?.conn
+        readers.keys.filter { it != live }.forEach { readers.remove(it)?.cancel() }
+        for (effect in effects) run(effect)
+    }
+
+    private fun run(effect: Effect) {
+        when (effect) {
+            is Effect.Send -> viewModelScope.launch { terminals.termSend(desktopId, effect.send) }
+            is Effect.Collect ->
+                readers[effect.conn] =
+                    viewModelScope.launch {
+                        while (true) {
+                            val events = effect.stream.next() ?: break
+                            input(TerminalInput.Events(effect.conn, events))
+                        }
+                    }
+            is Effect.Timer ->
+                viewModelScope.launch {
+                    delay(CONNECT_TIMEOUT_MS)
+                    input(TerminalInput.TimedOut(effect.attempt))
+                }
+        }
+    }
+
+    override fun onCleared() {
+        // Not the view model's scope, which is gone: the Unview must still reach the desktop.
+        val (_, effects) = reduce(_state.value, TerminalInput.Leave)
+        effects.filterIsInstance<Effect.Send>().forEach { effect ->
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch { terminals.termSend(desktopId, effect.send) }
+        }
+    }
+}

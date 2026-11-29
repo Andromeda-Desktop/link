@@ -68,6 +68,9 @@ import org.andromeda.link.core.domain.ShareKind
 import org.andromeda.link.core.domain.Sharing
 import org.andromeda.link.core.domain.SoundCommand
 import org.andromeda.link.core.domain.SpeakerStream
+import org.andromeda.link.core.domain.TermSend
+import org.andromeda.link.core.domain.TerminalEvent
+import org.andromeda.link.core.domain.Terminals
 import org.andromeda.link.core.domain.TransferEvent
 import org.andromeda.link.core.domain.TransferRecord
 import org.andromeda.link.core.domain.VideoCodec
@@ -117,7 +120,8 @@ import org.andromeda.link.ffi.TouchContact as FfiTouchContact
 class LinkRepository(
     private val context: Context,
     private val deviceName: String,
-) : RemoteScreens {
+) : RemoteScreens,
+    Terminals {
     /** Lives as long as the process: it reads the core's events for every screen and service. */
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val clientLock = Mutex()
@@ -156,6 +160,7 @@ class LinkRepository(
     private val _mirrorBlocked = MutableSharedFlow<String>(extraBufferCapacity = INCOMING_BUFFER)
     private val _remote = MutableSharedFlow<RemoteEvent>(extraBufferCapacity = MIRROR_BUFFER)
     private val _speaker = MutableSharedFlow<SpeakerStream>(extraBufferCapacity = MIRROR_BUFFER)
+    private val _terminal = MutableSharedFlow<TerminalEvent>(extraBufferCapacity = MIRROR_BUFFER)
     private val _mic = MutableSharedFlow<MicCommand>(extraBufferCapacity = MIRROR_BUFFER)
     private val _camera = MutableSharedFlow<CameraCommand>(extraBufferCapacity = MIRROR_BUFFER)
     private val _sound = MutableSharedFlow<SoundCommand>(extraBufferCapacity = MIRROR_BUFFER)
@@ -421,6 +426,13 @@ class LinkRepository(
     ): Result<Unit> = call { it.startRemote(desktopId, source?.toUInt()) }
 
     override suspend fun stopRemote(desktopId: String): Result<Unit> = call { it.stopRemote(desktopId) }
+
+    override val terminal: SharedFlow<TerminalEvent> = _terminal.asSharedFlow()
+
+    override suspend fun termSend(
+        desktopId: String,
+        send: TermSend,
+    ): Result<Unit> = call { it.termSend(desktopId, send.ffi()) }
 
     /** What each desktop lets this phone run there, by desktop id. */
     val commands: StateFlow<Map<String, List<DesktopCommand>>> = _commands.asStateFlow()
@@ -822,6 +834,10 @@ class LinkRepository(
                     )
                 is LinkEvent.RemoteStopped -> _remote.emit(RemoteEvent.Stopped(event.desktopId, event.reason))
                 is LinkEvent.SpeakerStream -> _speaker.emit(SpeakerStream(event.desktopId, FfiRemote(event.stream)))
+                is LinkEvent.TerminalStream ->
+                    _terminal.emit(TerminalEvent.Opened(event.desktopId, event.conn.toLong(), FfiTerminal(event.terminal)))
+                is LinkEvent.TerminalClosed ->
+                    _terminal.emit(TerminalEvent.Closed(event.desktopId, event.conn.toLong(), event.reason.domain()))
                 is LinkEvent.MicRequested -> _mic.emit(MicCommand.Requested(event.desktopId))
                 is LinkEvent.MicStopped -> _mic.emit(MicCommand.Stopped(event.desktopId))
                 is LinkEvent.CameraRequested ->
