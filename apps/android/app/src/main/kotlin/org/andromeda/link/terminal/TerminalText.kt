@@ -182,3 +182,33 @@ fun typed(
     val head = if (c in '@'..'_') byteArrayOf((c.code - 0x40).toByte()) else text.substring(0, 1).toByteArray()
     return head + text.substring(1).replace('\n', '\r').toByteArray()
 }
+
+/** One find match: the list row, the text part in that row, and the match's first character in that part. */
+data class FindHit(
+    val row: Int,
+    val part: Int,
+    val at: Int,
+)
+
+/** Every match of [query] in [rows] (each row a list of text parts), in display order; no overlaps, case ignored. */
+fun findHits(
+    rows: List<List<String>>,
+    query: String,
+): List<FindHit> {
+    if (query.isEmpty()) return emptyList()
+    val out = mutableListOf<FindHit>()
+    rows.forEachIndexed { row, parts ->
+        parts.forEachIndexed { part, text ->
+            var at = text.indexOf(query, ignoreCase = true)
+            while (at >= 0) {
+                out += FindHit(row, part, at)
+                at = text.indexOf(query, at + query.length, ignoreCase = true)
+            }
+        }
+    }
+    return out
+}
+
+/** What find searches in each command block: the command line ("$ cmd"), then each output paragraph. */
+fun blockTexts(blocks: List<Block>): List<List<String>> =
+    blocks.map { b -> listOfNotNull(b.command?.let { "$ $it" }) + b.output.map { p -> p.runs.joinToString("") { it.text } } }

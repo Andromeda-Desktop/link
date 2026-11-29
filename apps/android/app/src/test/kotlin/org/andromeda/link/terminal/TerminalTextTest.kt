@@ -1,5 +1,7 @@
 package org.andromeda.link.terminal
 
+import org.andromeda.link.core.domain.TermChatBody
+import org.andromeda.link.core.domain.TermChatItem
 import org.andromeda.link.core.domain.TermColor
 import org.andromeda.link.core.domain.TermCommand
 import org.andromeda.link.core.domain.TermCursor
@@ -12,6 +14,7 @@ import org.andromeda.link.core.domain.TermSemantic
 import org.andromeda.link.core.domain.TermSession
 import org.andromeda.link.core.domain.TermState
 import org.andromeda.link.core.domain.TermStatus
+import org.andromeda.link.core.domain.TermToolState
 import org.andromeda.link.core.domain.TermWorkspace
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -97,5 +100,24 @@ class TerminalTextTest {
                 name to g.sessions.map { it.id }
             }
         assertEquals(listOf("needs" to listOf(9L), "ws1" to listOf(1L), "ws4" to listOf(8L), "loose" to listOf(5L)), shown)
+    }
+
+    @Test
+    fun find_walks_chat_rows_in_display_order_and_a_step_run_keeps_one_row() {
+        fun tool(n: Long) = TermChatItem(n, TermChatBody.Tool("Bash", "frame.sh", TermToolState.Ok, 1))
+        val items =
+            listOf(
+                TermChatItem(1, TermChatBody.User("frame it")),
+                tool(2),
+                tool(3),
+                TermChatItem(4, TermChatBody.Text("Frame x FRAMEframe", done = true)),
+            )
+        // The two steps collapse to one row (index 1) and are not searched; the text row is index 2.
+        assertEquals(
+            listOf(FindHit(0, 0, 0), FindHit(2, 0, 0), FindHit(2, 0, 8), FindHit(2, 0, 13)),
+            findHits(chatTexts(items), "frame"),
+        )
+        // Matches do not overlap.
+        assertEquals(listOf(FindHit(0, 0, 0)), findHits(listOf(listOf("aaa")), "aa"))
     }
 }

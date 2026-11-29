@@ -42,6 +42,7 @@ import org.andromeda.link.ui.theme.Tok
 fun OutputStream(
     blocks: List<Block>,
     find: String,
+    hit: FindHit?,
     onCopy: (String) -> Unit,
     onRunAgain: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -51,6 +52,8 @@ fun OutputStream(
     LaunchedEffect(blocks.size, blocks.lastOrNull()) {
         if (blocks.isNotEmpty() && (!list.canScrollForward || list.firstVisibleItemIndex >= blocks.size - 1)) list.scrollToItem(blocks.size)
     }
+    // The header is item 0.
+    LaunchedEffect(hit) { hit?.let { list.animateScrollToItem(it.row + 1) } }
     LazyColumn(
         modifier,
         state = list,
@@ -59,7 +62,7 @@ fun OutputStream(
         item(key = "header") { header() }
         itemsIndexed(blocks) { i, block ->
             if (i > 0) Separator(Modifier.padding(vertical = Tok.Space.p12.dp))
-            CommandBlock(block, find, onCopy, onRunAgain)
+            CommandBlock(block, find, hit?.takeIf { it.row == i }, onCopy, onRunAgain)
         }
     }
 }
@@ -68,9 +71,15 @@ fun OutputStream(
 private fun CommandBlock(
     block: Block,
     find: String,
+    hit: FindHit?,
     onCopy: (String) -> Unit,
     onRunAgain: (String) -> Unit,
 ) {
+    // Parts as in blockTexts: the command line first when there is one, then each output paragraph.
+    val first = if (block.command != null) 1 else 0
+
+    fun current(part: Int) = hit?.takeIf { it.part == part }?.at
+
     val s = LinkTheme.scheme
     val t = LinkTheme.phoneType
     val palette = rememberPalette()
@@ -78,7 +87,7 @@ private fun CommandBlock(
     Column(verticalArrangement = Arrangement.spacedBy(Tok.Space.p8.dp)) {
         block.command?.let { command ->
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Found("$ $command", t.mono.copy(fontSize = 15.sp), find, Modifier.weight(1f))
+                Found("$ $command", t.mono.copy(fontSize = 15.sp), find, Modifier.weight(1f), current = current(0))
                 block.done?.let { done ->
                     Text(
                         if (failed) {
@@ -94,7 +103,12 @@ private fun CommandBlock(
             }
         }
         if (block.output.isNotEmpty()) {
-            val text = remember(block.output, palette, find) { block.output.map { marked(styled(it.runs, palette), find, s.termFindHit) } }
+            val text =
+                remember(block.output, palette, find, hit) {
+                    block.output.mapIndexed { i, p ->
+                        marked(styled(p.runs, palette), find, s.termFindHit, current(first + i), s.termFindHitCurrent)
+                    }
+                }
             val body = @Composable {
                 Column { for (line in text) BasicText(line, style = t.mono.copy(color = s.label1)) }
             }

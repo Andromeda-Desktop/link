@@ -16,7 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -59,6 +59,7 @@ fun ChatStream(
     agent: String,
     desktopName: String,
     find: String,
+    hit: FindHit?,
     onAnswer: (n: Long, choice: Int) -> Unit,
     modifier: Modifier = Modifier,
     header: @Composable () -> Unit = {},
@@ -74,6 +75,8 @@ fun ChatStream(
             list.scrollToItem(rows.size)
         }
     }
+    // The header is item 0.
+    LaunchedEffect(hit) { hit?.let { list.animateScrollToItem(it.row + 1) } }
     LazyColumn(
         modifier,
         state = list,
@@ -81,7 +84,8 @@ fun ChatStream(
         verticalArrangement = Arrangement.spacedBy(Tok.Space.p8.dp),
     ) {
         item(key = "header") { header() }
-        items(rows, key = { it.key }) { row ->
+        itemsIndexed(rows, key = { _, row -> row.key }) { i, row ->
+            val current = hit?.takeIf { it.row == i }?.at
             when (row) {
                 is ChatRow.Steps ->
                     if (row.steps.size == 1) {
@@ -91,8 +95,9 @@ fun ChatStream(
                     }
                 is ChatRow.One ->
                     when (val body = row.item.body) {
-                        is TermChatBody.User -> UserBubble(body.text, find)
-                        is TermChatBody.Text -> Found(body.text, LinkTheme.phoneType.title3.copy(fontWeight = null), find)
+                        is TermChatBody.User -> UserBubble(body.text, find, current)
+                        is TermChatBody.Text ->
+                            Found(body.text, LinkTheme.phoneType.title3.copy(fontWeight = null), find, current = current)
                         is TermChatBody.Tool -> StepRow(row.item, open[stepKey(row.item)] == true) { toggle(stepKey(row.item)) }
                         is TermChatBody.Ask -> AskCard(body, agent, desktopName) { onAnswer(row.item.n, it) }
                         TermChatBody.TurnEnd -> Separator(Modifier.padding(vertical = Tok.Space.p4.dp))
@@ -121,6 +126,20 @@ private sealed interface ChatRow {
 }
 
 private fun stepKey(item: TermChatItem) = "i${item.n}"
+
+/** What find searches in each chat row, in [ChatStream]'s row order: user and agent text; steps and cards are not searched. */
+fun chatTexts(items: List<TermChatItem>): List<List<String>> =
+    chatRows(items).map { row ->
+        when (row) {
+            is ChatRow.Steps -> emptyList()
+            is ChatRow.One ->
+                when (val body = row.item.body) {
+                    is TermChatBody.User -> listOf(body.text)
+                    is TermChatBody.Text -> listOf(body.text)
+                    is TermChatBody.Tool, is TermChatBody.Ask, TermChatBody.TurnEnd -> emptyList()
+                }
+        }
+    }
 
 private fun chatRows(items: List<TermChatItem>): List<ChatRow> {
     val rows = ArrayList<ChatRow>()
@@ -193,6 +212,7 @@ private fun Chevron(expanded: Boolean) {
 private fun UserBubble(
     text: String,
     find: String,
+    current: Int?,
 ) {
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
         Box(
@@ -200,11 +220,11 @@ private fun UserBubble(
                 .widthIn(max = 300.dp)
                 .background(LinkTheme.scheme.solidThick, RoundedCornerShape(Tok.Radius.r24.dp))
                 .padding(horizontal = Tok.Space.p16.dp, vertical = Tok.Space.p12.dp),
-        ) { Found(text, LinkTheme.phoneType.paragraph, find) }
+        ) { Found(text, LinkTheme.phoneType.paragraph, find, current = current) }
     }
 }
 
-/** Text with every [find] match marked. */
+/** Text with every [find] match marked; the match that starts at [current] is the current one. */
 @Composable
 fun Found(
     text: String,
@@ -212,38 +232,28 @@ fun Found(
     find: String,
     modifier: Modifier = Modifier,
     color: Color = LinkTheme.scheme.label1,
+    current: Int? = null,
 ) {
-    BasicText(marked(AnnotatedString(text), find, LinkTheme.scheme.termFindHit), modifier, style.copy(color = color))
+    val s = LinkTheme.scheme
+    BasicText(marked(AnnotatedString(text), find, s.termFindHit, current, s.termFindHitCurrent), modifier, style.copy(color = color))
 }
 
 fun marked(
     text: AnnotatedString,
     find: String,
     hit: Color,
+    current: Int? = null,
+    currentHit: Color = hit,
 ): AnnotatedString {
     if (find.isEmpty()) return text
     return buildAnnotatedString {
         append(text)
         var at = text.text.indexOf(find, ignoreCase = true)
         while (at >= 0) {
-            addStyle(SpanStyle(background = hit), at, at + find.length)
+            addStyle(SpanStyle(background = if (at == current) currentHit else hit), at, at + find.length)
             at = text.text.indexOf(find, at + find.length, ignoreCase = true)
         }
     }
-}
-
-fun matches(
-    text: String,
-    find: String,
-): Int {
-    if (find.isEmpty()) return 0
-    var n = 0
-    var at = text.indexOf(find, ignoreCase = true)
-    while (at >= 0) {
-        n++
-        at = text.indexOf(find, at + find.length, ignoreCase = true)
-    }
-    return n
 }
 
 /** One tool step: verb, object, meta, chevron; 36 tall. Open, the full object shows in a well below. */

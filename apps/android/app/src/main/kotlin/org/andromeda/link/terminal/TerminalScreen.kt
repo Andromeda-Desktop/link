@@ -28,6 +28,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -49,7 +50,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import org.andromeda.link.R
-import org.andromeda.link.core.domain.TermChatBody
 import org.andromeda.link.core.domain.TermEnd
 import org.andromeda.link.core.domain.TermScreen
 import org.andromeda.link.core.domain.TermSend
@@ -92,12 +92,19 @@ fun TerminalScreen(
     var screenPage by rememberSaveable { mutableStateOf(false) }
     var gridMode by rememberSaveable { mutableStateOf(GridMode.Fit) }
     var find by rememberSaveable { mutableStateOf<String?>(null) }
+    var findAt by rememberSaveable { mutableIntStateOf(0) }
     var menu by rememberSaveable { mutableStateOf(false) }
     var newTab by rememberSaveable { mutableStateOf(false) }
     var toast by remember { mutableStateOf<String?>(null) }
     var workspace by rememberSaveable { mutableStateOf<Long?>(null) }
     val session = state.sessions.firstOrNull { it.id == state.selected }
     val kind = kind(session, state.screen, state.chat)
+    val findRows =
+        remember(find != null, kind, screenPage, state.chat, state.screen, state.commands) {
+            if (find == null) emptyList() else findTexts(state, kind, screenPage)
+        }
+    val hits = remember(findRows, find) { findHits(findRows, find.orEmpty()) }
+    val hit = hits.getOrNull(findAt.coerceAtMost(hits.lastIndex))
     val context = LocalContext.current
     val copied = stringResource(R.string.term_copied)
     val copy: (String) -> Unit = { text ->
@@ -169,7 +176,18 @@ fun TerminalScreen(
         Column(Modifier.weight(1f).fillMaxWidth().imePadding()) {
             when {
                 find != null ->
-                    FindBar(find.orEmpty(), { find = it }, count(state, kind, find.orEmpty())) { find = null }
+                    FindBar(
+                        find.orEmpty(),
+                        {
+                            find = it
+                            // A new query starts at the newest match, at the bottom of the stream.
+                            findAt = findHits(findRows, it).lastIndex.coerceAtLeast(0)
+                        },
+                        hits.size,
+                        hits.indexOf(hit),
+                        { if (hits.isNotEmpty()) findAt = (hits.indexOf(hit) - 1 + hits.size) % hits.size },
+                        { if (hits.isNotEmpty()) findAt = (hits.indexOf(hit) + 1) % hits.size },
+                    ) { find = null }
                 screenPage ->
                     PageHeader(
                         state.screen?.title?.ifBlank { null } ?: session?.let(::title).orEmpty(),
@@ -196,6 +214,7 @@ fun TerminalScreen(
                 viewModel::phoneGrid,
                 viewModel::refit,
                 find.orEmpty(),
+                hit,
                 viewModel::send,
                 viewModel::retry,
                 copy,
@@ -287,28 +306,29 @@ private fun closedTitle(
     TermEnd.Revoked -> stringResource(R.string.term_closed_revoked, desktopName)
 }
 
-private fun count(
+/** What find searches, row by row as [Body] shows it: the grid's paragraphs, the chat, or the command blocks. */
+private fun findTexts(
     state: TerminalState,
     kind: Kind,
-    find: String,
-): Int =
-    when (kind) {
-        Kind.Agent ->
-            state.chat.values.sumOf {
-                when (val b = it.body) {
-                    is TermChatBody.User -> matches(b.text, find)
-                    is TermChatBody.Text -> matches(b.text, find)
-                    else -> 0
-                }
-            }
-        Kind.Shell, Kind.App -> state.screen?.let { s -> paragraphs(s.lines).sumOf { matches(it.text, find) } } ?: 0
+    screenPage: Boolean,
+): List<List<String>> {
+    val screen = state.screen
+    return when {
+        screen != null && (screenPage || kind == Kind.App) -> paragraphs(screen.lines).map { listOf(it.text) }
+        kind == Kind.Agent -> chatTexts(state.chat.values.sortedBy { it.n })
+        screen != null -> blockTexts(blocks(screen, state.commands))
+        else -> emptyList()
     }
+}
 
 @Composable
 private fun FindBar(
     query: String,
     onQuery: (String) -> Unit,
     count: Int,
+    position: Int,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
     onClose: () -> Unit,
 ) {
     val s = LinkTheme.scheme
@@ -344,13 +364,19 @@ private fun FindBar(
             )
             if (query.isNotEmpty()) {
                 Text(
-                    pluralStringResource(R.plurals.term_find_count, count, count),
+                    if (count > 0) {
+                        stringResource(R.string.term_find_position, position + 1, count)
+                    } else {
+                        pluralStringResource(R.plurals.term_find_count, count, count)
+                    },
                     t.footnote,
                     color = s.label2,
                     maxLines = 1,
                 )
             }
         }
+        HeaderKey(Icons.Up, stringResource(R.string.term_find_prev), onPrev)
+        HeaderKey(Icons.Down, stringResource(R.string.term_find_next), onNext)
     }
 }
 
@@ -366,6 +392,7 @@ private fun Body(
     onPhoneGrid: (Grid?) -> Unit,
     onRefit: () -> Unit,
     find: String,
+    hit: FindHit?,
     send: (TermSend) -> Unit,
     onRetry: () -> Unit,
     copy: (String) -> Unit,
@@ -398,6 +425,7 @@ private fun Body(
                             session?.status?.app ?: session?.program.orEmpty(),
                             desktopName,
                             find,
+                            hit,
                             { n, choice -> session?.let { send(TermSend.AnswerAsk(it.id, n, choice)) } },
                             Modifier.fillMaxSize(),
                             header = { screen?.let { LiveRow(it, onScreen) } },
@@ -408,6 +436,7 @@ private fun Body(
                     OutputStream(
                         blocks,
                         find,
+                        hit,
                         copy,
                         { command -> session?.let { send(TermSend.Input(it.id, (command + "\r").toByteArray())) } },
                         Modifier.fillMaxSize(),
