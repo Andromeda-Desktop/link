@@ -88,7 +88,7 @@ dependencies = [
 [[package]]
 name = "andromeda-ptyd-proto"
 version = "0.1.0"
-source = "git+https://github.com/Andromeda-Desktop/desktop?rev=ea4d1cf8c955b0f9bc20c83bc276b4ca7b38342b#ea4d1cf8c955b0f9bc20c83bc276b4ca7b38342b"
+source = "git+https://github.com/Andromeda-Desktop/desktop?rev=3c0deb20c088c089bd0fe64e936eb04d736a9385#3c0deb20c088c089bd0fe64e936eb04d736a9385"
 
 [[package]]
 name = "annotate-snippets"
