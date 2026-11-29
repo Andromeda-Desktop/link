@@ -51,6 +51,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import org.andromeda.link.R
 import org.andromeda.link.core.domain.TermEnd
+import org.andromeda.link.core.domain.TermLastCommand
 import org.andromeda.link.core.domain.TermScreen
 import org.andromeda.link.core.domain.TermSend
 import org.andromeda.link.core.domain.TermSession
@@ -63,6 +64,7 @@ import org.andromeda.link.ui.kit.Separator
 import org.andromeda.link.ui.kit.Sheet
 import org.andromeda.link.ui.kit.Symbol
 import org.andromeda.link.ui.kit.Text
+import org.andromeda.link.ui.kit.ToastAction
 import org.andromeda.link.ui.kit.ValueRow
 import org.andromeda.link.ui.kit.hairline
 import org.andromeda.link.ui.theme.LinkTheme
@@ -95,6 +97,7 @@ fun TerminalScreen(
     var findAt by rememberSaveable { mutableIntStateOf(0) }
     var menu by rememberSaveable { mutableStateOf(false) }
     var newTab by rememberSaveable { mutableStateOf(false) }
+    var confirmClose by rememberSaveable { mutableStateOf<Long?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
     var workspace by rememberSaveable { mutableStateOf<Long?>(null) }
     val session = state.sessions.firstOrNull { it.id == state.selected }
@@ -128,8 +131,9 @@ fun TerminalScreen(
 
     Screen(
         modifier,
-        toast = toast,
+        toast = if (state.closing is Closing.Undoable) stringResource(R.string.term_session_closed) else toast,
         onToastEnd = { toast = null },
+        toastAction = if (state.closing is Closing.Undoable) ToastAction(stringResource(R.string.term_undo), viewModel::undo) else null,
         overlay = {
             Sheet(menu, { menu = false }, stringResource(R.string.term_more)) {
                 ValueRow(stringResource(R.string.term_find), icon = Icons.Search, onClick = {
@@ -145,9 +149,28 @@ fun TerminalScreen(
                 session?.let { s ->
                     ValueRow(stringResource(R.string.term_close_session), icon = Icons.X, onClick = {
                         menu = false
-                        viewModel.send(TermSend.Close(s.id))
+                        // FLOW.md: a running program asks first; every Close can be undone for UNDO_MS.
+                        if (s.command is TermLastCommand.Running) confirmClose = s.id else viewModel.close(s.id)
                     })
                 }
+            }
+            val running = state.sessions.firstOrNull { it.id == confirmClose }
+            Sheet(
+                running != null,
+                { confirmClose = null },
+                stringResource(R.string.term_close_running_title),
+                subtitle = running?.let { stringResource(R.string.term_close_running, title(it)) },
+            ) {
+                Capsule(
+                    stringResource(R.string.term_close_session),
+                    {
+                        running?.let { viewModel.close(it.id) }
+                        confirmClose = null
+                    },
+                    Modifier.fillMaxWidth(),
+                    kind = CapsuleKind.Danger,
+                    large = true,
+                )
             }
             NewTabSheet(newTab, state, workspace, { newTab = false }) { cwd, argv, space ->
                 viewModel.spawn(SPAWN_COLS, SPAWN_ROWS, cwd, argv, space)

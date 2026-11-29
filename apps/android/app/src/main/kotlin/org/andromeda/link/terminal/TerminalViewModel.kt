@@ -67,6 +67,10 @@ class TerminalViewModel(
 
     fun refit() = post(TerminalInput.Refit)
 
+    fun close(sessionId: Long) = post(TerminalInput.Close(sessionId))
+
+    fun undo() = post(TerminalInput.Undo)
+
     fun spawn(
         cols: Int,
         rows: Int,
@@ -106,6 +110,11 @@ class TerminalViewModel(
                             input(TerminalInput.Events(effect.conn, events))
                         }
                     }
+            is Effect.UndoTimer ->
+                viewModelScope.launch {
+                    delay(UNDO_MS)
+                    input(TerminalInput.CloseDue(effect.token))
+                }
             is Effect.Timer ->
                 viewModelScope.launch {
                     delay(CONNECT_TIMEOUT_MS)

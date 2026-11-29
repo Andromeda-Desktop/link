@@ -50,10 +50,14 @@ class TerminalModelTest {
         var owner: TermSizeOwner? = null
         // Typed input carries a counter: what goes out must keep the order it was typed in.
         var typed = 0
+        val undoTokens = mutableListOf<Int>()
         var lastSent = -1
         repeat(200) {
             val input =
-                when (random.nextInt(19)) {
+                when (random.nextInt(22)) {
+                    18 -> TerminalInput.Close(random.nextLong(1, 4))
+                    19 -> TerminalInput.Undo
+                    20 -> TerminalInput.CloseDue(undoTokens.randomOrNull(random) ?: random.nextInt(1, 4))
                     16, 17 ->
                         TerminalInput.Send(
                             TermSend.Input(state.selected ?: random.nextLong(1, 4), (typed++).toString().toByteArray()),
@@ -87,6 +91,17 @@ class TerminalModelTest {
             val before = state
             val (next, effects) = reduce(state, input)
             check(before, input, next, effects, old)
+            effects.filterIsInstance<Effect.UndoTimer>().forEach { undoTokens.add(it.token) }
+            val closes = effects.mapNotNull { ((it as? Effect.Send)?.send as? TermSend.Close)?.sessionId }
+            // Only a pending Close sends one, and a pending Close ends only by going out or by Undo in its window.
+            for (id in closes) assertEquals("a Close nobody asked for: $input on $before", before.closing?.sessionId, id)
+            val wasClosing = before.closing
+            if (wasClosing != null && next.closing != wasClosing && !(input is TerminalInput.Close && next.closing is Closing.Undoable)) {
+                val undone = input == TerminalInput.Undo && wasClosing is Closing.Undoable
+                val kept = undone || wasClosing.sessionId in closes || next.closing is Closing.Due
+                assertTrue("a pending Close was lost: $input on $before", kept)
+            }
+            if (input == TerminalInput.Undo && wasClosing is Closing.Undoable) assertTrue("Undo still closed: $before", closes.isEmpty())
             val sent = effects.mapNotNull { (it as? Effect.Send)?.send as? TermSend.Input }
             for (send in sent) {
                 val n = String(send.bytes).toInt()
@@ -177,6 +192,7 @@ class TerminalModelTest {
                     }
                     is Effect.Collect -> {}
                     is Effect.Timer -> timers.add(effect.attempt)
+                    is Effect.UndoTimer -> {}
                 }
             }
             inUse(before)?.takeIf { it != inUse(next) }?.let { old.add(it) }
@@ -221,11 +237,12 @@ class TerminalModelTest {
         old: List<Long>,
     ) {
         val where = "$input on $before"
-        // Session messages go out only on a live connection (a Leave's Unview on the one it leaves).
+        // Session messages go out only on a live connection (a Leave's Unview and Close on the one it leaves).
         for (effect in effects.filterIsInstance<Effect.Send>()) {
             when (effect.send) {
                 TermSend.Hello -> assertTrue(where, next.link is Link.Connecting)
                 is TermSend.Unview -> assertTrue(where, before.link is Link.Live)
+                is TermSend.Close -> assertTrue(where, (if (input == TerminalInput.Leave) before else next).link is Link.Live)
                 else -> assertTrue("$effect: $where", next.link is Link.Live)
             }
         }

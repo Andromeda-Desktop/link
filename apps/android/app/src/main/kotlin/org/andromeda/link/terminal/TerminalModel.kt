@@ -86,6 +86,22 @@ sealed interface PhoneSize {
     data object Lost : PhoneSize
 }
 
+/** A Close the user asked for that has not gone out yet. */
+sealed interface Closing {
+    val sessionId: Long
+
+    /** The undo window runs; [token] matches its timer. */
+    data class Undoable(
+        override val sessionId: Long,
+        val token: Int,
+    ) : Closing
+
+    /** The window ended while the link was down; the Close goes out at the next Ready. */
+    data class Due(
+        override val sessionId: Long,
+    ) : Closing
+}
+
 data class TerminalState(
     val link: Link = Link.Off,
     val workspaces: List<TermWorkspace> = emptyList(),
@@ -120,6 +136,7 @@ data class TerminalState(
     val held: List<TermSend.Input> = emptyList(),
     /** The session open when the user last left; the next visit opens it again while it exists. */
     val last: Long? = null,
+    val closing: Closing? = null,
 )
 
 sealed interface TerminalInput {
@@ -166,6 +183,17 @@ sealed interface TerminalInput {
         val send: TermSend,
     ) : TerminalInput
 
+    /** Close a session after the undo window. */
+    data class Close(
+        val sessionId: Long,
+    ) : TerminalInput
+
+    data object Undo : TerminalInput
+
+    data class CloseDue(
+        val token: Int,
+    ) : TerminalInput
+
     data class Spawn(
         val cols: Int,
         val rows: Int,
@@ -186,6 +214,11 @@ sealed interface Effect {
         val stream: TerminalStream,
     ) : Effect
 
+    /** Feed [TerminalInput.CloseDue] for [token] after [UNDO_MS]. */
+    data class UndoTimer(
+        val token: Int,
+    ) : Effect
+
     /** Feed [TerminalInput.TimedOut] for [attempt] after [CONNECT_TIMEOUT_MS]. */
     data class Timer(
         val attempt: Int,
@@ -197,6 +230,9 @@ const val MAX_ATTEMPTS = 3
 /** Typed input the phone holds while the link resyncs; more is refused, as the composer is a line, not a paste. */
 const val MAX_HELD_BYTES = 4096
 const val CONNECT_TIMEOUT_MS = 10_000L
+
+/** How long a Close can be undone (FLOW.md: undo snackbar 5 s). */
+const val UNDO_MS = 5_000L
 
 /** The one place the terminal state changes: the next state and what to do. No I/O. */
 fun reduce(
@@ -280,7 +316,10 @@ private fun step(
         TerminalInput.Open -> if (state.link == Link.Off) connect(state.copy(attempts = 0)) else state to emptyList()
         TerminalInput.Leave -> {
             val unview = state.selected?.takeIf { state.link is Link.Live }?.let { listOf(Effect.Send(TermSend.Unview(it))) }
-            TerminalState(seen = state.seen, wanted = state.wanted, last = state.selected ?: state.last) to unview.orEmpty()
+            // Leaving ends the undo window: the Close goes out now, or at the next visit's Ready.
+            val (closed, close) = state.closing?.let { closeNow(state, it.sessionId) } ?: (state to emptyList())
+            TerminalState(seen = state.seen, wanted = state.wanted, last = state.selected ?: state.last, closing = closed.closing) to
+                unview.orEmpty() + close
         }
         TerminalInput.LinkUp -> if (state.link == Link.Offline) connect(state.copy(attempts = 0)) else state to emptyList()
         // A new link session numbers connections from 1 again, so the newest number seen resets in every state.
@@ -334,6 +373,22 @@ private fun step(
         is TerminalInput.PhoneGrid -> state.copy(wanted = input.grid) to emptyList()
         TerminalInput.Refit -> (if (state.size == PhoneSize.Lost) state.copy(size = PhoneSize.Off) else state) to emptyList()
         is TerminalInput.Send -> send(state, input.send)
+        is TerminalInput.Close -> {
+            // A second Close ends the first one's window.
+            val (s, close) = state.closing?.let { closeNow(state, it.sessionId) } ?: (state to emptyList())
+            val token = s.nextReq
+            s.copy(closing = Closing.Undoable(input.sessionId, token), nextReq = token + 1) to close + Effect.UndoTimer(token)
+        }
+        TerminalInput.Undo ->
+            when (state.closing) {
+                is Closing.Undoable -> state.copy(closing = null) to emptyList()
+                is Closing.Due, null -> state to emptyList()
+            }
+        is TerminalInput.CloseDue ->
+            when (val closing = state.closing) {
+                is Closing.Undoable -> if (closing.token == input.token) closeNow(state, closing.sessionId) else state to emptyList()
+                is Closing.Due, null -> state to emptyList()
+            }
         is TerminalInput.Spawn ->
             if (state.link is Link.Live && state.spawning == null) {
                 val req = state.nextReq
@@ -365,6 +420,17 @@ private fun send(
         else -> state to emptyList()
     }
 }
+
+/** The Close goes out on a live link; otherwise it waits for the next Ready. */
+private fun closeNow(
+    state: TerminalState,
+    sessionId: Long,
+): Pair<TerminalState, List<Effect>> =
+    if (state.link is Link.Live) {
+        state.copy(closing = null) to listOf(Effect.Send(TermSend.Close(sessionId)))
+    } else {
+        state.copy(closing = Closing.Due(sessionId)) to emptyList()
+    }
 
 private fun conn(state: TerminalState) =
     when (val link = state.link) {
@@ -406,8 +472,14 @@ private fun onEvent(
             val view = state.selected?.let { Effect.Send(TermSend.View(it)) }
             // A new connection views afresh: the old one's size went back with it.
             val size = if (state.size == PhoneSize.Lost) PhoneSize.Lost else PhoneSize.Off
-            state.copy(link = Link.Live(conn(state) ?: 0), view = if (view != null) View.Waiting else View.None, size = size) to
-                listOfNotNull(Effect.Send(TermSend.Watch), view)
+            val due = (state.closing as? Closing.Due)?.let { Effect.Send(TermSend.Close(it.sessionId)) }
+            val closing = if (due != null) null else state.closing
+            state.copy(
+                link = Link.Live(conn(state) ?: 0),
+                view = if (view != null) View.Waiting else View.None,
+                size = size,
+                closing = closing,
+            ) to listOfNotNull(Effect.Send(TermSend.Watch), view, due)
         }
         is TermEvent.Mismatch -> state.copy(link = Link.Mismatch(event.version, event.min, event.phone)) to emptyList()
         is TermEvent.Workspaces ->

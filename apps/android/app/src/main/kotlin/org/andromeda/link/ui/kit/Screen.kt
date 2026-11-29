@@ -7,6 +7,8 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
@@ -32,6 +34,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -54,6 +58,8 @@ fun Screen(
     actions: @Composable RowScope.() -> Unit = {},
     toast: String? = null,
     onToastEnd: () -> Unit = {},
+    /** A toast with an action stays until the caller clears [toast]; it does not time out by itself. */
+    toastAction: ToastAction? = null,
     /** Room under the toast: more on a screen with a floating dock. */
     toastInset: Dp = Tok.Space.p24.dp,
     background: Color = LinkTheme.scheme.solidRegular,
@@ -70,7 +76,7 @@ fun Screen(
             }
         }
         overlay()
-        ToastHost(toast, onToastEnd, toastInset, Modifier.align(Alignment.BottomCenter))
+        ToastHost(toast, onToastEnd, toastAction, toastInset, Modifier.align(Alignment.BottomCenter))
     }
 }
 
@@ -120,17 +126,24 @@ fun PageHeader(
     }
 }
 
+/** A toast's one action, as Undo. */
+data class ToastAction(
+    val label: String,
+    val onClick: () -> Unit,
+)
+
 /** A message over the bottom edge for a few seconds (rulebook §9.11): a 40 capsule, or a r20 card when it wraps. */
 @Composable
 private fun ToastHost(
     message: String?,
     onEnd: () -> Unit,
+    action: ToastAction?,
     inset: Dp,
     modifier: Modifier = Modifier,
 ) {
     val end by rememberUpdatedState(onEnd)
-    LaunchedEffect(message) {
-        if (message != null) {
+    LaunchedEffect(message, action == null) {
+        if (message != null && action == null) {
             delay(TOAST_MS)
             end()
         }
@@ -157,7 +170,20 @@ private fun ToastHost(
                 .padding(horizontal = Tok.Space.p16.dp, vertical = Tok.Space.p8.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Text(shown, LinkTheme.phoneType.body, color = s.label1, align = TextAlign.Center)
+            if (action == null) {
+                Text(shown, LinkTheme.phoneType.body, color = s.label1, align = TextAlign.Center)
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tok.Space.p16.dp)) {
+                    Text(shown, LinkTheme.phoneType.body, color = s.label1, maxLines = 1)
+                    Text(
+                        action.label,
+                        LinkTheme.phoneType.body.copy(fontWeight = FontWeight.SemiBold),
+                        Modifier.clickable(role = Role.Button, onClick = action.onClick),
+                        color = s.accentText,
+                        maxLines = 1,
+                    )
+                }
+            }
         }
     }
 }
