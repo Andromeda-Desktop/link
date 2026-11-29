@@ -20,6 +20,9 @@ val Inter =
         },
     )
 
+/** Fira Code (SIL OFL 1.1, license in assets/licenses), the token mono family. */
+val FiraCode = FontFamily(Font(R.font.fira_code_regular))
+
 /** The token type roles at phone size: desktop size x text_scale_l, in sp so text follows the user's size. */
 @Immutable
 data class PhoneType(
@@ -32,7 +35,7 @@ data class PhoneType(
     val title2: TextStyle = phone(Tok.Type.title2),
     val title1: TextStyle = phone(Tok.Type.title1),
     val large: TextStyle = phone(Tok.Type.large),
-    val mono: TextStyle = phone(Tok.Type.mono).copy(fontFamily = FontFamily.Monospace),
+    val mono: TextStyle = phone(Tok.Type.mono).copy(fontFamily = FiraCode),
 )
 
 /** Token tracking is already in em. [singleLine] roles (row text) take the unscaled paragraph line, as the mockups do. */

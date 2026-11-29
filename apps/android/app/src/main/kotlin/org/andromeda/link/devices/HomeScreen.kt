@@ -151,6 +151,7 @@ fun HomeScreen(
     onRemote: (Desktop) -> Unit,
     onPresenter: (Desktop) -> Unit,
     onViewer: (Desktop) -> Unit,
+    onTerminal: (Desktop) -> Unit,
     modifier: Modifier = Modifier,
     viewModel: HomeViewModel = viewModel { HomeViewModel(container.repository, container.presence, container.mirror, container.clipboard) },
     picker: PickerViewModel = viewModel { PickerViewModel(container.files) },
@@ -369,6 +370,7 @@ fun HomeScreen(
                                 autoClipboard,
                                 controls,
                                 onViewer = { onViewer(primary) },
+                                onTerminal = { onTerminal(primary) },
                                 onClipboardSetup = onClipboardSetup,
                             )
                         }
@@ -797,6 +799,7 @@ private fun Controls(
     autoClipboard: Boolean,
     controls: DeskControls,
     onViewer: () -> Unit,
+    onTerminal: () -> Unit,
     onClipboardSetup: () -> Unit,
 ) {
     val live = desktop.connected
@@ -841,6 +844,16 @@ private fun Controls(
                     chevron = Icons.Chev,
                     enabled = live,
                     onClick = onViewer,
+                )
+            }
+            if (capabilities?.contains(CAN_TERMINAL) == true) {
+                Separator()
+                ValueRow(
+                    stringResource(R.string.terminal_title),
+                    icon = Icons.Term,
+                    chevron = Icons.Chev,
+                    enabled = live,
+                    onClick = onTerminal,
                 )
             }
         }

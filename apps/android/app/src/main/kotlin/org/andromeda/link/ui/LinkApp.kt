@@ -24,6 +24,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
 import org.andromeda.link.AppContainer
 import org.andromeda.link.control.RemoteMode
 import org.andromeda.link.control.RemoteScreen
@@ -46,13 +47,15 @@ import org.andromeda.link.onboarding.OnboardingScreen
 import org.andromeda.link.onboarding.OnboardingViewModel
 import org.andromeda.link.pairing.PairingScreen
 import org.andromeda.link.pairing.PairingViewModel
+import org.andromeda.link.terminal.TerminalScreen
+import org.andromeda.link.terminal.TerminalViewModel
 import org.andromeda.link.transfer.ActivityScreen
 import org.andromeda.link.transfer.ActivityViewModel
 import org.andromeda.link.ui.theme.Tok
 import org.andromeda.link.ui.theme.spring
 import org.andromeda.link.update.UpdatePrompt
 
-private enum class Screen { Home, Activity, Settings, Device, Pairing, Setup, Media, MirrorApps, Remote, Presenter, Viewer }
+private enum class Screen { Home, Activity, Settings, Device, Pairing, Setup, Media, MirrorApps, Remote, Presenter, Viewer, Terminal }
 
 private val rootScreens = listOf(Screen.Home, Screen.Activity, Screen.Settings)
 
@@ -77,6 +80,7 @@ fun LinkApp(
     /** Where Remote's back goes: the screen that opened it. */
     var remoteFrom by rememberSaveable { mutableStateOf(Screen.Home) }
     var viewerFrom by rememberSaveable { mutableStateOf(Screen.Home) }
+    var terminalFrom by rememberSaveable { mutableStateOf(Screen.Home) }
     var desktopId by rememberSaveable { mutableStateOf<String?>(null) }
     var setupStart by rememberSaveable { mutableStateOf<Grant?>(null) }
     val link by pairingLink.collectAsStateWithLifecycle()
@@ -103,6 +107,7 @@ fun LinkApp(
                     screen in rootScreens -> Screen.Home
                     screen == Screen.MirrorApps && desktopId != null -> Screen.Device
                     screen == Screen.Remote || screen == Screen.Presenter -> remoteFrom
+                    screen == Screen.Terminal -> terminalFrom
                     else -> returnScreen
                 }
         }
@@ -188,6 +193,11 @@ fun LinkApp(
                                 viewerFrom = Screen.Home
                                 screen = Screen.Viewer
                             },
+                            onTerminal = {
+                                desktopId = it.id
+                                terminalFrom = Screen.Home
+                                screen = Screen.Terminal
+                            },
                         )
                     Screen.Activity -> {
                         val desks by home.state.collectAsStateWithLifecycle()
@@ -242,6 +252,10 @@ fun LinkApp(
                                     viewerFrom = Screen.Device
                                     screen = Screen.Viewer
                                 },
+                                onTerminal = {
+                                    terminalFrom = Screen.Device
+                                    screen = Screen.Terminal
+                                },
                             )
                         }
                     Screen.Remote, Screen.Presenter ->
@@ -262,6 +276,24 @@ fun LinkApp(
                                 viewModel(key = "viewer-$id") { ViewerViewModel(container.repository, id) },
                                 viewModel(key = "remote-$id") { RemoteViewModel(container.repository, id) },
                                 onBack = { screen = viewerFrom },
+                            )
+                        }
+                    Screen.Terminal ->
+                        desktopId?.let { id ->
+                            val desktops by container.repository.desktops.collectAsStateWithLifecycle()
+                            TerminalScreen(
+                                viewModel(key = "terminal-$id") {
+                                    val repository = container.repository
+                                    TerminalViewModel(
+                                        repository,
+                                        id,
+                                        repository.desktops.map { all ->
+                                            all.any { it.id == id && it.connected }
+                                        },
+                                    )
+                                },
+                                desktopName = desktops.firstOrNull { it.id == id }?.name.orEmpty(),
+                                onBack = { screen = terminalFrom },
                             )
                         }
                     Screen.Pairing ->

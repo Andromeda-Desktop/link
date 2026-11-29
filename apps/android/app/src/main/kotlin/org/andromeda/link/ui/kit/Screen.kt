@@ -84,20 +84,31 @@ fun PageHeader(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     ink: Color = LinkTheme.scheme.label1,
+    /** A state line under the title; with it the title is centred over two lines. */
+    subtitle: (@Composable () -> Unit)? = null,
+    /** Replaces the back key, for a page whose first key opens a panel. */
+    leading: (@Composable () -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     Row(
         modifier.fillMaxWidth().heightIn(min = Tok.Phone.hit.dp).padding(horizontal = Tok.Space.p4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        BackKey(ink, onBack)
-        Text(
-            title,
-            LinkTheme.phoneType.title1,
-            color = ink,
-            modifier = Modifier.weight(1f).padding(start = Tok.Space.p4.dp),
-            maxLines = 1,
-        )
+        if (leading != null) leading() else BackKey(ink, onBack)
+        if (subtitle == null) {
+            Text(
+                title,
+                LinkTheme.phoneType.title1,
+                color = ink,
+                modifier = Modifier.weight(1f).padding(start = Tok.Space.p4.dp),
+                maxLines = 1,
+            )
+        } else {
+            Column(Modifier.weight(1f).padding(horizontal = Tok.Space.p4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(title, LinkTheme.phoneType.title3, color = ink, maxLines = 1)
+                subtitle()
+            }
+        }
         Row(
             Modifier.layout { m, c ->
                 val p = m.measure(c.copy(maxWidth = c.maxWidth / 2))

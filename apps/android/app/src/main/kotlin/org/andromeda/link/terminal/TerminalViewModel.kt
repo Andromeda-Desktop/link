@@ -6,6 +6,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,7 +37,11 @@ class TerminalViewModel(
     private val lock = Mutex()
     private val readers = mutableMapOf<Long, Job>()
 
+    /** ptyd needs messages in order (Unview before View, text before Enter), so one coroutine sends them all. */
+    private val outbox = Channel<TermSend>(Channel.UNLIMITED)
+
     init {
+        viewModelScope.launch { for (send in outbox) terminals.termSend(desktopId, send) }
         viewModelScope.launch {
             terminals.terminal.filter { it.desktopId == desktopId }.collect { event ->
                 when (event) {
@@ -68,7 +73,7 @@ class TerminalViewModel(
     /** Sends [send] for the selected session's live connection; dropped when there is none. */
     fun send(send: TermSend) {
         if (_state.value.link !is Link.Live) return
-        viewModelScope.launch { terminals.termSend(desktopId, send) }
+        outbox.trySend(send)
     }
 
     private fun post(input: TerminalInput) {
@@ -90,7 +95,7 @@ class TerminalViewModel(
 
     private fun run(effect: Effect) {
         when (effect) {
-            is Effect.Send -> viewModelScope.launch { terminals.termSend(desktopId, effect.send) }
+            is Effect.Send -> outbox.trySend(effect.send)
             is Effect.Collect ->
                 readers[effect.conn] =
                     viewModelScope.launch {
@@ -110,8 +115,9 @@ class TerminalViewModel(
     override fun onCleared() {
         // Not the view model's scope, which is gone: the Unview must still reach the desktop.
         val (_, effects) = reduce(_state.value, TerminalInput.Leave)
-        effects.filterIsInstance<Effect.Send>().forEach { effect ->
-            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch { terminals.termSend(desktopId, effect.send) }
+        val sends = effects.filterIsInstance<Effect.Send>()
+        if (sends.isNotEmpty()) {
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch { sends.forEach { terminals.termSend(desktopId, it.send) } }
         }
     }
 }

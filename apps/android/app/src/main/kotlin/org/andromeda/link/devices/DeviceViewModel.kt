@@ -23,6 +23,9 @@ const val CAN_NOTIFICATIONS = "notifications"
 /** The desktop granted this phone Control system: volume, brightness, lock, sleep, screen off, DND. */
 const val CAN_CONTROL = "control"
 
+/** The desktop runs Andromeda Terminal and granted this phone the terminal permission. */
+const val CAN_TERMINAL = "terminal"
+
 data class DeviceState(
     val desktop: Desktop? = null,
     val busy: Boolean = false,

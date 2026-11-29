@@ -80,9 +80,9 @@ fun Symbol(
     Image(rememberVectorPainter(icon), contentDescription = null, modifier = modifier.size(size), colorFilter = ColorFilter.tint(tint))
 }
 
-enum class CapsuleKind { Neutral, Primary, Dark, Danger }
+enum class CapsuleKind { Neutral, Primary, Dark, Danger, Outline }
 
-/** A one-shot action: fill_2, accent, label_1 or danger text on fill_1; r = h / 2. */
+/** A one-shot action: fill_2, accent, label_1, danger text on fill_1, or a hairline ring with no fill; r = h / 2. */
 @Composable
 fun Capsule(
     text: String,
@@ -100,6 +100,7 @@ fun Capsule(
             CapsuleKind.Primary -> s.accent to s.onAccent
             CapsuleKind.Dark -> s.label1 to s.view
             CapsuleKind.Danger -> s.fill1 to s.dangerText
+            CapsuleKind.Outline -> Color.Transparent to s.label1
         }
     Row(
         modifier
@@ -107,6 +108,7 @@ fun Capsule(
             .alpha(if (enabled) 1f else Tok.Phone.offAlpha)
             .clip(CircleShape)
             .background(fill)
+            .then(if (kind == CapsuleKind.Outline) Modifier.border(hairline(), s.fill3, CircleShape) else Modifier)
             .clickable(enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = Tok.Space.p16.dp),
         horizontalArrangement = Arrangement.spacedBy(Tok.Space.p8.dp, Alignment.CenterHorizontally),

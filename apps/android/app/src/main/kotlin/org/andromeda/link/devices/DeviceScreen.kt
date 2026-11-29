@@ -75,6 +75,7 @@ fun DeviceScreen(
     onRemote: () -> Unit,
     onPresenter: () -> Unit,
     onViewer: () -> Unit,
+    onTerminal: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -148,7 +149,7 @@ fun DeviceScreen(
                         { askMedia.launch(PhoneFiles.mediaPermissions) },
                         { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
                     )
-                    Control(desktop, state, onRemote, onPresenter, onViewer, viewModel::ping)
+                    Control(desktop, state, onRemote, onPresenter, onViewer, onTerminal, viewModel::ping)
                     if (desktop.control && state.commands.isNotEmpty()) {
                         SectionTitle(stringResource(R.string.device_run_on, desktop.name))
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(Tok.Space.p8.dp)) {
@@ -335,6 +336,7 @@ private fun Control(
     onRemote: () -> Unit,
     onPresenter: () -> Unit,
     onViewer: () -> Unit,
+    onTerminal: () -> Unit,
     onPing: () -> Unit,
 ) {
     val allowed = state.capabilities?.contains(CAN_CONTROL) == true
@@ -359,6 +361,9 @@ private fun Control(
                         add { Open(R.string.viewer_title, R.string.device_viewer_hint, Icons.Monitor, input, off, onViewer) }
                     }
                     add { Open(R.string.ping, R.string.ping_hint, Icons.Ping, true, off, onPing) }
+                }
+                if (state.capabilities?.contains(CAN_TERMINAL) == true) {
+                    add { Open(R.string.terminal_title, R.string.device_terminal_hint, Icons.Term, true, off, onTerminal) }
                 }
             }
         Rows(rows)
