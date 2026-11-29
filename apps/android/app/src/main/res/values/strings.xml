@@ -391,7 +391,6 @@
     <string name="device_touchpad_hint">Use this phone as the desktop\'s mouse and keyboard</string>
     <string name="device_presenter_hint">Next and previous slide</string>
     <string name="terminal_title">Terminal</string>
-    <string name="term_sessions">Sessions</string>
     <string name="term_needs_you">Needs you</string>
     <string name="term_new_tab">New tab</string>
     <string name="term_search">Search sessions</string>

@@ -10,6 +10,7 @@ import org.andromeda.link.core.domain.TermScreen
 import org.andromeda.link.core.domain.TermSemantic
 import org.andromeda.link.core.domain.TermSession
 import org.andromeda.link.core.domain.TermState
+import org.andromeda.link.core.domain.TermWorkspace
 
 /** How the phone shows a session: agents as a chat, full-screen programs as the grid, the rest as command blocks. */
 enum class Kind { Agent, Shell, App }
@@ -105,6 +106,38 @@ fun blocks(
 /** A session needs the user when its program waits on them or its last command failed. */
 fun needsYou(session: TermSession): Boolean =
     session.status?.state == TermState.Blocked || (session.command as? TermLastCommand.Done)?.let { it.exit != 0 } == true
+
+/** A drawer section: sessions that need the user, one workspace, or sessions of no known workspace. */
+sealed interface DrawerGroup {
+    val sessions: List<TermSession>
+
+    data class NeedsYou(
+        override val sessions: List<TermSession>,
+    ) : DrawerGroup
+
+    data class Workspace(
+        val workspace: TermWorkspace,
+        override val sessions: List<TermSession>,
+    ) : DrawerGroup
+
+    data class Loose(
+        override val sessions: List<TermSession>,
+    ) : DrawerGroup
+}
+
+/** Every session in exactly one section, in table order; sections with no session are left out. */
+fun drawerGroups(
+    sessions: List<TermSession>,
+    workspaces: List<TermWorkspace>,
+): List<DrawerGroup> {
+    val (needs, rest) = sessions.partition(::needsYou)
+    val known = workspaces.map { it.id }.toSet()
+    return buildList {
+        add(DrawerGroup.NeedsYou(needs))
+        workspaces.forEach { w -> add(DrawerGroup.Workspace(w, rest.filter { it.workspace == w.id })) }
+        add(DrawerGroup.Loose(rest.filter { it.workspace !in known }))
+    }.filter { it.sessions.isNotEmpty() }
+}
 
 /** The session's name: its program's own title, else the program, else the folder. */
 fun title(session: TermSession): String =

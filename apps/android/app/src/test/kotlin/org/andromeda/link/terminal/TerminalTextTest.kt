@@ -3,11 +3,16 @@ package org.andromeda.link.terminal
 import org.andromeda.link.core.domain.TermColor
 import org.andromeda.link.core.domain.TermCommand
 import org.andromeda.link.core.domain.TermCursor
+import org.andromeda.link.core.domain.TermLastCommand
 import org.andromeda.link.core.domain.TermLine
 import org.andromeda.link.core.domain.TermRowPrompt
 import org.andromeda.link.core.domain.TermRun
 import org.andromeda.link.core.domain.TermScreen
 import org.andromeda.link.core.domain.TermSemantic
+import org.andromeda.link.core.domain.TermSession
+import org.andromeda.link.core.domain.TermState
+import org.andromeda.link.core.domain.TermStatus
+import org.andromeda.link.core.domain.TermWorkspace
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -69,5 +74,28 @@ class TerminalTextTest {
     fun ctrl_applies_to_the_first_letter_only_and_enter_is_a_carriage_return() {
         assertArrayEquals(byteArrayOf(0x03, 'x'.code.toByte()), typed("cx", ctrl = true))
         assertArrayEquals("a\rb".toByteArray(), typed("a\nb", ctrl = false))
+    }
+
+    @Test
+    fun the_drawer_lists_every_session_once_under_its_own_workspace_even_when_names_repeat() {
+        fun session(
+            id: Long,
+            workspace: Long,
+            state: TermState? = null,
+        ) = TermSession(id, workspace, true, "fish", "/", TermLastCommand.None, state?.let { TermStatus(it, null, null, null) })
+        val workspaces = listOf(TermWorkspace(1, "~/src", "/", ""), TermWorkspace(4, "~/src", "/", ""))
+        val sessions = listOf(session(1, 1), session(8, 4), session(9, 4, TermState.Blocked), session(5, 0))
+        val groups = drawerGroups(sessions, workspaces)
+        val shown =
+            groups.map { g ->
+                val name =
+                    when (g) {
+                        is DrawerGroup.NeedsYou -> "needs"
+                        is DrawerGroup.Workspace -> "ws${g.workspace.id}"
+                        is DrawerGroup.Loose -> "loose"
+                    }
+                name to g.sessions.map { it.id }
+            }
+        assertEquals(listOf("needs" to listOf(9L), "ws1" to listOf(1L), "ws4" to listOf(8L), "loose" to listOf(5L)), shown)
     }
 }

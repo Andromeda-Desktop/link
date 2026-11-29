@@ -112,10 +112,10 @@ fun TerminalScreen(
             if (pick != null) viewModel.select(pick.id) else drawer = true
         }
     }
+    // A New tab opens in the open session's workspace.
     LaunchedEffect(session?.workspace, state.workspaces) {
-        if (workspace == null || state.workspaces.none { it.id == workspace }) {
-            workspace = session?.workspace ?: state.workspaces.firstOrNull()?.id
-        }
+        val ids = state.workspaces.map { it.id }
+        workspace = session?.workspace?.takeIf { it in ids } ?: workspace?.takeIf { it in ids } ?: ids.firstOrNull()
     }
     if (screenPage || find != null) BackHandler { if (find != null) find = null else screenPage = false }
 
@@ -153,8 +153,6 @@ fun TerminalScreen(
                     desktopName,
                     linkLine(state.link, desktopName),
                     state,
-                    workspace,
-                    { workspace = it },
                     {
                         viewModel.select(it)
                         screenPage = false

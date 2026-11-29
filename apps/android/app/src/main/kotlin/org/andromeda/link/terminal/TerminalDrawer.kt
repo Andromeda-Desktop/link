@@ -146,8 +146,6 @@ internal fun DrawerContent(
     desktopName: String,
     linkLine: String,
     state: TerminalState,
-    workspace: Long?,
-    onWorkspace: (Long) -> Unit,
     onSession: (Long) -> Unit,
     onNewTab: () -> Unit,
 ) {
@@ -155,9 +153,9 @@ internal fun DrawerContent(
     val t = LinkTheme.phoneType
     var query by rememberSaveable { mutableStateOf("") }
     val found = state.sessions.filter { query.isBlank() || listOf(title(it), it.cwd, it.program).any { f -> f.contains(query, true) } }
-    val needs = found.filter(::needsYou)
-    val here = found.filter { it.workspace == workspace && !needsYou(it) }
-    val loose = found.filter { session -> !needsYou(session) && state.workspaces.none { it.id == session.workspace } }
+    val groups = drawerGroups(found, state.workspaces)
+    val needsTitle = stringResource(R.string.term_needs_you)
+    val looseTitle = stringResource(R.string.term_no_workspace)
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.padding(horizontal = Tok.Space.p16.dp, vertical = Tok.Space.p12.dp)) {
             Text(desktopName, t.title1, maxLines = 1)
@@ -189,25 +187,22 @@ internal fun DrawerContent(
                 },
             )
         }
-        WorkspaceBar(state.workspaces, workspace, onWorkspace, Modifier.padding(Tok.Space.p16.dp))
-        LazyColumn(Modifier.weight(1f)) {
-            if (needs.isNotEmpty()) {
-                item { SectionTitle(stringResource(R.string.term_needs_you)) }
-                items(needs, key = { "n${it.id}" }) { SessionRow(it, it.id == state.selected, onSession) }
+        LazyColumn(Modifier.weight(1f).padding(top = Tok.Space.p8.dp)) {
+            for (group in groups) {
+                val (key, name) =
+                    when (group) {
+                        is DrawerGroup.NeedsYou -> "n" to needsTitle
+                        is DrawerGroup.Workspace -> "w${group.workspace.id}" to group.workspace.name
+                        is DrawerGroup.Loose -> "l" to looseTitle
+                    }
+                item(key = key) { SectionTitle(name) }
+                items(group.sessions, key = { "$key.${it.id}" }) { SessionRow(it, it.id == state.selected, onSession) }
             }
-            if (here.isNotEmpty()) {
-                item { SectionTitle(stringResource(R.string.term_sessions)) }
-                items(here, key = { "s${it.id}" }) { SessionRow(it, it.id == state.selected, onSession) }
-            }
-            if (loose.isNotEmpty()) {
-                item { SectionTitle(stringResource(R.string.term_no_workspace)) }
-                items(loose, key = { "l${it.id}" }) { SessionRow(it, it.id == state.selected, onSession) }
-            }
-            if (needs.isEmpty() && here.isEmpty() && loose.isEmpty()) {
+            if (groups.isEmpty()) {
                 item {
                     val name =
                         state.workspaces
-                            .firstOrNull { it.id == workspace }
+                            .firstOrNull()
                             ?.name
                             .orEmpty()
                     Column(Modifier.padding(Tok.Space.p16.dp), verticalArrangement = Arrangement.spacedBy(Tok.Space.p4.dp)) {
