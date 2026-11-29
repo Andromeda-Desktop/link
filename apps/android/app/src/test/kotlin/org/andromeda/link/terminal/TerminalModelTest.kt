@@ -48,9 +48,16 @@ class TerminalModelTest {
         // and the newest size owner it told the phone.
         var askedFor: Long? = null
         var owner: TermSizeOwner? = null
+        // Typed input carries a counter: what goes out must keep the order it was typed in.
+        var typed = 0
+        var lastSent = -1
         repeat(200) {
             val input =
-                when (random.nextInt(17)) {
+                when (random.nextInt(19)) {
+                    16, 17 ->
+                        TerminalInput.Send(
+                            TermSend.Input(state.selected ?: random.nextLong(1, 4), (typed++).toString().toByteArray()),
+                        )
                     14 ->
                         TerminalInput.PhoneGrid(
                             if (random.nextInt(3) ==
@@ -80,6 +87,25 @@ class TerminalModelTest {
             val before = state
             val (next, effects) = reduce(state, input)
             check(before, input, next, effects, old)
+            val sent = effects.mapNotNull { (it as? Effect.Send)?.send as? TermSend.Input }
+            for (send in sent) {
+                val n = String(send.bytes).toInt()
+                assertTrue("input $n went out after $lastSent: $input on $before", n > lastSent)
+                lastSent = n
+            }
+            assertTrue("held input for another session: $next", next.held.all { it.sessionId == next.selected })
+            if (next.link == Link.Off || next.link is Link.Closed || next.link is Link.Mismatch) {
+                assertTrue("held input on a link that cannot come back: $next", next.held.isEmpty())
+            }
+            val viewedAgain =
+                input is TerminalInput.Events &&
+                    input.conn == inUse(before) &&
+                    before.link is Link.Live &&
+                    input.events.any { it is TermEvent.Viewing && it.sessionId == before.selected }
+            if (viewedAgain) assertEquals("a view sends what was held: $input on $before", before.held, sent)
+            if (input is TerminalInput.Send && before.link is Link.Live && before.held.isEmpty()) {
+                assertEquals("a live send goes out at once: $before", listOf(input.send), effects.map { (it as? Effect.Send)?.send })
+            }
             // Reconnects are bounded: a connection that never proves it works counts as a try.
             val proof =
                 input is TerminalInput.Events &&

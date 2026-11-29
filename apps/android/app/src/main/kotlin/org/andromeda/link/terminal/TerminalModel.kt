@@ -113,6 +113,11 @@ data class TerminalState(
     /** The phone's grid while the grid shows in Phone layout; null otherwise. */
     val wanted: Grid? = null,
     val size: PhoneSize = PhoneSize.Off,
+    /**
+     * Input typed for the selected session while the link resyncs, oldest first; it goes out after the session's next
+     * `Viewing`. Only for the selected session, and only while the link can still come back.
+     */
+    val held: List<TermSend.Input> = emptyList(),
 )
 
 sealed interface TerminalInput {
@@ -155,6 +160,10 @@ sealed interface TerminalInput {
 
     data object Refit : TerminalInput
 
+    data class Send(
+        val send: TermSend,
+    ) : TerminalInput
+
     data class Spawn(
         val cols: Int,
         val rows: Int,
@@ -182,6 +191,9 @@ sealed interface Effect {
 }
 
 const val MAX_ATTEMPTS = 3
+
+/** Typed input the phone holds while the link resyncs; more is refused, as the composer is a line, not a paste. */
+const val MAX_HELD_BYTES = 4096
 const val CONNECT_TIMEOUT_MS = 10_000L
 
 /** The one place the terminal state changes: the next state and what to do. No I/O. */
@@ -190,8 +202,25 @@ fun reduce(
     input: TerminalInput,
 ): Pair<TerminalState, List<Effect>> {
     val (next, effects) = step(state, input)
-    val (synced, more) = syncSize(next)
+    val (synced, more) = syncSize(syncHeld(next))
     return synced to effects + more
+}
+
+/** Held input survives only for the selected session, on a link that can come back to a view that still works. */
+private fun syncHeld(state: TerminalState): TerminalState {
+    if (state.held.isEmpty()) return state
+    val linkKeeps =
+        when (state.link) {
+            Link.Offline, is Link.Connecting, is Link.Opening, is Link.Live -> true
+            Link.Off, is Link.Mismatch, is Link.Closed -> false
+        }
+    val viewKeeps =
+        when (state.view) {
+            View.None, View.Waiting, View.Live -> true
+            View.Failed, is View.Exited -> false
+        }
+    val keep = if (linkKeeps && viewKeeps) state.held.filter { it.sessionId == state.selected } else emptyList()
+    return state.copy(held = keep)
 }
 
 /**
@@ -302,6 +331,7 @@ private fun step(
         is TerminalInput.Select -> select(state, input.sessionId)
         is TerminalInput.PhoneGrid -> state.copy(wanted = input.grid) to emptyList()
         TerminalInput.Refit -> (if (state.size == PhoneSize.Lost) state.copy(size = PhoneSize.Off) else state) to emptyList()
+        is TerminalInput.Send -> send(state, input.send)
         is TerminalInput.Spawn ->
             if (state.link is Link.Live && state.spawning == null) {
                 val req = state.nextReq
@@ -311,6 +341,28 @@ private fun step(
                 state to emptyList()
             }
     }
+
+/** A send goes out on a live link with nothing held before it; typed input waits while the link resyncs. */
+private fun send(
+    state: TerminalState,
+    send: TermSend,
+): Pair<TerminalState, List<Effect>> {
+    val resyncing =
+        when (state.link) {
+            Link.Offline, is Link.Connecting, is Link.Opening -> true
+            is Link.Live -> state.held.isNotEmpty()
+            Link.Off, is Link.Mismatch, is Link.Closed -> false
+        }
+    return when {
+        state.link is Link.Live && !resyncing -> state to listOf(Effect.Send(send))
+        resyncing &&
+            send is TermSend.Input &&
+            send.sessionId == state.selected &&
+            state.held.sumOf { it.bytes.size } + send.bytes.size <= MAX_HELD_BYTES ->
+            state.copy(held = state.held + send) to emptyList()
+        else -> state to emptyList()
+    }
+}
 
 private fun conn(state: TerminalState) =
     when (val link = state.link) {
@@ -363,7 +415,16 @@ private fun onEvent(
             } else {
                 state to emptyList()
             }
-        is TermEvent.Viewing -> mine(state, event.sessionId) { onOwner(it.copy(view = View.Waiting, attempts = 0), event.owner) }
+        is TermEvent.Viewing ->
+            if (event.sessionId == state.selected && state.link is Link.Live) {
+                onOwner(state.copy(view = View.Waiting, attempts = 0, held = emptyList()), event.owner) to
+                    state.held.map { Effect.Send(it) }
+            } else if (event.sessionId == state.selected) {
+                // Before Ready: Ready views the session again, and that Viewing sends what is held.
+                onOwner(state.copy(view = View.Waiting, attempts = 0), event.owner) to emptyList()
+            } else {
+                state to emptyList()
+            }
         is TermEvent.SizeChanged -> mine(state, event.sessionId) { onOwner(it, event.owner) }
         is TermEvent.ViewFailed -> mine(state, event.sessionId) { it.copy(view = View.Failed) }
         is TermEvent.Screen -> mine(state, event.sessionId) { it.copy(view = View.Live, screen = event.screen, attempts = 0) }

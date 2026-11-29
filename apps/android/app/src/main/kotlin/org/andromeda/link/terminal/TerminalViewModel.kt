@@ -75,11 +75,8 @@ class TerminalViewModel(
         workspace: Long,
     ) = post(TerminalInput.Spawn(cols, rows, cwd, argv, workspace))
 
-    /** Sends [send] for the selected session's live connection; dropped when there is none. */
-    fun send(send: TermSend) {
-        if (_state.value.link !is Link.Live) return
-        outbox.trySend(send)
-    }
+    /** Sends [send] on the live connection; typed input waits while the link resyncs (see [reduce]). */
+    fun send(send: TermSend) = post(TerminalInput.Send(send))
 
     private fun post(input: TerminalInput) {
         viewModelScope.launch { input(input) }

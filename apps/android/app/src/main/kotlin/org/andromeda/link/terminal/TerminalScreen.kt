@@ -232,6 +232,12 @@ fun TerminalScreen(
                         if (screenPage) Kind.App else kind,
                         desktopName,
                         live = state.link is Link.Live,
+                        // Typed input waits while the link resyncs and goes out once the session is viewed again.
+                        enabled =
+                            when (state.link) {
+                                Link.Offline, is Link.Connecting, is Link.Opening, is Link.Live -> true
+                                Link.Off, is Link.Mismatch, is Link.Closed -> false
+                            },
                         onSend = { viewModel.send(TermSend.Input(session.id, it)) },
                         onNewTab = { newTab = true },
                     )
@@ -599,6 +605,7 @@ private fun Composer(
     kind: Kind,
     desktopName: String,
     live: Boolean,
+    enabled: Boolean,
     onSend: (ByteArray) -> Unit,
     onNewTab: () -> Unit,
 ) {
@@ -663,9 +670,9 @@ private fun Composer(
             ) {
                 for (key in keys(kind)) {
                     if (key == null) {
-                        Chip(stringResource(R.string.term_ctrl), on = ctrl, enabled = live) { ctrl = !ctrl }
+                        Chip(stringResource(R.string.term_ctrl), on = ctrl, enabled = enabled) { ctrl = !ctrl }
                     } else {
-                        Chip(keyLabel(key, kind), on = false, enabled = live) {
+                        Chip(keyLabel(key, kind), on = false, enabled = enabled) {
                             onSend(key.bytes)
                             ctrl = false
                         }
@@ -675,9 +682,9 @@ private fun Composer(
             Box(
                 Modifier
                     .size(Tok.Size.controlL.dp)
-                    .alpha(if (live) 1f else Tok.Phone.offAlpha)
+                    .alpha(if (enabled) 1f else Tok.Phone.offAlpha)
                     .background(s.accent, CircleShape)
-                    .clickable(enabled = live, role = Role.Button, onClick = send)
+                    .clickable(enabled = enabled, role = Role.Button, onClick = send)
                     .semantics { contentDescription = sendLabel },
                 contentAlignment = Alignment.Center,
             ) { Symbol(Icons.Send, s.onAccent, size = Tok.Size.symbolL.dp) }
