@@ -98,7 +98,10 @@ fn register(daemon: &ServiceDaemon, id: &DeviceId, port: u16, pairing: bool) -> 
         properties.push(("pair", "1"));
     }
     let host = format!("{id}.local.");
-    let info = ServiceInfo::new(SERVICE_TYPE, id.as_str(), &host, "", port, &properties[..])?.enable_addr_auto();
+    let mut info = ServiceInfo::new(SERVICE_TYPE, id.as_str(), &host, "", port, &properties[..])?.enable_addr_auto();
+    // The names carry the key's device id, so a probe only meets this desktop's own earlier records. mdns-sd then
+    // renames the instance without end and keeps every renamed record, and `to_found` cannot parse a renamed id.
+    info.set_requires_probe(false);
     let fullname = info.get_fullname().to_owned();
     daemon.register(info)?;
     Ok(fullname)

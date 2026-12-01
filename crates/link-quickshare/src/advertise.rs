@@ -28,9 +28,11 @@ impl Mdns {
         let host = format!("{}.local.", own.id_str());
         let txt = own.txt_record()?;
         let properties = [("n", txt.as_str())];
-        let info = ServiceInfo::new(SERVICE_TYPE, &own.instance_name(), &host, "", port, &properties[..])
+        let mut info = ServiceInfo::new(SERVICE_TYPE, &own.instance_name(), &host, "", port, &properties[..])
             .map_err(mdns_error)?
             .enable_addr_auto();
+        // The instance name encodes the endpoint info that senders decode; a conflict rename would corrupt it.
+        info.set_requires_probe(false);
         let fullname = info.get_fullname().to_owned();
         daemon.register(info).map_err(mdns_error)?;
         Ok(Self { daemon: daemon.clone(), fullname })
