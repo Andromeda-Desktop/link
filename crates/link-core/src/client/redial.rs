@@ -17,14 +17,15 @@ pub(super) enum Start {
     Reached(Reached),
 }
 
-/// The path a dial in flight tries, which decides whether its session replaces a live one.
+/// The path a dial in flight tries. Its session always replaces a live one: the desktop keeps the newest session
+/// and closes the older once the handshake ends (link-daemon hub.rs `connected`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Over {
-    /// Every path: a live session stays and the new one closes.
+    /// Every path.
     Any,
-    /// Bluetooth after Wi-Fi went away: replaces a live session that is not on Bluetooth.
+    /// Bluetooth after Wi-Fi went away.
     Bluetooth,
-    /// A probe's IP path: replaces a live session on Bluetooth or the relay.
+    /// A probe's IP path, for a session on Bluetooth or the relay.
     Probe,
 }
 
@@ -221,26 +222,21 @@ impl ClientActor {
             return;
         };
         let known = self.phone.desktops().iter().any(|peer| peer.id == id);
-        let live = self.sessions.get(&id).filter(|handle| handle.is_live()).cloned();
-        let result = match (opened, live) {
-            (Ok(opened), _) if !known => {
+        let result = match opened {
+            Ok(opened) if !known => {
                 opened.close(CloseCode::Done);
                 Err(Error::UnknownDevice)
             }
-            (Ok(opened), Some(handle)) if !self.replaces(over, &id, &handle) => {
-                opened.close(CloseCode::Done);
-                Ok(handle)
-            }
-            (Ok(opened), _) => match self.phone.opened(opened) {
+            Ok(opened) => match self.phone.opened(opened) {
                 Ok(session) => {
-                    if over != Over::Any {
+                    if over != Over::Any || self.sessions.get(&id).is_some_and(SessionHandle::is_live) {
                         log::info!("{id}: moving the session to {:?} ({:?})", session.via, session.addr);
                     }
                     Ok(self.adopt(session).await)
                 }
                 Err(error) => Err(error),
             },
-            (Err(error), _) => Err(error),
+            Err(error) => Err(error),
         };
         if let Err(error) = &result {
             let unpaired = known && self.closed_by_desktop(&id, error);
@@ -263,15 +259,6 @@ impl ClientActor {
             }
         }
         answer(waiters, result);
-    }
-
-    /// Whether a session the dial `over` opened replaces the live one.
-    fn replaces(&self, over: Over, id: &DeviceId, live: &SessionHandle) -> bool {
-        match over {
-            Over::Any => false,
-            Over::Bluetooth => !live.on_bluetooth(),
-            Over::Probe => live.on_bluetooth() || self.on_relay(id, live),
-        }
     }
 
     /// Acts on a desktop's close: `unpaired` forgets the desktop, `paused` tells the app. True when forgotten.
