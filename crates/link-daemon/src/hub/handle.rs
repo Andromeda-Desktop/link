@@ -289,7 +289,7 @@ impl HubHandle {
             peer,
             events: self.session_events.clone(),
             transfers: self.transfers.clone(),
-            heartbeat: false,
+            heartbeat: link_core::session::HeartbeatMode::TransportOnly,
             path: None,
         }
     }

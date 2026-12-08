@@ -444,6 +444,9 @@ pub const CONTROL: &str = "feature:control";
 /// types.
 pub const HEARTBEAT: &str = "feature:heartbeat";
 
+/// Both hellos carry this in addition to [`HEARTBEAT`] to use one-shot probes instead of periodic heartbeats.
+pub const HEARTBEAT_ON_DEMAND: &str = "feature:heartbeat-on-demand";
+
 /// Both hellos carry this when the peer takes offers with an empty digest and `file-hash`; older peers reject both.
 pub const LATE_HASH: &str = "feature:late-hash";
 
@@ -517,7 +520,7 @@ pub struct RunCommand {
 #[serde(deny_unknown_fields)]
 pub struct Heartbeat {
     pub seq: u64,
-    /// When the sender's next heartbeat is due, in milliseconds.
+    /// When the sender's next heartbeat is due, in milliseconds. In on-demand mode this is zero: no promise.
     pub next_ms: u32,
 }
 

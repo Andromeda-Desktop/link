@@ -18,7 +18,7 @@ pub const ACTIVE_FOR: Duration = Duration::from_secs(30);
 /// What a reader sees.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkState {
-    /// Heard from the peer within its promise. `rtt` is the last heartbeat round trip, if one was measured.
+    /// A live transport, with no expired heartbeat promise or explicit probe. `rtt` is the last measured probe.
     Live {
         rtt: Option<Duration>,
     },
@@ -90,6 +90,21 @@ impl Liveness {
             State::Live { deadline: Some(deadline), .. } if now >= deadline => LinkState::Degraded { since: deadline },
             State::Live { rtt, .. } => LinkState::Live { rtt },
             State::Closed => LinkState::Closed,
+        }
+    }
+
+    /// On-demand sessions set a deadline only when they send a probe. An already missed probe stays missed
+    /// until fresh traffic arrives; scheduling another probe must not momentarily report the link as live.
+    pub(crate) fn wait_for_probe(&mut self, at: Instant) {
+        if let State::Live { deadline, .. } = &mut self.state {
+            *deadline = Some(deadline.map_or(at, |earlier| earlier.min(at)));
+        }
+    }
+
+    pub(crate) fn probe_heard(&mut self, rtt: Option<Duration>) {
+        if let State::Live { rtt: last, deadline } = &mut self.state {
+            *last = rtt.or(*last);
+            *deadline = None;
         }
     }
 

@@ -57,6 +57,8 @@ share-ack-msg = { type: "share-ack", id: uint, body: { of: uint } }  ; of: the s
 
 ; Either side, only between peers with feature:heartbeat: the sender's next heartbeat is due within next_ms
 ; milliseconds; the peer answers each with heartbeat-ack of the same seq.
+; When both also advertise feature:heartbeat-on-demand, either side can use a one-shot heartbeat
+; with next_ms=0 (no recurring promise). Other peers keep the previous timing rules.
 heartbeat-msg = { type: "heartbeat", id: uint, body: { seq: uint, next_ms: uint .size 4 } }
 heartbeat-ack-msg = { type: "heartbeat-ack", id: uint, body: { seq: uint } }
 
