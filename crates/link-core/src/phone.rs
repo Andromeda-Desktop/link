@@ -9,9 +9,9 @@ use std::sync::atomic::{AtomicU16, Ordering};
 
 use link_proto::message::{
     BT_PAIRING, CALLS, CAMERA, CAPABILITIES, CLIP_CLOCK, CLIP_ITEMS, CONTROL, FEATURE, FS_STAT, FS_WRITE, HEARTBEAT,
-    Hello, Hotspot, LATE_HASH, MESSAGES, MIC, MIRROR_CODECS, MIRROR_LAG, Message, PHONE_TOGGLES, PHOTOS_PAGE,
-    PHOTOS_RECENT, PairMethod, SHARE_OUTBOX, SOUND, SPEAKER, SYSTEM, SYSTEM_CONTROL, TEXTS_MMS, USB, WEBCAM,
-    bluetooth_address, public_address, relay_entry,
+    HEARTBEAT_ON_DEMAND, Hello, Hotspot, LATE_HASH, MESSAGES, MIC, MIRROR_CODECS, MIRROR_LAG, Message, PHONE_TOGGLES,
+    PHOTOS_PAGE, PHOTOS_RECENT, PairMethod, SHARE_OUTBOX, SOUND, SPEAKER, SYSTEM, SYSTEM_CONTROL, TEXTS_MMS, USB,
+    WEBCAM, bluetooth_address, public_address, relay_entry,
 };
 use link_proto::pairing::Secret;
 use link_proto::{CloseCode, VERSION};
@@ -375,6 +375,7 @@ impl Phone {
             CLIP_CLOCK,
             SHARE_OUTBOX,
             HEARTBEAT,
+            HEARTBEAT_ON_DEMAND,
             LATE_HASH,
             MIRROR_CODECS,
             MIRROR_LAG,

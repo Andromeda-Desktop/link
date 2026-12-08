@@ -12,9 +12,9 @@ use link_core::path::{LinkKind, StreamLink};
 use link_core::proto::message::Hello;
 use link_core::proto::message::{
     BLUETOOTH_SCHEME, BT_PAIRING, CALL_APP, CALLS, CAPABILITIES, CLIP_CLOCK, CLIP_ITEMS, CONTROL, GROUP_CHANNEL,
-    HEARTBEAT, LATE_HASH, MESSAGES, MIRROR_STREAMS, NOTIFICATION_REPLIES, NOTIFICATION_SYNC, PRESENTING, PUBLIC_SCHEME,
-    RELAY_SCHEME, SCREEN_SHAPE, SHARE_OUTBOX, SHARING, STATUS_SIGNAL, STATUS_STORAGE, STATUS_TOGGLES, SYSTEM,
-    SYSTEM_CONTROL, TERMINAL, TEXTS_MMS, WIFI_DIRECT_JOIN,
+    HEARTBEAT, HEARTBEAT_ON_DEMAND, LATE_HASH, MESSAGES, MIRROR_STREAMS, NOTIFICATION_REPLIES, NOTIFICATION_SYNC,
+    PRESENTING, PUBLIC_SCHEME, RELAY_SCHEME, SCREEN_SHAPE, SHARE_OUTBOX, SHARING, STATUS_SIGNAL, STATUS_STORAGE,
+    STATUS_TOGGLES, SYSTEM, SYSTEM_CONTROL, TERMINAL, TEXTS_MMS, WIFI_DIRECT_JOIN,
 };
 use link_core::proto::session::Role;
 use link_core::proto::{CloseCode, VERSION};
@@ -228,7 +228,9 @@ async fn serve(
 ) -> Result<(), Error> {
     let id = peer.device_id();
     let mut route = context.hub.route(id.clone());
-    route.heartbeat = hello.addresses.iter().any(|entry| entry == HEARTBEAT);
+    route.heartbeat = link_core::session::HeartbeatMode::from_features(|feature| {
+        hello.addresses.iter().any(|entry| entry == feature)
+    });
     route.path = path;
     let (handle, actor) = start_session(connection.clone(), control, Role::Desktop, route);
     context.hub.connected(id, hello, handle).await;
@@ -272,6 +274,7 @@ impl Context {
                 MIRROR_STREAMS,
                 SCREEN_SHAPE,
                 HEARTBEAT,
+                HEARTBEAT_ON_DEMAND,
                 LATE_HASH,
                 SHARING,
             ]

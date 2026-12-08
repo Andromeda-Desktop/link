@@ -1,8 +1,8 @@
 use super::redial::Start;
 use super::{
-    CLIP_CLOCK, CLIP_ITEMS, ClientActor, ClientEvent, ClipPeer, CloseCode, DeviceId, Ended, Error, HEARTBEAT, Hop,
-    Instant, LATE_HASH, PairTarget, Peer, Role, Route, SHARE_OUTBOX, SessionHandle, SocketAddr, Via, oneshot, phone,
-    session, slot,
+    CLIP_CLOCK, CLIP_ITEMS, ClientActor, ClientEvent, ClipPeer, CloseCode, DeviceId, Ended, Error, Hop, Instant,
+    LATE_HASH, PairTarget, Peer, Role, Route, SHARE_OUTBOX, SessionHandle, SocketAddr, Via, oneshot, phone, session,
+    slot,
 };
 
 impl ClientActor {
@@ -35,7 +35,7 @@ impl ClientActor {
             peer: id.clone(),
             events: self.session_events_tx.clone(),
             transfers: self.transfers.clone(),
-            heartbeat: desktop.has(HEARTBEAT),
+            heartbeat: session::HeartbeatMode::from_features(|feature| desktop.has(feature)),
             path,
         };
         let (handle, actor) = session::session(connection, control, Role::Phone, route);
