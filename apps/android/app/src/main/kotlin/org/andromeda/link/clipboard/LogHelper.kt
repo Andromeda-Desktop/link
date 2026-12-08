@@ -3,6 +3,7 @@ package org.andromeda.link.clipboard
 import android.net.LocalServerSocket
 import android.os.SystemClock
 import org.andromeda.link.screen.InputRelay
+import java.io.File
 import java.io.IOException
 import kotlin.concurrent.thread
 import kotlin.system.exitProcess
@@ -57,45 +58,51 @@ object LogHelper {
                 } ?: exit("already running")
         println("helper for $pkg (uid $appId)")
         thread(isDaemon = true, name = "clipboard") { if (!watch()) follow(pkg) }
-        thread(isDaemon = true, name = "input") {
-            while (true) {
-                if (running(pkg)) InputRelay.follow(pkg)
-                Thread.sleep(TICK_MS)
-            }
-        }
-        var lastRun = System.currentTimeMillis()
-        var lastBeat = 0L
+        val apk = File(System.getProperty("java.class.path").orEmpty())
+        var input: Thread? = null
+        var lastRun = SystemClock.elapsedRealtime()
+        var lastBeat = lastRun
         var lastCheck = lastRun
-        var linkPid: String? = null
+        var clipboardOwner: String? = null
+        var inputOwner: String? = null
         while (true) {
+            // Keep the existing discovery latency: a launch can ask for shell input within 3.5 s.
+            // Cheap pipe checks don't launch processes and also notice a replaced APK promptly.
             Thread.sleep(TICK_MS)
-            // An update deletes the APK this code came from; the updated Link must not reach this helper first.
-            if (!java.io.File(System.getProperty("java.class.path").orEmpty()).exists()) exit("$pkg was updated")
-            val now = System.currentTimeMillis()
-            if (now - lastCheck > BEAT_MS) {
+            if (!apk.exists()) exit("$pkg was updated")
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastCheck >= BEAT_MS) {
                 lastCheck = now
                 if (appId(pkg) != appId) exit("$pkg was uninstalled")
             }
-            val pid = pid(pkg)
-            when {
-                // A heartbeat lets a closed reader (Link stopped watching) end `content write`.
-                link?.isAlive == true && pid == linkPid -> {
+            // A heartbeat lets a closed reader (Link stopped watching) end `content write`.
+            // Sending a real copy tests the same pipe immediately and queues it on failure.
+            if (link?.isAlive == true && now - lastBeat >= BEAT_MS) {
+                lastBeat = now
+                send("")
+            }
+            val needed = helperConnections(clipboardOwner, link?.isAlive == true, inputOwner, input?.isAlive == true) { pid(pkg) }
+            when (needed) {
+                HelperConnections.Healthy -> lastRun = now
+                HelperConnections.Absent -> {
+                    if (link != null) reconnect(null)
+                    if (now - lastRun >= IDLE_MS) exit("$pkg has not run for ${IDLE_MS / 60000} min")
+                }
+                is HelperConnections.Repair -> {
+                    // Only start providers after observing an existing process: opening one could
+                    // otherwise launch Link after force-stop. A healthy pipe isn't reopened.
                     lastRun = now
-                    if (now - lastBeat > BEAT_MS) {
-                        lastBeat = now
-                        send("")
+                    if (needed.stopOldInput) InputRelay.reader?.destroy()
+                    // Do not put the time-sensitive input connection behind clipboard flushing.
+                    if (needed.startInput) {
+                        input = thread(isDaemon = true, name = "input") { InputRelay.follow(pkg) }
+                        inputOwner = needed.owner
+                    }
+                    if (needed.clipboard) {
+                        reconnect(pkg)
+                        clipboardOwner = needed.owner
                     }
                 }
-                // Connects only to a running Link: opening its provider would start Link after a force stop. A new pid
-                // is a restarted Link, whose old pipe would take lines into a dead process.
-                pid != null -> {
-                    lastRun = now
-                    reconnect(pkg)
-                    linkPid = pid
-                }
-                // Link died: lines wait in pending, not in a pipe nobody reads.
-                link != null -> reconnect(null)
-                now - lastRun > IDLE_MS -> exit("$pkg has not run for ${IDLE_MS / 60000} min")
             }
         }
     }
@@ -172,16 +179,11 @@ object LogHelper {
                 .start()
         }.getOrNull()
 
-    private fun running(pkg: String): Boolean = pid(pkg) != null
-
     private fun pid(pkg: String): String? =
         runCatching {
             val process = ProcessBuilder("pidof", pkg).start()
-            process.inputStream
-                .bufferedReader()
-                .readText()
-                .trim()
-                .takeIf { process.waitFor() == 0 }
+            val result = process.inputStream.bufferedReader().use { it.readText() }.trim()
+            if (process.waitFor() == 0) result.takeIf(String::isNotEmpty) else null
         }.getOrNull()
 
     private fun appId(pkg: String): Int? =
