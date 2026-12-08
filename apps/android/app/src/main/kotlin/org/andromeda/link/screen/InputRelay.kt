@@ -31,6 +31,7 @@ object InputRelay {
     private val held = mutableSetOf<Int>()
     private var screenOff = false
     private var pkg = ""
+    private var lowLatencyWifi = false
 
     /** The `content read` now running; it outlives this helper unless stopped, and Link would write into it. */
     @Volatile var reader: Process? = null
@@ -63,6 +64,7 @@ object InputRelay {
         held.toList().forEach { inject(key(KeyEvent.ACTION_UP, it, 0, now)) }
         held.clear()
         if (screenOff) power(POWER_NORMAL)
+        if (lowLatencyWifi) wifiLatency(false)
     }
 
     /** `action x y x2 y2 code meta text`: text is Base64, empty fields are 0; for a gesture, code is its length in ms. */
@@ -111,6 +113,7 @@ object InputRelay {
             }
             "screen-off" -> if (power(POWER_OFF)) screenOff = true
             "screen-on" -> if (power(POWER_NORMAL)) screenOff = false
+            "wifi-latency" -> wifiLatency(int(5) == 1)
             "set-wifi" -> shell("cmd", "wifi", "set-wifi-enabled", if (int(5) == 1) "enabled" else "disabled")
             "set-bluetooth" -> shell("cmd", "bluetooth_manager", if (int(5) == 1) "enable" else "disable")
             "capture" -> {
@@ -147,6 +150,16 @@ object InputRelay {
     private fun shell(vararg command: String) {
         val code = runCatching { ProcessBuilder(*command).redirectErrorStream(true).start().waitFor() }.getOrDefault(-1)
         if (code != 0) println("${command.take(3).joinToString(" ")} exited $code")
+    }
+
+    /** Wi-Fi's low-latency mode, which ends power saving on the radio; while mirroring it cuts ping from ~50 to ~10 ms. */
+    private fun wifiLatency(on: Boolean) {
+        val mode = if (on) "enabled" else "disabled"
+        val code =
+            runCatching {
+                ProcessBuilder("cmd", "wifi", "force-low-latency-mode", mode).redirectErrorStream(true).start().waitFor()
+            }.getOrDefault(-1)
+        if (code == 0) lowLatencyWifi = on else println("wifi: force-low-latency-mode $mode exited $code")
     }
 
     /** One finger from (x, y) to (toX, toY) over [ms], moved each frame; the next command waits, as a finger would. */

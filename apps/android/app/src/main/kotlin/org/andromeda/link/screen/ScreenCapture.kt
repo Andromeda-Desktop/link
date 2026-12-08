@@ -113,6 +113,7 @@ class ScreenCapture : Service() {
             main,
         )
         this.projection = projection
+        InputCommandProvider.send("wifi-latency", code = 1)
         scope.launch {
             when (mode) {
                 CaptureMode.Mirror -> capture(desktop, projection)
@@ -319,6 +320,7 @@ class ScreenCapture : Service() {
         stopping = true
         // The desktop turns the panel back on at a clean stop only; this covers a lost desktop.
         if (mode == CaptureMode.Mirror) InputCommandProvider.send("screen-on")
+        InputCommandProvider.send("wifi-latency", code = 0)
         getSystemService(DisplayManager::class.java).unregisterDisplayListener(rotation)
         audio?.stop()
         display?.release()

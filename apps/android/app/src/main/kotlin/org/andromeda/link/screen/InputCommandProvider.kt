@@ -81,6 +81,8 @@ class InputCommandProvider : ContentProvider() {
             lines.clear()
             relay.value = stream
             old?.close()
+            // A helper that comes back mid-mirror keeps Wi-Fi out of power saving, as the one before did.
+            if (ScreenCapture.running) send("wifi-latency", code = 1)
             Log.i(TAG, "the shell helper reads input")
         }
 

@@ -182,7 +182,11 @@ object LogHelper {
     private fun pid(pkg: String): String? =
         runCatching {
             val process = ProcessBuilder("pidof", pkg).start()
-            val result = process.inputStream.bufferedReader().use { it.readText() }.trim()
+            val result =
+                process.inputStream
+                    .bufferedReader()
+                    .use { it.readText() }
+                    .trim()
             if (process.waitFor() == 0) result.takeIf(String::isNotEmpty) else null
         }.getOrNull()
 
