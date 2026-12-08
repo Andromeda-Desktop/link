@@ -71,6 +71,7 @@ pub struct Phone {
     bluetooth: Option<Arc<dyn BluetoothOpener>>,
     hotspot: Option<Arc<dyn HotspotProvider>>,
     wifi_direct: Option<Arc<dyn WifiDirectProvider>>,
+    multicast: Option<Arc<dyn discovery::Multicast>>,
     browse_roots: Roots,
     present: bool,
     tap: Option<Tap>,
@@ -101,6 +102,7 @@ impl Phone {
             bluetooth: None,
             hotspot: None,
             wifi_direct: None,
+            multicast: None,
             browse_roots: Roots::default(),
             present: false,
             tap,
@@ -133,6 +135,16 @@ impl Phone {
 
     pub fn wifi_direct(&self) -> Option<Arc<dyn WifiDirectProvider>> {
         self.wifi_direct.clone()
+    }
+
+    /// Lets mDNS enable multicast reception only while there is a browse.
+    pub fn set_multicast(&mut self, multicast: Arc<dyn discovery::Multicast>) {
+        self.multicast = Some(multicast);
+    }
+
+    /// The platform lease provider, for an IP probe that runs off the client actor.
+    pub fn multicast(&self) -> Option<Arc<dyn discovery::Multicast>> {
+        self.multicast.clone()
     }
 
     /// The folders a desktop with the browse switch on sees at `/`.
@@ -241,10 +253,12 @@ impl Phone {
         let opener = self.bluetooth.clone();
         let scan = tokio::task::spawn_blocking(move || opener.map(|opener| opener.scan_pairing()));
         // With no network, mDNS fails: the scan may still find the desktop.
-        let browsed = discovery::browse(reach::MDNS_WINDOW, None).await.unwrap_or_else(|error| {
-            log::info!("pairing: no mDNS browse: {error}");
-            Vec::new()
-        });
+        let browsed = discovery::browse_with_multicast(reach::MDNS_WINDOW, None, self.multicast.as_deref())
+            .await
+            .unwrap_or_else(|error| {
+                log::info!("pairing: no mDNS browse: {error}");
+                Vec::new()
+            });
         let open: Vec<_> = browsed.into_iter().filter(|desktop| desktop.pairing).collect();
         match open.as_slice() {
             [desktop] => Ok((desktop.addresses.clone(), PairBluetooth::Scan(scan))),
@@ -290,6 +304,7 @@ impl Phone {
             socket: self.socket.clone(),
             links: self.links.clone(),
             bluetooth: self.bluetooth.clone(),
+            multicast: self.multicast(),
             tap: self.tap.clone(),
             hello: self.hello(),
         }
@@ -451,6 +466,7 @@ pub struct Dialing {
     socket: Arc<PathSocket>,
     links: Arc<AtomicU16>,
     bluetooth: Option<Arc<dyn BluetoothOpener>>,
+    multicast: Option<Arc<dyn discovery::Multicast>>,
     tap: Option<Tap>,
     hello: Hello,
 }
@@ -474,11 +490,16 @@ impl Opened {
     }
 }
 
+/// A refusal from the pinned desktop applies to the peer, not just to one route.
+fn peer_refused(error: &Error) -> bool {
+    matches!(error, Error::Closed(CloseCode::Paused | CloseCode::Unpaired))
+}
+
 impl Dialing {
     /// Over IP when any address answers, else over Bluetooth when the desktop has an adapter and the platform can
     /// open one, else through the desktop's relay when it has one.
     pub async fn open(&self, peer: &Peer) -> Result<Opened, Error> {
-        match reach::reach(&self.dialer, peer).await {
+        match reach::reach(&self.dialer, peer, self.multicast.as_deref()).await {
             Ok(reached) => self.open_reached(peer, reached).await,
             Err(error) => self.connect_indirect(peer, error).await,
         }
@@ -489,6 +510,7 @@ impl Dialing {
     pub async fn connect_indirect(&self, peer: &Peer, ip: Error) -> Result<Opened, Error> {
         match self.connect_usb(peer).await {
             Ok(session) => return Ok(session),
+            Err(error) if peer_refused(&error) => return Err(error),
             Err(usb) => log::debug!("{}: no USB path: {usb}", peer.id),
         }
         let mut error = ip;
@@ -496,6 +518,7 @@ impl Dialing {
             log::info!("{}: no IP path ({error}); trying Bluetooth", peer.id);
             match self.connect_bluetooth(peer).await {
                 Ok(session) => return Ok(session),
+                Err(error) if peer_refused(&error) => return Err(error),
                 Err(bluetooth) => error = bluetooth,
             }
         }
@@ -551,6 +574,7 @@ impl Dialing {
         };
         match tried {
             Ok(session) => return Ok(session),
+            Err(error) if peer_refused(&error) => return Err(error),
             Err(error) => log::info!("{}: no QUIC over Bluetooth LE ({error}); trying RFCOMM", peer.id),
         }
         let fd =

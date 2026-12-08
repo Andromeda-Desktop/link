@@ -12,6 +12,7 @@ check:
     cargo fmt --check
     cargo clippy --workspace --all-targets -- -D warnings
     cargo test --workspace
+    sh dist/tests/wifi-power-save.sh
     cargo deny check --hide-inclusion-graph
 
 # Android gate: ktlint with the Compose rules, and Android Lint (warnings as errors, existing findings in the baseline).

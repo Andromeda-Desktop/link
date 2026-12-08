@@ -1,7 +1,7 @@
 use super::{
     Arc, BluetoothLink, CallKind, Contact, FromRawFd, HotspotCredentials, LibraryItem, LoggedCall, MessagesRefusal,
-    OwnedFd, PathBuf, PhoneCall, PhoneCamera, PhoneHotspot, PhoneLibrary, PhoneMessages, PhoneText, PhoneTextState,
-    PhoneWifiDirect, PhotoMedia, PhotoOutcome, RecentPhoto, RecentPhotos, Text, TextOutcome, message,
+    OwnedFd, PathBuf, PhoneCall, PhoneCamera, PhoneHotspot, PhoneLibrary, PhoneMessages, PhoneMulticast, PhoneText,
+    PhoneTextState, PhoneWifiDirect, PhotoMedia, PhotoOutcome, RecentPhoto, RecentPhotos, Text, TextOutcome, message,
 };
 
 pub(super) struct Opener(pub(super) Arc<dyn BluetoothLink>);
@@ -36,6 +36,18 @@ fn adopt(fd: i32) -> std::io::Result<OwnedFd> {
     }
     // SAFETY: the app hands over a descriptor it detached and no longer uses, so nothing else owns or closes it.
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+pub(super) struct Multicast(pub(super) Arc<dyn PhoneMulticast>);
+
+impl link_core::discovery::Multicast for Multicast {
+    fn acquire(&self) -> bool {
+        self.0.acquire()
+    }
+
+    fn release(&self) {
+        self.0.release();
+    }
 }
 
 pub(super) struct Library(pub(super) Arc<dyn PhoneLibrary>);
