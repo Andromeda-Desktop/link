@@ -1,46 +1,79 @@
 #!/bin/sh
-# Recovery for releases that turned power save off on all Wi-Fi interfaces.
-# Never records new changes or turns power save off.
+# Runs as root through pkexec. "off" turns power save off on every Wi-Fi interface while a phone mirrors (power save
+# holds received packets for up to a beacon interval) and records where it was on; "restore" turns it on there again.
 set -eu
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH LC_ALL=C
 state=/run/andromeda-link-wifi-power-save
+interfaces=/sys/class/net
 
-if [ "$#" -ne 1 ] || [ "$1" != restore ]; then
-  echo "usage: $0 restore" >&2
+if [ "$#" -ne 1 ] || { [ "$1" != off ] && [ "$1" != restore ]; }; then
+  echo "usage: $0 off|restore" >&2
   exit 2
 fi
 if [ "$(id -u)" -ne 0 ]; then
-  echo 'Wi-Fi power-save recovery requires an administrator.' >&2
+  echo 'Changing Wi-Fi power save requires an administrator.' >&2
   exit 1
 fi
-[ -e "$state" ] || exit 0
+[ "$1" = off ] || [ -e "$state" ] || exit 0
 umask 077
 exec 9>"$state.lock"
 flock -x 9
-[ -e "$state" ] || exit 0
-if [ ! -f "$state" ] || [ -L "$state" ] || [ "$(stat -c %u -- "$state")" -ne 0 ]; then
-  echo "Refusing untrusted Wi-Fi power-save ledger: $state" >&2
-  exit 1
+
+valid() {
+  case $1 in
+    ''|-*|.|..|*[!a-zA-Z0-9_.:-]*) return 1 ;;
+  esac
+  [ "${#1}" -le 15 ]
+}
+trusted() {
+  if [ ! -f "$state" ] || [ -L "$state" ] || [ "$(stat -c %u -- "$state")" -ne 0 ]; then
+    echo "Refusing untrusted Wi-Fi power-save ledger: $state" >&2
+    exit 1
+  fi
+}
+wireless() {
+  for net in "$interfaces"/*/wireless; do
+    [ -e "$net" ] || continue
+    iface=${net%/wireless}
+    iface=${iface##*/}
+    ! valid "$iface" || printf '%s\n' "$iface"
+  done
+}
+
+if [ "$1" = off ]; then
+  # A second "off" keeps the first record: power save is already off where that one found it on.
+  if [ -e "$state" ] || [ -L "$state" ]; then
+    trusted
+  else
+    recorded=$(mktemp "$state.XXXXXX")
+    trap 'rm -f -- "$recorded"' EXIT
+    wireless | while IFS= read -r iface; do
+      iw dev "$iface" get power_save 2>/dev/null | grep -q '^Power save: on$' && printf '%s\n' "$iface"
+    done > "$recorded" || true
+    mv -f -- "$recorded" "$state"
+    trap - EXIT
+  fi
+  wireless | while IFS= read -r iface; do
+    iw dev "$iface" set power_save off 2>/dev/null || true
+  done
+  exit 0
 fi
 
+[ -e "$state" ] || exit 0
+trusted
 remaining=$(mktemp "$state.XXXXXX")
 trap 'rm -f -- "$remaining"' EXIT
 trap 'exit 1' HUP INT TERM
 while IFS= read -r iface || [ -n "$iface" ]; do
   [ -n "$iface" ] || continue
-  case $iface in
-    -*|.|..|*[!a-zA-Z0-9_.:-]*) ;;
-    *)
-      if [ "${#iface}" -le 15 ] && {
-        iw dev "$iface" get power_save 2>/dev/null | grep -q '^Power save: on$' ||
-          { iw dev "$iface" set power_save on &&
-            iw dev "$iface" get power_save 2>/dev/null | grep -q '^Power save: on$'; }
-      }; then
-        continue
-      fi
-      ;;
-  esac
+  if valid "$iface" && {
+    iw dev "$iface" get power_save 2>/dev/null | grep -q '^Power save: on$' ||
+      { iw dev "$iface" set power_save on &&
+        iw dev "$iface" get power_save 2>/dev/null | grep -q '^Power save: on$'; }
+  }; then
+    continue
+  fi
   printf '%s\n' "$iface" >> "$remaining"
   printf 'Could not restore Wi-Fi power save for %s; kept it in %s.\n' "$iface" "$state" >&2
 done < "$state"

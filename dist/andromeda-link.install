@@ -1,9 +1,5 @@
 # Phones reach the daemon only through the firewall; open whichever of ufw and firewalld runs.
 post_install() {
-  if [ -e /run/andromeda-link-wifi-power-save ]; then
-    /usr/lib/andromeda-link/wifi-power-save restore ||
-      echo ':: Wi-Fi power-save recovery incomplete; retry as root once the interfaces and iw are available.'
-  fi
   systemctl start andromeda-link-camera.service 2> /dev/null || true
   if command -v ufw > /dev/null && ufw status 2> /dev/null | grep -q '^Status: active'; then
     if ufw allow 'Andromeda Link' > /dev/null 2>&1; then
