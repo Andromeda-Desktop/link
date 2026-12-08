@@ -342,7 +342,7 @@ async fn sleep_until(at: Option<Instant>) {
     if let Some(at) = at {
         tokio::time::sleep_until(at).await;
     } else {
-        std::future::pending().await
+        std::future::pending::<()>().await;
     }
 }
 
@@ -685,7 +685,6 @@ mod tests {
     }
 
     /// The hello on a new connection's control stream: (phone side, desktop side).
-
     async fn handshake(phone: &Connection, desktop: &Connection) -> std::result::Result<(Control, Control), Error> {
         let ((phone, _), (desktop, _)) = handshake_tapped(phone, desktop, [false, false], None).await?;
         Ok((phone, desktop))
