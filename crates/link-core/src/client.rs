@@ -309,7 +309,6 @@ struct Retry {
 
 impl Retry {
     fn new(now: Instant, delay: Duration, paused: bool) -> Self {
-        let delay = if paused { PAUSED_RETRY } else { delay };
         Self { at: now + delay, delay: delay.max(FIRST_RETRY), paused }
     }
 }
@@ -457,7 +456,9 @@ impl ClientActor {
                 if on && !self.screen_on {
                     let now = Instant::now();
                     for retry in self.retries.values_mut() {
-                        if !retry.paused && retry.delay > MAX_RETRY {
+                        if retry.paused {
+                            retry.at = retry.at.min(now + MAX_RETRY);
+                        } else if retry.delay > MAX_RETRY {
                             *retry = Retry::new(now, Duration::ZERO, false);
                         }
                     }
@@ -598,6 +599,16 @@ impl ClientActor {
             _ => {}
         }
         self.emit(ClientEvent::Transfer(event));
+    }
+
+    /// A desktop resumes without calling the phone: with the screen on, the next check comes as soon as after a
+    /// failure; with it off, rarely.
+    fn retry_after(&self, now: Instant, delay: Duration, paused: bool) -> Retry {
+        Retry::new(now, if paused { self.paused_every() } else { delay }, paused)
+    }
+
+    fn paused_every(&self) -> Duration {
+        if self.screen_on { MAX_RETRY } else { PAUSED_RETRY }
     }
 
     fn idle(&self) -> std::time::Duration {
@@ -1175,10 +1186,17 @@ mod tests {
         assert_eq!(actor.retries.get(&id).expect("wake retry").at, Instant::now());
         actor.retry_due();
         actor.dialed(id.clone(), Err(Error::Closed(CloseCode::Paused))).await;
-        let deadline = actor.retries.get(&id).expect("paused peer retry").at;
-        assert_eq!(deadline - Instant::now(), PAUSED_RETRY);
+        let retry = actor.retries.get(&id).expect("paused peer retry");
+        assert_eq!(retry.at - Instant::now(), MAX_RETRY, "a resume on the desktop shows within 30 s on a lit phone");
         actor.handle(Command::SetScreenOn { on: false }).await;
+        tokio::time::advance(MAX_RETRY).await;
+        actor.retry_due();
+        actor.dialed(id.clone(), Err(Error::Closed(CloseCode::Paused))).await;
+        let retry = actor.retries.get(&id).expect("paused peer retry");
+        assert_eq!(retry.at - Instant::now(), PAUSED_RETRY);
         actor.handle(Command::SetScreenOn { on: true }).await;
+        let deadline = actor.retries.get(&id).expect("paused peer retry").at;
+        assert_eq!(deadline - Instant::now(), MAX_RETRY, "waking brings a paused check within 30 s, not at once");
         actor.network_changed(None, NetworkKind::Wifi).await;
         actor.set_present(false);
         actor.set_present(true);

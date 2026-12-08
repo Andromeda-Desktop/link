@@ -161,7 +161,8 @@ impl ClientActor {
         let unpaired = result.as_ref().is_err_and(|error| self.closed_by_desktop(&id, error));
         let paused = matches!(result, Err(Error::Closed(CloseCode::Paused)));
         if !unpaired && (self.wants(&id) || paused) {
-            self.retries.insert(id, Retry::new(Instant::now(), FIRST_RETRY, paused));
+            let retry = self.retry_after(Instant::now(), FIRST_RETRY, paused);
+            self.retries.insert(id, retry);
         }
     }
 
@@ -264,13 +265,14 @@ impl ClientActor {
             match redial {
                 Some(delay) if !unpaired && self.wants(&id) => {
                     let cap = if self.screen_on || self.is_busy(&id) { MAX_RETRY } else { MAX_IDLE_RETRY };
-                    let next = Retry::new(Instant::now(), (delay * 2).min(cap), paused);
+                    let next = self.retry_after(Instant::now(), (delay * 2).min(cap), paused);
                     log::info!("{id}: redial failed: {error}; next in {} s", next.delay.as_secs());
                     self.retries.insert(id.clone(), next);
                 }
                 // A direct request can discover the pause before a background retry was scheduled.
                 _ if paused && known => {
-                    self.retries.insert(id.clone(), Retry::new(Instant::now(), FIRST_RETRY, true));
+                    let retry = self.retry_after(Instant::now(), FIRST_RETRY, true);
+                    self.retries.insert(id.clone(), retry);
                 }
                 _ => log::info!("{id}: {over:?} dial failed: {error}"),
             }

@@ -122,7 +122,7 @@ impl Drop for MulticastLease<'_> {
     }
 }
 
-/// The mDNS thread owns a command sender itself, so dropping ServiceDaemon alone does not stop it.
+/// The mDNS thread owns a command sender itself, so dropping `ServiceDaemon` alone does not stop it.
 struct BrowseDaemon(ServiceDaemon);
 
 impl Drop for BrowseDaemon {
@@ -250,6 +250,7 @@ mod browse_lifetime {
     }
 
     #[tokio::test]
+    #[expect(clippy::expect_used, reason = "a failed step fails the test")]
     async fn completing_a_browse_releases_only_an_acquired_reference() {
         for allowed in [true, false] {
             let multicast = Lock::new(allowed);
@@ -260,6 +261,7 @@ mod browse_lifetime {
     }
 
     #[test]
+    #[expect(clippy::expect_used, reason = "a failed step fails the test")]
     fn dropping_the_guard_requests_shutdown_even_with_a_cloned_handle() {
         let guard = BrowseDaemon(ServiceDaemon::new_with_port(0).expect("daemon"));
         let observer = guard.0.clone();
