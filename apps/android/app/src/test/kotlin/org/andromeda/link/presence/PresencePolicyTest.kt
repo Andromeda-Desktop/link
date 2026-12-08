@@ -11,72 +11,75 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class PresencePolicyTest {
     @Test
-    fun networkChangeWhileAbsentDoesNotStartPresence() = runTest {
-        val calls = mutableListOf<Boolean>()
-        val policy = PresencePolicy(stayConnected = false)
-        backgroundScope.launch {
-            policy.follow {
-                calls += it
-                Result.success(Unit)
+    fun networkChangeWhileAbsentDoesNotStartPresence() =
+        runTest {
+            val calls = mutableListOf<Boolean>()
+            val policy = PresencePolicy(stayConnected = false)
+            backgroundScope.launch {
+                policy.follow {
+                    calls += it
+                    Result.success(Unit)
+                }
             }
-        }
-        runCurrent()
-        policy.networkChanged()
-        runCurrent()
-        assertEquals(emptyList<Boolean>(), calls)
+            runCurrent()
+            policy.networkChanged()
+            runCurrent()
+            assertEquals(emptyList<Boolean>(), calls)
 
-        policy.setForeground(true)
-        runCurrent()
-        policy.networkChanged()
-        runCurrent()
-        policy.setForeground(false)
-        runCurrent()
-        assertEquals(listOf(true, false, true, false), calls)
-    }
+            policy.setForeground(true)
+            runCurrent()
+            policy.networkChanged()
+            runCurrent()
+            policy.setForeground(false)
+            runCurrent()
+            assertEquals(listOf(true, false, true, false), calls)
+        }
 
     @Test
-    fun turningStayConnectedOffDuringNetworkRestartDoesNotReconnect() = runTest {
-        val calls = mutableListOf<Boolean>()
-        val stopping = CompletableDeferred<Unit>()
-        val policy = PresencePolicy(stayConnected = true)
-        backgroundScope.launch {
-            policy.follow {
-                calls += it
-                if (!it) stopping.await()
-                Result.success(Unit)
+    fun turningStayConnectedOffDuringNetworkRestartDoesNotReconnect() =
+        runTest {
+            val calls = mutableListOf<Boolean>()
+            val stopping = CompletableDeferred<Unit>()
+            val policy = PresencePolicy(stayConnected = true)
+            backgroundScope.launch {
+                policy.follow {
+                    calls += it
+                    if (!it) stopping.await()
+                    Result.success(Unit)
+                }
             }
-        }
-        runCurrent()
-        policy.networkChanged()
-        runCurrent()
-        assertEquals(listOf(true, false), calls)
+            runCurrent()
+            policy.networkChanged()
+            runCurrent()
+            assertEquals(listOf(true, false), calls)
 
-        policy.setStayConnected(false)
-        policy.networkChanged()
-        stopping.complete(Unit)
-        runCurrent()
-        assertEquals(listOf(true, false), calls)
-    }
+            policy.setStayConnected(false)
+            policy.networkChanged()
+            stopping.complete(Unit)
+            runCurrent()
+            assertEquals(listOf(true, false), calls)
+        }
 
     @Test
-    fun multipleNetworkChangesWhileStoppingCauseOnlyOneRestart() = runTest {
-        val calls = mutableListOf<Boolean>()
-        val stopping = CompletableDeferred<Unit>()
-        val policy = PresencePolicy(stayConnected = true)
-        backgroundScope.launch {
-            policy.follow {
-                calls += it
-                if (!it) stopping.await()
-                Result.success(Unit)
+    fun multipleNetworkChangesWhileStoppingCauseOnlyOneRestart() =
+        runTest {
+            val calls = mutableListOf<Boolean>()
+            val stopping = CompletableDeferred<Unit>()
+            val policy = PresencePolicy(stayConnected = true)
+            backgroundScope.launch {
+                policy.follow {
+                    calls += it
+                    if (!it) stopping.await()
+                    Result.success(Unit)
+                }
             }
+            runCurrent()
+            policy.networkChanged()
+            runCurrent()
+            policy.networkChanged()
+            policy.networkChanged()
+            stopping.complete(Unit)
+            runCurrent()
+            assertEquals(listOf(true, false, true), calls)
         }
-        runCurrent()
-        policy.networkChanged()
-        runCurrent()
-        policy.networkChanged()
-        policy.networkChanged()
-        stopping.complete(Unit)
-        runCurrent()
-        assertEquals(listOf(true, false, true), calls)
-    }
 }

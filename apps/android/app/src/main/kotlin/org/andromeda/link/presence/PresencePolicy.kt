@@ -4,7 +4,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 
 /** Serializes core presence updates from the settings, process lifecycle, and network callback. */
-internal class PresencePolicy(stayConnected: Boolean) {
+internal class PresencePolicy(
+    stayConnected: Boolean,
+) {
     private data class Target(
         val foreground: Boolean = false,
         val stayConnected: Boolean,

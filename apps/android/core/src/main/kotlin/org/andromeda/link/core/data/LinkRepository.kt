@@ -969,7 +969,9 @@ class LinkRepository(
 }
 
 /** Only live native mDNS browses hold a reference; Android receives multicast while any one of them is active. */
-private class WifiMulticast(context: Context) : PhoneMulticast {
+private class WifiMulticast(
+    context: Context,
+) : PhoneMulticast {
     private val lock by lazy {
         context
             .getSystemService(WifiManager::class.java)
