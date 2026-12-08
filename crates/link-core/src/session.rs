@@ -3,12 +3,13 @@
 
 use std::collections::HashMap;
 use std::pin::pin;
+use std::time::Duration;
 
 use link_proto::CloseCode;
 use link_proto::limit::Limits;
 use link_proto::message::{
-    Envelope, Heartbeat, HeartbeatAck, HotspotEnd, Message, OfferReply, RefuseReason, Share, ShareAck, Status,
-    SystemCommand,
+    Envelope, HEARTBEAT, HEARTBEAT_ON_DEMAND, Heartbeat, HeartbeatAck, HotspotEnd, Message, OfferReply, RefuseReason,
+    Share, ShareAck, Status, SystemCommand,
 };
 use link_proto::session::{Inbound, Role, SessionState};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -60,13 +61,32 @@ pub enum SessionEvent {
     },
 }
 
+/// Liveness behavior negotiated from the two hellos. The caller advertises both features locally.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeartbeatMode {
+    TransportOnly,
+    Periodic,
+    OnDemand,
+}
+
+impl HeartbeatMode {
+    pub fn from_features(has: impl Fn(&str) -> bool) -> Self {
+        if !has(HEARTBEAT) {
+            Self::TransportOnly
+        } else if has(HEARTBEAT_ON_DEMAND) {
+            Self::OnDemand
+        } else {
+            Self::Periodic
+        }
+    }
+}
+
 /// Where a session delivers what its peer sends.
 pub struct Route {
     pub peer: DeviceId,
     pub events: mpsc::Sender<SessionEvent>,
     pub transfers: TransferHandle,
-    /// The peer's hello carried `HEARTBEAT`.
-    pub heartbeat: bool,
+    pub heartbeat: HeartbeatMode,
     /// The connection's path when it runs on a `PathSocket`.
     pub path: Option<crate::path::Route>,
 }
@@ -105,13 +125,14 @@ struct Live {
     beat: Beat,
 }
 
-/// The heartbeat side of a session: the phone sends, both sides answer and track the peer's promise.
+/// App-level liveness. Legacy sessions retain phone-only periodic heartbeats; modern peers can each probe on demand.
 struct Beat {
     liveness: watch::Sender<Liveness>,
     /// Heartbeats are on: the peer has the feature.
     on: bool,
     /// This side sends heartbeats: the phone.
     sends: bool,
+    probe: Option<DemandProbe>,
     seq: u64,
     /// Our heartbeats not yet answered, by seq.
     sent: HashMap<u64, Instant>,
@@ -121,11 +142,47 @@ struct Beat {
     reported_live: bool,
 }
 
+/// Most operations get an ordinary reply first. Give it time to arrive before spending an extra radio wakeup.
+const DEMAND_DELAY: Duration = Duration::from_millis(250);
+const DEMAND_RECENT: Duration = Duration::from_secs(2);
+const DEMAND_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// No periodic timer. There is at most one scheduled or outstanding probe; traffic and acknowledgments satisfy it.
+struct DemandProbe {
+    last_heard: Instant,
+    due: Option<Instant>,
+    pending: Option<(u64, Instant)>,
+}
+
+impl DemandProbe {
+    fn new(now: Instant) -> Self {
+        Self { last_heard: now, due: None, pending: None }
+    }
+
+    fn schedule(&mut self, now: Instant, immediate: bool) {
+        if self.pending.is_some_and(|(_, sent)| now < sent + DEMAND_TIMEOUT) {
+            return;
+        }
+        if immediate {
+            self.due = Some(now);
+        } else {
+            self.due.get_or_insert((now + DEMAND_DELAY).max(self.last_heard + DEMAND_RECENT));
+        }
+    }
+
+    fn heard(&mut self, now: Instant) {
+        self.last_heard = now;
+        self.due = None;
+        self.pending = None;
+    }
+}
+
 /// Spawns nothing: the caller runs the actor in a task it owns and keeps the handle.
 pub fn session(connection: Connection, control: Control, role: Role, route: Route) -> (SessionHandle, SessionActor) {
     let (commands_tx, commands) = mpsc::channel(32);
     let now = Instant::now();
-    let (liveness, liveness_rx) = watch::channel(Liveness::new(now, route.heartbeat));
+    let periodic = route.heartbeat == HeartbeatMode::Periodic;
+    let (liveness, liveness_rx) = watch::channel(Liveness::new(now, periodic));
     let handle = SessionHandle {
         commands: commands_tx,
         connection: connection.clone(),
@@ -137,8 +194,9 @@ pub fn session(connection: Connection, control: Control, role: Role, route: Rout
     let limits = (role == Role::Desktop).then(Limits::default);
     let beat = Beat {
         liveness,
-        on: route.heartbeat,
-        sends: route.heartbeat && role == Role::Phone,
+        on: route.heartbeat != HeartbeatMode::TransportOnly,
+        sends: periodic && role == Role::Phone,
+        probe: (route.heartbeat == HeartbeatMode::OnDemand).then(|| DemandProbe::new(now)),
         seq: 0,
         sent: HashMap::new(),
         due: now,
@@ -212,8 +270,8 @@ impl SessionHandle {
         self.liveness.borrow().view(Instant::now())
     }
 
-    /// Something on this side wants a fresh answer soon (the app came to the front, the path moved): heartbeats go
-    /// active and one goes out at once, which also shows the peer the new path.
+    /// Request a fresh answer (the app came to the front, or the path moved).
+    /// With a modern peer this sends a single probe, not a new periodic heartbeat.
     pub fn wake(&self) {
         drop(self.commands.try_send(Command::Wake));
     }
@@ -255,7 +313,7 @@ impl SessionActor {
         let connection = live.connection.clone();
         let result = async {
             loop {
-                let timer = live.beat.wake_at().map_or(far_future(), Instant::into_std);
+                let timer = live.beat.wake_at();
                 tokio::select! {
                     ended = &mut reading => return ended.and(Err(Error::StreamEnded)),
                     Some(envelope) = inbox.recv() => {
@@ -270,7 +328,7 @@ impl SessionActor {
                             return Err(Error::Flooded);
                         }
                     }
-                    () = tokio::time::sleep_until(timer.into()) => live.on_timer().await?,
+                    () = sleep_until(timer) => live.on_timer().await?,
                 }
             }
         }
@@ -280,8 +338,12 @@ impl SessionActor {
     }
 }
 
-fn far_future() -> std::time::Instant {
-    std::time::Instant::now() + std::time::Duration::from_secs(86_400)
+async fn sleep_until(at: Option<Instant>) {
+    if let Some(at) = at {
+        tokio::time::sleep_until(at).await;
+    } else {
+        std::future::pending::<()>().await;
+    }
 }
 
 impl Beat {
@@ -293,15 +355,40 @@ impl Beat {
     fn wake_at(&self) -> Option<Instant> {
         let deadline = self.liveness.borrow().deadline().filter(|_| self.reported_live);
         let beat = self.sends.then_some(self.due);
-        deadline.into_iter().chain(beat).min()
+        deadline.into_iter().chain(beat).chain(self.probe.as_ref().and_then(|probe| probe.due)).min()
     }
 
     /// Traffic other than heartbeats: stay active, and probe at once when coming back from idle.
     fn touch(&mut self, now: Instant) {
-        if self.sends && now >= self.active_until {
+        if self.sends {
+            if now >= self.active_until {
+                self.due = now;
+            }
+            self.active_until = now + ACTIVE_FOR;
+        }
+    }
+
+    fn request(&mut self, now: Instant, immediate: bool) {
+        if let Some(probe) = &mut self.probe {
+            probe.schedule(now, immediate);
+        } else if immediate && self.sends {
             self.due = now;
         }
-        self.active_until = now + ACTIVE_FOR;
+    }
+
+    fn heard(&mut self, now: Instant, ack: Option<u64>) {
+        let Some(probe) = &mut self.probe else { return };
+        let rtt = match ack {
+            Some(seq) => match probe.pending {
+                Some((want, sent)) if want == seq => Some(now.saturating_duration_since(sent)),
+                _ => return, // Do not let a stale acknowledgment clear a more recent probe.
+            },
+            None => None,
+        };
+        probe.heard(now);
+        if rtt.is_some() || self.liveness.borrow().deadline().is_some() {
+            self.liveness.send_modify(|live| live.probe_heard(rtt));
+        }
     }
 
     fn apply(&mut self, event: LinkEvent, now: Instant) {
@@ -336,6 +423,15 @@ impl Live {
             self.beat.sent.retain(|_, at| now.saturating_duration_since(*at) < IDLE_EVERY * 2);
             self.beat.sent.insert(seq, now);
             self.beat.due = now + next;
+        } else if let Some(probe) = &mut self.beat.probe
+            && probe.due.is_some_and(|at| at <= now)
+        {
+            self.beat.seq += 1;
+            let seq = self.beat.seq;
+            self.writer.send(Message::Heartbeat(Heartbeat { seq, next_ms: 0 })).await?;
+            probe.due = None;
+            probe.pending = Some((seq, now));
+            self.beat.liveness.send_modify(|state| state.wait_for_probe(now + DEMAND_TIMEOUT));
         }
         self.report(now).await?;
         Ok(())
@@ -361,12 +457,19 @@ impl Live {
         match envelope.message {
             Message::Heartbeat(Heartbeat { seq, next_ms }) if self.beat.on => {
                 self.writer.send(Message::HeartbeatAck(HeartbeatAck { seq })).await?;
-                self.beat.apply(LinkEvent::Heard { next: std::time::Duration::from_millis(next_ms.into()) }, now);
+                if self.beat.probe.is_some() {
+                    self.beat.heard(now, None);
+                } else {
+                    self.beat.apply(LinkEvent::Heard { next: Duration::from_millis(next_ms.into()) }, now);
+                }
                 self.report(now).await?;
                 return Ok(false);
             }
             Message::HeartbeatAck(HeartbeatAck { seq }) if self.beat.on => {
-                if let Some(sent) = self.beat.sent.remove(&seq) {
+                if self.beat.probe.is_some() {
+                    self.beat.heard(now, Some(seq));
+                    self.report(now).await?;
+                } else if let Some(sent) = self.beat.sent.remove(&seq) {
                     let next = self.beat.due.saturating_duration_since(now);
                     self.beat.apply(LinkEvent::Acked { sent, next }, now);
                     self.report(now).await?;
@@ -395,7 +498,14 @@ impl Live {
             return Ok(false);
         }
         let message_id = envelope.id;
-        match self.state.on_message(envelope)? {
+        let inbound = self.state.on_message(envelope)?;
+        if self.beat.probe.is_some() {
+            let now = Instant::from_std(now);
+            self.beat.heard(now, None);
+            self.report(now).await?;
+        }
+        let peer = &self.route.peer;
+        match inbound {
             Inbound::Share { id, share } => {
                 log::info!("{peer}: share {:016x} received ({})", share.item.unwrap_or(0), share.kind.as_str());
                 self.emit(SessionEvent::Received { from: peer.clone(), share }).await?;
@@ -425,9 +535,16 @@ impl Live {
     }
 
     async fn on_command(&mut self, command: Command) -> Result<(), Error> {
-        self.beat.touch(Instant::now());
+        let now = Instant::now();
+        self.beat.touch(now);
+        match &command {
+            Command::Wake => self.beat.request(now, true),
+            // Telemetry must not turn into synthetic traffic of its own.
+            Command::Send { message: Message::Status(_), .. } => {}
+            _ => self.beat.request(now, false),
+        }
         match command {
-            Command::Wake => self.beat.due = Instant::now(),
+            Command::Wake => {}
             Command::Share { share, reply } => {
                 let id = self.writer.send(Message::Share(share)).await?;
                 self.state.sent_share(id);
@@ -522,10 +639,22 @@ mod tests {
         events: usize,
         bottleneck: Option<u32>,
     ) -> std::result::Result<Pair, Box<dyn std::error::Error + Send + Sync>> {
+        pair_mode(name, events, bottleneck, [false, false], None).await
+    }
+
+    async fn pair_mode(
+        name: &str,
+        events: usize,
+        bottleneck: Option<u32>,
+        modern: [bool; 2],
+        tap: Option<Tap>,
+    ) -> std::result::Result<Pair, Box<dyn std::error::Error + Send + Sync>> {
         let (phone_key, desk_key) = (Identity::generate()?, Identity::generate()?);
         let (phone_conn, desktop_conn) = crate::transport::connected_through(&phone_key, &desk_key, bottleneck).await?;
         let (phone_conn, desktop_conn) = (Connection::from(phone_conn), Connection::from(desktop_conn));
-        let (phone_control, desktop_control) = handshake(&phone_conn, &desktop_conn).await?;
+
+        let ((phone_control, phone_mode), (desktop_control, desktop_mode)) =
+            handshake_tapped(&phone_conn, &desktop_conn, modern, tap).await?;
         // After the handshake: the paused clock would run its timeout out while packets cross the real socket.
         if bottleneck.is_none() {
             tokio::time::pause();
@@ -537,12 +666,13 @@ mod tests {
             tokio::spawn(transfer_actor.run());
             transfer_events
         });
-        let route = |peer: DeviceId| {
+
+        let route = |peer: DeviceId, heartbeat| {
             let (events, rx) = mpsc::channel(events);
-            (Route { peer, events, transfers: transfers.clone(), heartbeat: true, path: None }, rx)
+            (Route { peer, events, transfers: transfers.clone(), heartbeat, path: None }, rx)
         };
-        let (phone_route, phone_events) = route(desk_key.spki().device_id());
-        let (desktop_route, desktop_events) = route(phone_key.spki().device_id());
+        let (phone_route, phone_events) = route(desk_key.spki().device_id(), phone_mode);
+        let (desktop_route, desktop_events) = route(phone_key.spki().device_id(), desktop_mode);
         let (phone, phone_actor) = session(phone_conn, phone_control, Role::Phone, phone_route);
         let (desktop, desktop_actor) = session(desktop_conn, desktop_control, Role::Desktop, desktop_route);
         Ok(Pair {
@@ -556,17 +686,41 @@ mod tests {
 
     /// The hello on a new connection's control stream: (phone side, desktop side).
     async fn handshake(phone: &Connection, desktop: &Connection) -> std::result::Result<(Control, Control), Error> {
+        let ((phone, _), (desktop, _)) = handshake_tapped(phone, desktop, [false, false], None).await?;
+        Ok((phone, desktop))
+    }
+
+    async fn handshake_tapped(
+        phone: &Connection,
+        desktop: &Connection,
+        modern: [bool; 2],
+        tap: Option<Tap>,
+    ) -> std::result::Result<((Control, HeartbeatMode), (Control, HeartbeatMode)), Error> {
+        let greeting = |name, index: usize| {
+            let mut greeting = hello(name);
+            if modern[index] {
+                greeting.addresses.push(HEARTBEAT_ON_DEMAND.to_owned());
+            }
+            greeting
+        };
+        let mode = |peer: Hello, index: usize| {
+            if modern[index] {
+                HeartbeatMode::from_features(|feature| peer.addresses.iter().any(|entry| entry == feature))
+            } else {
+                HeartbeatMode::Periodic
+            }
+        };
         // QUIC announces a stream with its first bytes, so the desktop accepts the control stream only after the hello.
         tokio::try_join!(
             async {
-                let mut control = Control::open(phone, None).await?;
-                control.hello_as_client(hello("phone")).await?;
-                Ok::<_, Error>(control)
+                let mut control = Control::open(phone, tap.clone()).await?;
+                let peer = control.hello_as_client(greeting("phone", PHONE)).await?;
+                Ok::<_, Error>((control, mode(peer, PHONE)))
             },
             async {
-                let mut control = Control::accept(desktop, None).await?;
-                control.hello_as_server(hello("desk")).await?;
-                Ok(control)
+                let mut control = Control::accept(desktop, tap.clone()).await?;
+                let peer = control.hello_as_server(greeting("desk", DESKTOP)).await?;
+                Ok((control, mode(peer, DESKTOP)))
             }
         )
     }
@@ -590,6 +744,102 @@ mod tests {
             }
         });
         freeze
+    }
+
+    #[test]
+    fn a_peer_that_does_not_advertise_heartbeat_uses_transport_only() {
+        assert_eq!(HeartbeatMode::from_features(|_| false), HeartbeatMode::TransportOnly);
+        assert_eq!(HeartbeatMode::from_features(|f| f == HEARTBEAT_ON_DEMAND), HeartbeatMode::TransportOnly);
+    }
+
+    #[tokio::test]
+    async fn an_old_peer_keeps_periodic_heartbeats_in_either_role() -> Result {
+        for (name, modern) in [("old-phone", [false, true]), ("old-desktop", [true, false])] {
+            let pair = pair_mode(name, 64, None, modern, None).await?;
+            tokio::time::sleep(Duration::from_secs(6)).await;
+            assert!(matches!(pair.handles[PHONE].link(), LinkState::Live { rtt: Some(_) }));
+            assert!(matches!(pair.handles[DESKTOP].link(), LinkState::Live { .. }));
+            tokio::time::resume();
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn on_demand_probe_coalesces_work_and_ignores_a_stale_ack() {
+        let start = Instant::now();
+        let mut probe = DemandProbe::new(start);
+        probe.schedule(start, false);
+        assert_eq!(probe.due, Some(start + DEMAND_RECENT));
+        probe.schedule(start + DEMAND_DELAY, false);
+        assert_eq!(probe.due, Some(start + DEMAND_RECENT));
+        probe.heard(start + DEMAND_DELAY);
+        assert!(probe.due.is_none(), "an ordinary reply cancels the probe");
+        probe.schedule(start + DEMAND_DELAY, true);
+        assert_eq!(probe.due, Some(start + DEMAND_DELAY));
+        let mut state = Liveness::new(start, false);
+        state.wait_for_probe(start + DEMAND_TIMEOUT);
+        state.wait_for_probe(start + DEMAND_TIMEOUT * 2);
+        assert!(matches!(state.view(start + DEMAND_TIMEOUT), LinkState::Degraded { .. }));
+        let (liveness, _) = watch::channel(state);
+        let mut beat = Beat {
+            liveness,
+            on: true,
+            sends: false,
+            probe: Some(DemandProbe { pending: Some((7, start)), ..probe }),
+            seq: 7,
+            sent: HashMap::new(),
+            due: start,
+            active_until: start,
+            reported_live: false,
+        };
+        beat.heard(start + DEMAND_TIMEOUT, Some(6));
+        assert!(matches!(beat.liveness.borrow().view(start + DEMAND_TIMEOUT), LinkState::Degraded { .. }));
+        beat.heard(start + DEMAND_TIMEOUT, Some(7));
+        assert!(matches!(beat.liveness.borrow().view(start + DEMAND_TIMEOUT), LinkState::Live { rtt: Some(_) }));
+        assert_eq!(beat.wake_at(), None);
+    }
+
+    #[tokio::test]
+    async fn on_demand_idle_has_no_probes_but_a_stalled_peer_is_detected_on_use() -> Result {
+        use crate::control::Direction;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let probes = Arc::new(AtomicUsize::new(0));
+        let observed = probes.clone();
+        let tap: Tap = Arc::new(move |direction, payload| {
+            if direction == Direction::Sent
+                && matches!(Envelope::from_cbor(payload).map(|e| e.message), Ok(Message::Heartbeat(_)))
+            {
+                observed.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+        let Pair { handles: [phone, desktop], events: [_, desktop_events], freeze: [freeze, _], .. } =
+            &mut pair_mode("demand-idle", 64, None, [true, true], Some(tap)).await?;
+
+        tokio::time::sleep(Duration::from_secs(35)).await;
+        assert_eq!(probes.load(Ordering::Relaxed), 0);
+        assert!(desktop.is_live() && phone.is_live());
+        assert!(matches!(desktop.link(), LinkState::Live { rtt: None }));
+
+        freeze.send(true)?;
+        desktop.send(Message::Ping(link_proto::message::Ping { message: None })).await?;
+        let degraded = tokio::time::timeout(Duration::from_secs(6), desktop_events.recv()).await?;
+        assert!(matches!(degraded, Some(SessionEvent::Link { state: LinkState::Degraded { .. }, .. })));
+        assert_eq!(probes.load(Ordering::Relaxed), 1);
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert_eq!(probes.load(Ordering::Relaxed), 1, "one failure must not start periodic probes");
+
+        freeze.send(false)?;
+        let recovered = tokio::time::timeout(Duration::from_secs(8), desktop_events.recv()).await?;
+        assert!(
+            matches!(recovered, Some(SessionEvent::Link { state: LinkState::Live { rtt: Some(_) }, .. })),
+            "unexpected recovery event: {recovered:?}; phone={:?}, desktop={:?}",
+            phone.link(),
+            desktop.link()
+        );
+        assert_eq!(probes.load(Ordering::Relaxed), 1);
+        Ok(())
     }
 
     /// The session's owner sends through it while its events wait for room; the owner drains events only after.
@@ -775,15 +1025,20 @@ mod tests {
                 peer: desk_key.spki().device_id(),
                 events,
                 transfers: phone_transfers.clone(),
-                heartbeat: true,
+                heartbeat: HeartbeatMode::Periodic,
                 path: None,
             };
             let (phone, actor) = session(phone_conn, phone_control, Role::Phone, route);
             tokio::spawn(actor.run());
             let (events, desk_session_events) = mpsc::channel(1024);
             let peer = phone_key.spki().device_id();
-            let route =
-                Route { peer: peer.clone(), events, transfers: desk_transfers.clone(), heartbeat: true, path: None };
+            let route = Route {
+                peer: peer.clone(),
+                events,
+                transfers: desk_transfers.clone(),
+                heartbeat: HeartbeatMode::Periodic,
+                path: None,
+            };
             let (desk, actor) = session(desk_conn, desk_control, Role::Desktop, route);
             tokio::spawn(actor.run());
             phone_transfers.attach(desk_key.spki().device_id(), phone.clone(), ClipPeer::default(), false).await;

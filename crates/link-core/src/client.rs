@@ -16,11 +16,11 @@ use std::time::Duration;
 use link_proto::CloseCode;
 use link_proto::message::{
     CALL_APP, CALLS, CAN_CONTROL, CLIP_CLOCK, CLIP_ITEMS, Call, CameraRequest, Codec, FsRefusal, GROUP_CHANNEL,
-    HEARTBEAT, HotspotEnd, LATE_HASH, MAX_PUNCH_ADDRESSES, MAX_SNAPSHOT, MESSAGES, MIRROR_STREAMS, Message,
-    MessagesRefusal, MirrorRequest, MirrorStarted, MirrorStop, NOTIFICATION_REPLIES, NOTIFICATION_SYNC, NetworkKind,
-    NotificationDigest, NotificationPosted, NotificationRemoved, NotificationSnapshot, PRESENTING, PhotoRefusal, Punch,
-    SCREEN_SHAPE, SHARE_OUTBOX, SHARING, STATUS_SIGNAL, STATUS_STORAGE, STATUS_TOGGLES, SYSTEM_CONTROL, ScreenShape,
-    Share, Sharing, Status, SystemCommand, SystemResult, TEXTS_MMS, TransferId, WIFI_DIRECT_JOIN,
+    HotspotEnd, LATE_HASH, MAX_PUNCH_ADDRESSES, MAX_SNAPSHOT, MESSAGES, MIRROR_STREAMS, Message, MessagesRefusal,
+    MirrorRequest, MirrorStarted, MirrorStop, NOTIFICATION_REPLIES, NOTIFICATION_SYNC, NetworkKind, NotificationDigest,
+    NotificationPosted, NotificationRemoved, NotificationSnapshot, PRESENTING, PhotoRefusal, Punch, SCREEN_SHAPE,
+    SHARE_OUTBOX, SHARING, STATUS_SIGNAL, STATUS_STORAGE, STATUS_TOGGLES, SYSTEM_CONTROL, ScreenShape, Share, Sharing,
+    Status, SystemCommand, SystemResult, TEXTS_MMS, TransferId, WIFI_DIRECT_JOIN,
 };
 use link_proto::session::Role;
 use tokio::sync::{mpsc, oneshot};
@@ -52,6 +52,9 @@ use crate::{Error, close_code_for};
 
 const FIRST_RETRY: Duration = Duration::from_secs(1);
 const MAX_RETRY: Duration = Duration::from_secs(30);
+const MAX_IDLE_RETRY: Duration = Duration::from_secs(5 * 60);
+/// A signed refusal is not a transport failure. Check occasionally so resuming on the desktop still works.
+const PAUSED_RETRY: Duration = Duration::from_secs(5 * 60);
 /// The least time between two status messages that change no control field (battery, signal, storage).
 const STATUS_EVERY: Duration = Duration::from_secs(10);
 /// A change to a control field (volume, ringer, DND, lock, a toggle) goes out this soon, with any other change since.
@@ -301,6 +304,13 @@ struct Ended {
 struct Retry {
     at: Instant,
     delay: Duration,
+    paused: bool,
+}
+
+impl Retry {
+    fn new(now: Instant, delay: Duration, paused: bool) -> Self {
+        Self { at: now + delay, delay: delay.max(FIRST_RETRY), paused }
+    }
 }
 
 /// The caller runs the actor in a task it owns and reads the events. Received files go to `inbox`.
@@ -380,7 +390,7 @@ impl ClientActor {
 
     async fn serve(&mut self) {
         loop {
-            let next_retry = self.retries.values().map(|retry| retry.at).min();
+            let next_retry = self.retries.iter().filter(|(id, _)| self.wants(id)).map(|(_, retry)| retry.at).min();
             let every = self.status_every();
             let next_status = self.status_pending.then(|| self.status_sent.map(|sent| sent + every)).flatten();
             tokio::select! {
@@ -443,6 +453,16 @@ impl ClientActor {
             Command::SetPresent { present } => self.set_present(present),
             Command::SetScreenOn { on } => {
                 log::info!("screen on: {on}");
+                if on && !self.screen_on {
+                    let now = Instant::now();
+                    for retry in self.retries.values_mut() {
+                        if retry.paused {
+                            retry.at = retry.at.min(now + MAX_RETRY);
+                        } else if retry.delay > MAX_RETRY {
+                            *retry = Retry::new(now, Duration::ZERO, false);
+                        }
+                    }
+                }
                 self.screen_on = on;
                 self.slot_event(slot::Event::IdleChanged).await;
             }
@@ -581,6 +601,16 @@ impl ClientActor {
         self.emit(ClientEvent::Transfer(event));
     }
 
+    /// A desktop resumes without calling the phone: with the screen on, the next check comes as soon as after a
+    /// failure; with it off, rarely.
+    fn retry_after(&self, now: Instant, delay: Duration, paused: bool) -> Retry {
+        Retry::new(now, if paused { self.paused_every() } else { delay }, paused)
+    }
+
+    fn paused_every(&self) -> Duration {
+        if self.screen_on { MAX_RETRY } else { PAUSED_RETRY }
+    }
+
     fn idle(&self) -> std::time::Duration {
         if self.screen_on { hotspot::IDLE_SCREEN_ON } else { hotspot::IDLE_SCREEN_OFF }
     }
@@ -588,8 +618,12 @@ impl ClientActor {
     fn set_present(&mut self, present: bool) {
         self.present = present;
         if !present {
-            let (busy, keeping) = (&self.busy, &self.keeping);
-            self.retries.retain(|id, _| busy.contains(id) || keeping.contains(id));
+            // The same demand predicate as dial completion: don't interrupt a mirror, transfer or kept session.
+            let (busy, keeping, mirroring) = (&self.busy, &self.keeping, &self.mirroring);
+            // Keep explicit remote pauses across a network refresh (Android restarts presence on a new network).
+            self.retries.retain(|id, retry| {
+                retry.paused || busy.contains(id) || keeping.contains(id) || mirroring.contains(id)
+            });
             for (id, handle) in &self.sessions {
                 if !self.is_busy(id) {
                     handle.close(CloseCode::Done);
@@ -603,7 +637,7 @@ impl ClientActor {
         let now = Instant::now();
         for peer in self.phone.desktops() {
             if !self.sessions.get(&peer.id).is_some_and(SessionHandle::is_live) {
-                self.retries.entry(peer.id.clone()).or_insert(Retry { at: now, delay: FIRST_RETRY });
+                self.retries.entry(peer.id.clone()).or_insert_with(|| Retry::new(now, Duration::ZERO, false));
             }
         }
     }
@@ -1061,6 +1095,118 @@ mod tests {
             assert!(emitted().is_empty(), "{request:?} passed a switch that is off");
         }
         drop(std::fs::remove_dir_all(&dir));
+    }
+
+    /// Complete a real pinned QUIC handshake, but turn off presence before dispatching its result to the client.
+    #[tokio::test]
+    #[expect(clippy::expect_used, reason = "a failed step fails the test")]
+    async fn presence_off_does_not_adopt_a_background_dial_but_preserves_an_explicit_request() {
+        use crate::{control::Control, wire::Connection};
+
+        let dir = std::env::temp_dir().join(format!("link-client-presence-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let desk = crate::identity::Identity::generate().expect("desktop key");
+        let endpoint = crate::transport::server_endpoint(&desk, "127.0.0.1:0".parse().expect("local")).expect("server");
+        let mut peer = Peer::new(desk.spki(), "desk".to_owned());
+        peer.addresses = vec![endpoint.local_addr().expect("address")];
+        let id = peer.id.clone();
+        let store_path = dir.join("store.json");
+        let mut store = crate::store::Store::default();
+        store.upsert(peer);
+        store.save(&store_path).expect("store");
+        let phone =
+            Phone::new(crate::identity::Identity::generate().expect("phone key"), store_path, "phone".to_owned(), None)
+                .expect("phone");
+        let (_client, mut actor, _events) = client(phone, Inbox::new(dir.clone(), &dir).expect("inbox"));
+        let _transfers = tokio::spawn(actor.transfer_actor.take().expect("transfers").run());
+        for requested in [false, true] {
+            actor.set_present(true);
+            actor.retry_due();
+            let (tx, rx) = oneshot::channel();
+            if requested {
+                actor.session_for(&id, tx);
+            }
+            let accepted = async {
+                let connection = Connection::from(endpoint.accept().await.expect("accept").await.expect("handshake"));
+                let mut stream = Control::accept(&connection, None).await.expect("stream");
+                let hello = link_proto::message::Hello {
+                    version: link_proto::VERSION,
+                    name: "desk".to_owned(),
+                    addresses: vec![],
+                };
+                stream.hello_as_server(hello).await.expect("hello");
+                (connection, stream)
+            };
+            let ((peer_id, opened), (desktop, _control)) = tokio::time::timeout(Duration::from_secs(8), async {
+                tokio::join!(async { actor.dials.join_next().await.expect("dial").expect("task") }, accepted)
+            })
+            .await
+            .expect("both hellos");
+            assert!(opened.is_ok(), "phone did not complete the handshake");
+            actor.set_present(false);
+            actor.dialed(peer_id, opened).await;
+            if requested {
+                assert!(rx.await.expect("manual request response").is_ok());
+            }
+            assert_eq!(actor.sessions.contains_key(&id), requested);
+            assert!(actor.retries.is_empty());
+            if !requested {
+                tokio::time::timeout(Duration::from_secs(2), desktop.quic().closed()).await.expect("late dial closed");
+            }
+        }
+        drop(std::fs::remove_dir_all(dir));
+    }
+
+    #[tokio::test(start_paused = true)]
+    #[expect(clippy::expect_used, reason = "a failed step fails the test")]
+    async fn background_redials_back_off_but_waking_does_not_unpause_a_desktop() {
+        let dir = std::env::temp_dir().join(format!("link-client-backoff-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let desktop = crate::identity::Identity::generate().expect("desktop key");
+        let id = desktop.device_id();
+        let store_path = dir.join("store.json");
+        let mut store = crate::store::Store::default();
+        store.upsert(Peer::new(desktop.spki(), "desk".to_owned()));
+        store.save(&store_path).expect("store");
+        let phone =
+            Phone::new(crate::identity::Identity::generate().expect("phone key"), store_path, "phone".to_owned(), None)
+                .expect("phone");
+        let (_client, mut actor, _events) = client(phone, Inbox::new(dir.clone(), &dir).expect("inbox"));
+        actor.set_present(true);
+        for seconds in [2, 4, 8, 16, 32, 64, 128, 256, 300, 300] {
+            actor.retry_due();
+            actor.dialed(id.clone(), Err(Error::Unreachable)).await;
+            let retry = actor.retries.get(&id).expect("unreachable peer retry");
+            assert_eq!(retry.at - Instant::now(), Duration::from_secs(seconds));
+            tokio::time::advance(Duration::from_secs(seconds)).await;
+        }
+        actor.retry_due();
+        actor.dialed(id.clone(), Err(Error::Unreachable)).await;
+        actor.handle(Command::SetScreenOn { on: true }).await;
+        assert_eq!(actor.retries.get(&id).expect("wake retry").at, Instant::now());
+        actor.retry_due();
+        actor.dialed(id.clone(), Err(Error::Closed(CloseCode::Paused))).await;
+        let retry = actor.retries.get(&id).expect("paused peer retry");
+        assert_eq!(retry.at - Instant::now(), MAX_RETRY, "a resume on the desktop shows within 30 s on a lit phone");
+        actor.handle(Command::SetScreenOn { on: false }).await;
+        tokio::time::advance(MAX_RETRY).await;
+        actor.retry_due();
+        actor.dialed(id.clone(), Err(Error::Closed(CloseCode::Paused))).await;
+        let retry = actor.retries.get(&id).expect("paused peer retry");
+        assert_eq!(retry.at - Instant::now(), PAUSED_RETRY);
+        actor.handle(Command::SetScreenOn { on: true }).await;
+        let deadline = actor.retries.get(&id).expect("paused peer retry").at;
+        assert_eq!(deadline - Instant::now(), MAX_RETRY, "waking brings a paused check within 30 s, not at once");
+        actor.network_changed(None, NetworkKind::Wifi).await;
+        actor.set_present(false);
+        actor.set_present(true);
+        actor.retry_due();
+        assert_eq!(actor.retries.get(&id).expect("paused peer retry").at, deadline);
+        assert!(actor.dialing.is_empty(), "wake or network change retried the paused desktop");
+        let (tx, _rx) = oneshot::channel();
+        actor.session_for(&id, tx);
+        assert!(actor.dialing.contains_key(&id), "an explicit connect must not wait for the timer");
+        drop(std::fs::remove_dir_all(dir));
     }
 
     /// Blocks every Bluetooth open until the test releases it, and counts the opens per address.

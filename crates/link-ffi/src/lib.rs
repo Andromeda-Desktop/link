@@ -25,7 +25,7 @@ mod bridge;
 mod convert;
 mod term;
 
-use bridge::{Camera, Hotspots, Library, Messages, Opener, WifiDirects};
+use bridge::{Camera, Hotspots, Library, Messages, Multicast, Opener, WifiDirects};
 use convert::{describe, parse_id, parse_transfer, source, stopped, translate};
 pub use term::*;
 
@@ -1049,11 +1049,20 @@ pub trait PhoneWifiDirect: Send + Sync {
     fn stop(&self);
 }
 
+/// Android filters multicast until the app acquires a Wi-Fi lock. Each successful acquire must be matched by a
+/// release, including overlapping browses. These callbacks run off the main thread.
+#[uniffi::export(with_foreign)]
+pub trait PhoneMulticast: Send + Sync {
+    fn acquire(&self) -> bool;
+    fn release(&self);
+}
+
 #[uniffi::export]
 impl LinkClient {
     /// `identity` is PKCS#8 from [`generate_identity`]; `store_path` is where paired desktops are kept, and transfer
     /// state beside it; received files are written to `incoming_dir` before the app publishes them.
     #[uniffi::constructor]
+    #[expect(clippy::too_many_arguments, reason = "one argument per platform capability and identity path")]
     pub fn new(
         identity: Vec<u8>,
         store_path: String,
@@ -1062,6 +1071,7 @@ impl LinkClient {
         bluetooth: Option<Arc<dyn BluetoothLink>>,
         hotspot: Option<Arc<dyn PhoneHotspot>>,
         wifi_direct: Option<Arc<dyn PhoneWifiDirect>>,
+        multicast: Option<Arc<dyn PhoneMulticast>>,
     ) -> Result<Arc<Self>, LinkError> {
         // The core's logs, which are otherwise lost on Android, go to logcat under "link".
         #[cfg(target_os = "android")]
@@ -1088,6 +1098,9 @@ impl LinkClient {
             }
             if let Some(wifi_direct) = wifi_direct {
                 phone.set_wifi_direct(Arc::new(WifiDirects(wifi_direct)));
+            }
+            if let Some(multicast) = multicast {
+                phone.set_multicast(Arc::new(Multicast(multicast)));
             }
             phone
         };
