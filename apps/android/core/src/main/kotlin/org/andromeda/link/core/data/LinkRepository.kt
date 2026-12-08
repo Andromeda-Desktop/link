@@ -89,6 +89,7 @@ import org.andromeda.link.ffi.OutgoingFile
 import org.andromeda.link.ffi.PhoneCamera
 import org.andromeda.link.ffi.PhoneLibrary
 import org.andromeda.link.ffi.PhoneMessages
+import org.andromeda.link.ffi.PhoneMulticast
 import org.andromeda.link.ffi.PhoneStorage
 import org.andromeda.link.ffi.PixelRect
 import org.andromeda.link.ffi.PixelShape
@@ -128,11 +129,7 @@ class LinkRepository(
     private var client: LinkClient? = null
     private val presenceLock = Mutex()
     private var present = false
-    private val multicast =
-        context.applicationContext
-            .getSystemService(WifiManager::class.java)
-            .createMulticastLock("andromeda-link")
-            .apply { setReferenceCounted(true) }
+    private val multicast = WifiMulticast(context.applicationContext)
     private val _desktops = MutableStateFlow<List<Desktop>>(emptyList())
 
     private val pausedPrefs = context.getSharedPreferences("paused-desktops", Context.MODE_PRIVATE)
@@ -474,7 +471,7 @@ class LinkRepository(
         commandId: String,
     ): Result<Unit> = call { it.runCommand(desktopId, commandId) }
 
-    suspend fun ping(desktopId: String): Result<Unit> = withMulticast { call { it.ping(desktopId, null) } }
+    suspend fun ping(desktopId: String): Result<Unit> = call { it.ping(desktopId, null) }
 
     /** A desktop asks this phone to ring (true) or stop, as (desktop id, on). */
     val ringRequests: SharedFlow<Pair<String, Boolean>> = _ringRequests.asSharedFlow()
@@ -514,7 +511,7 @@ class LinkRepository(
     suspend fun ringDesktop(
         desktopId: String,
         on: Boolean,
-    ): Result<Unit> = withMulticast { call { it.ringDesktop(desktopId, on) } }
+    ): Result<Unit> = call { it.ringDesktop(desktopId, on) }
 
     /** Tells connected desktops that may ring this phone whether it rings. */
     suspend fun reportRinging(on: Boolean): Result<Int> = call { it.reportRinging(on).toInt() }
@@ -604,13 +601,10 @@ class LinkRepository(
 
     suspend fun pairUri(uri: String): Result<Desktop> = callAndRefresh { it.pairUri(uri).toDomain() }
 
-    /** Finds the pairing desktop by mDNS, so the multicast lock is held for the attempt. */
-    suspend fun pairCode(code: String): Result<Desktop> =
-        withMulticast {
-            callAndRefresh { it.pairCode(code, emptyList()).toDomain() }
-        }
+    /** Finds the pairing desktop by mDNS or Bluetooth LE. */
+    suspend fun pairCode(code: String): Result<Desktop> = callAndRefresh { it.pairCode(code, emptyList()).toDomain() }
 
-    suspend fun connect(id: String): Result<Unit> = withMulticast { callAndRefresh { it.connect(id) } }
+    suspend fun connect(id: String): Result<Unit> = callAndRefresh { it.connect(id) }
 
     /** Succeeds with whether the desktop was told; it is forgotten on this phone either way. */
     suspend fun unpair(id: String): Result<Boolean> = callAndRefresh { it.unpair(id) }
@@ -621,9 +615,7 @@ class LinkRepository(
         kind: ShareKind,
         text: String,
     ): Result<ShareDelivery> =
-        withMulticast {
-            call { it.share(desktopId, kind.toFfi(), text) }
-        }.map {
+        call { it.share(desktopId, kind.toFfi(), text) }.map {
             when (it) {
                 FfiShareSent.DELIVERED -> ShareDelivery.Delivered
                 FfiShareSent.QUEUED -> ShareDelivery.Queued
@@ -637,30 +629,29 @@ class LinkRepository(
     suspend fun sendFiles(
         desktopId: String,
         uris: List<String>,
-    ): Result<String> =
-        withMulticast {
-            val opened = mutableListOf<Downloads.Opened>()
-            val failure =
-                withContext(Dispatchers.IO) {
-                    runCatching { uris.forEach { opened += downloads.open(Uri.parse(it)) } }.exceptionOrNull()
-                }
-            if (failure != null) {
-                opened.forEach { ParcelFileDescriptor.adoptFd(it.fd).close() }
-                return@withMulticast Result.failure(LinkFailureException(LinkFailure.Rejected(failure.message.orEmpty())))
+    ): Result<String> {
+        val opened = mutableListOf<Downloads.Opened>()
+        val failure =
+            withContext(Dispatchers.IO) {
+                runCatching { uris.forEach { opened += downloads.open(Uri.parse(it)) } }.exceptionOrNull()
             }
-            val files = opened.map { OutgoingFile(it.fd, it.name, it.size.toULong(), it.mime) }
-            call { it.sendFiles(desktopId, files) }.onSuccess { id ->
-                _activeTransfers.update { it + id }
-                updateTransfer(id) { existing ->
-                    (existing ?: TransferRecord(id)).copy(
-                        desktopName = nameOf(desktopId),
-                        incoming = false,
-                        files = opened.zip(uris) { file, uri -> OfferedFile(file.name, file.size, uri) },
-                        total = opened.sumOf { it.size },
-                    )
-                }
+        if (failure != null) {
+            opened.forEach { ParcelFileDescriptor.adoptFd(it.fd).close() }
+            return Result.failure(LinkFailureException(LinkFailure.Rejected(failure.message.orEmpty())))
+        }
+        val files = opened.map { OutgoingFile(it.fd, it.name, it.size.toULong(), it.mime) }
+        return call { it.sendFiles(desktopId, files) }.onSuccess { id ->
+            _activeTransfers.update { it + id }
+            updateTransfer(id) { existing ->
+                (existing ?: TransferRecord(id)).copy(
+                    desktopName = nameOf(desktopId),
+                    incoming = false,
+                    files = opened.zip(uris) { file, uri -> OfferedFile(file.name, file.size, uri) },
+                    total = opened.sumOf { it.size },
+                )
             }
         }
+    }
 
     suspend fun acceptTransfer(transferId: String): Result<Boolean> =
         call { it.acceptTransfer(transferId) }
@@ -678,18 +669,13 @@ class LinkRepository(
 
     suspend fun cancelTransfer(transferId: String): Result<Boolean> = call { it.cancelTransfer(transferId) }
 
-    /**
-     * While present, every paired desktop stays connected and is redialled when it drops; the multicast lock is held
-     * so the redial can fall back to mDNS.
-     */
+    /** While present, every paired desktop stays connected and is redialled when it drops. */
     suspend fun setPresent(present: Boolean): Result<Unit> =
         presenceLock.withLock {
             if (present == this.present) return@withLock Result.success(Unit)
-            if (present) multicast.acquire() else multicast.release()
             // Recorded only once the core took it; a failed call left the next same request as a no-op that never retried.
             call { it.setPresent(present) }
                 .onSuccess { this.present = present }
-                .onFailure { if (present) multicast.release() else multicast.acquire() }
         }
 
     /** A nearby network nothing uses stays up longer while the screen is on. */
@@ -722,6 +708,7 @@ class LinkRepository(
                     LocalHotspot(context),
                     // Android keeps a group after the process that formed it dies, and this one cannot idle it out.
                     WifiDirectGroup(context).also(WifiDirectGroup::stop),
+                    multicast,
                 )
             }.also {
                 client = it
@@ -968,15 +955,6 @@ class LinkRepository(
 
     private fun nameOf(id: String): String = _desktops.value.firstOrNull { it.id == id }?.name ?: id
 
-    private suspend fun <T> withMulticast(block: suspend () -> T): T {
-        multicast.acquire()
-        try {
-            return block()
-        } finally {
-            multicast.release()
-        }
-    }
-
     private companion object {
         const val INCOMING_BUFFER = 16
         const val PAUSED_KEY = "ids"
@@ -987,6 +965,42 @@ class LinkRepository(
 
         // Input comes in bursts while a finger drags.
         const val MIRROR_BUFFER = 64
+    }
+}
+
+/** Only live native mDNS browses hold a reference; Android receives multicast while any one of them is active. */
+private class WifiMulticast(context: Context) : PhoneMulticast {
+    private val lock by lazy {
+        context
+            .getSystemService(WifiManager::class.java)
+            ?.createMulticastLock("andromeda-link")
+            ?.apply { setReferenceCounted(false) }
+    }
+    private var references = 0
+
+    @Synchronized
+    override fun acquire(): Boolean {
+        return try {
+            val wifiLock = lock ?: return false
+            if (references == 0 && !wifiLock.isHeld) wifiLock.acquire()
+            references++
+            true
+        } catch (error: RuntimeException) {
+            Log.w("link", "Could not enable multicast reception", error)
+            false
+        }
+    }
+
+    @Synchronized
+    override fun release() {
+        if (references == 0) return
+        references--
+        if (references != 0) return
+        try {
+            lock?.release()
+        } catch (error: RuntimeException) {
+            Log.w("link", "Could not release multicast reception", error)
+        }
     }
 }
 

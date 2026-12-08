@@ -38,13 +38,15 @@ install -Dm644 %{linkroot}/dist/andromeda-link-camera.service %{buildroot}%{_pre
 install -d %{buildroot}%{_prefix}/lib/systemd/system/multi-user.target.wants
 ln -s ../andromeda-link-camera.service %{buildroot}%{_prefix}/lib/systemd/system/multi-user.target.wants/
 install -Dm755 %{linkroot}/dist/andromeda-link-wifi-power-save %{buildroot}%{_prefix}/lib/andromeda-link/wifi-power-save
-install -Dm644 %{linkroot}/dist/org.andromeda.link.wifi-power-save.policy \
-  %{buildroot}%{_datadir}/polkit-1/actions/org.andromeda.link.wifi-power-save.policy
 cp -r %{linkroot}/dist/icons %{buildroot}%{_datadir}/
 install -Dm644 %{linkroot}/LICENSE %{buildroot}%{_licensedir}/%{name}/LICENSE
 
 # Phones reach the daemon only through the firewall; open whichever of firewalld and ufw runs.
 %post
+if [ -e /run/andromeda-link-wifi-power-save ]; then
+  %{_prefix}/lib/andromeda-link/wifi-power-save restore ||
+    echo 'Wi-Fi power-save recovery incomplete; retry as root once the interfaces and iw are available.'
+fi
 systemctl start andromeda-link-camera.service 2> /dev/null || true
 if command -v firewall-cmd > /dev/null && firewall-cmd --state > /dev/null 2>&1; then
   firewall-cmd --reload > /dev/null 2>&1 || :
@@ -72,5 +74,4 @@ fi
 %{_prefix}/lib/systemd/system/andromeda-link-camera.service
 %{_prefix}/lib/systemd/system/multi-user.target.wants/andromeda-link-camera.service
 %{_prefix}/lib/andromeda-link/wifi-power-save
-%{_datadir}/polkit-1/actions/org.andromeda.link.wifi-power-save.policy
 %{_datadir}/icons/hicolor/*/apps/org.andromeda.Link*

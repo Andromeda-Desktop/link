@@ -36,7 +36,11 @@ pub struct Reached {
     pub via: Via,
 }
 
-pub async fn reach(dialer: &Dialer, peer: &Peer) -> Result<Reached, Error> {
+pub async fn reach(
+    dialer: &Dialer,
+    peer: &Peer,
+    multicast: Option<&dyn discovery::Multicast>,
+) -> Result<Reached, Error> {
     let pin = ServerPin::Key(peer.spki()?.fingerprint());
     match race(dialer, &peer.addresses, pin).await {
         Ok((winner, addr)) => {
@@ -44,7 +48,7 @@ pub async fn reach(dialer: &Dialer, peer: &Peer) -> Result<Reached, Error> {
         }
         Err(error) => log::info!("last-known addresses of {}: {error}", peer.id),
     }
-    let found = discovery::browse(MDNS_WINDOW, Some(&peer.id)).await?;
+    let found = discovery::browse_with_multicast(MDNS_WINDOW, Some(&peer.id), multicast).await?;
     let candidates: Vec<SocketAddr> =
         found.into_iter().filter(|desktop| desktop.id == peer.id).flat_map(|desktop| desktop.addresses).collect();
     let (winner, addr) = race(dialer, &candidates, pin).await?;

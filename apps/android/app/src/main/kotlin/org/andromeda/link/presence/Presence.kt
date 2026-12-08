@@ -38,8 +38,8 @@ class Presence(
     private val scope: CoroutineScope,
 ) {
     private val prefs = application.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-    private val foreground = MutableStateFlow(false)
     private val _stayConnected = MutableStateFlow(isStayConnected(application))
+    private val policy = PresencePolicy(_stayConnected.value)
     private var network: Network? = null
 
     val stayConnected: StateFlow<Boolean> = _stayConnected.asStateFlow()
@@ -48,22 +48,18 @@ class Presence(
         ProcessLifecycleOwner.get().lifecycle.addObserver(
             object : DefaultLifecycleObserver {
                 override fun onStart(owner: LifecycleOwner) {
-                    foreground.value = true
+                    policy.setForeground(true)
                     // The service may start only from the foreground, so a process restarted in the background waits here.
                     syncService()
                 }
 
                 override fun onStop(owner: LifecycleOwner) {
-                    foreground.value = false
+                    policy.setForeground(false)
                 }
             },
         )
         watchScreen()
-        scope.launch {
-            combine(foreground, _stayConnected) { visible, stay -> visible || stay }
-                .distinctUntilChanged()
-                .collect { repository.setPresent(it) }
-        }
+        scope.launch { policy.follow(repository::setPresent) }
         scope.launch {
             combine(repository.desktops, repository.capabilities) { desktops, can ->
                 desktops.map { Triple(it.name, it.connected, can[it.id]?.contains(CAN_CONTROL)) }
@@ -84,12 +80,7 @@ class Presence(
                 override fun onAvailable(available: Network) {
                     val changed = network != null && network != available
                     network = available
-                    if (changed && (foreground.value || _stayConnected.value)) {
-                        scope.launch {
-                            repository.setPresent(false)
-                            repository.setPresent(true)
-                        }
-                    }
+                    if (changed) policy.networkChanged()
                 }
             },
         )
@@ -121,6 +112,7 @@ class Presence(
     fun setStayConnected(stay: Boolean) {
         prefs.edit { putBoolean(KEY_STAY_CONNECTED, stay) }
         _stayConnected.value = stay
+        policy.setStayConnected(stay)
         syncService()
     }
 

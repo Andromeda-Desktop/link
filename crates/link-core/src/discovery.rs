@@ -107,10 +107,46 @@ fn register(daemon: &ServiceDaemon, id: &DeviceId, port: u16, pairing: bool) -> 
     Ok(fullname)
 }
 
+/// Platform multicast reception, reference counted across concurrent browses by the provider.
+pub trait Multicast: Send + Sync {
+    /// Returns true if this browse acquired a reference and must release it.
+    fn acquire(&self) -> bool;
+    fn release(&self);
+}
+
+struct MulticastLease<'a>(&'a dyn Multicast);
+
+impl Drop for MulticastLease<'_> {
+    fn drop(&mut self) {
+        self.0.release();
+    }
+}
+
+/// The mDNS thread owns a command sender itself, so dropping ServiceDaemon alone does not stop it.
+struct BrowseDaemon(ServiceDaemon);
+
+impl Drop for BrowseDaemon {
+    fn drop(&mut self) {
+        if let Err(error) = self.0.shutdown() {
+            log::debug!("mdns shutdown: {error}");
+        }
+    }
+}
+
 /// Browses for up to `window`, returning early once `want` resolves.
 pub async fn browse(window: Duration, want: Option<&DeviceId>) -> Result<Vec<Found>, Error> {
-    let daemon = ServiceDaemon::new()?;
-    let events = daemon.browse(SERVICE_TYPE)?;
+    browse_with_multicast(window, want, None).await
+}
+
+pub(crate) async fn browse_with_multicast(
+    window: Duration,
+    want: Option<&DeviceId>,
+    multicast: Option<&dyn Multicast>,
+) -> Result<Vec<Found>, Error> {
+    // Do not construct the lease unless acquire succeeds (then even ServiceDaemon::new failing releases it).
+    let _lease = multicast.filter(|platform| platform.acquire()).map(MulticastLease);
+    let daemon = BrowseDaemon(ServiceDaemon::new()?);
+    let events = daemon.0.browse(SERVICE_TYPE)?;
     let deadline = tokio::time::Instant::now() + window;
     let mut found: Vec<Found> = Vec::new();
     while let Ok(Ok(event)) = tokio::time::timeout_at(deadline, events.recv_async()).await {
@@ -124,9 +160,6 @@ pub async fn browse(window: Duration, want: Option<&DeviceId>) -> Result<Vec<Fou
         if done {
             break;
         }
-    }
-    if let Err(error) = daemon.shutdown() {
-        log::debug!("mdns shutdown: {error}");
     }
     Ok(found)
 }
@@ -158,6 +191,95 @@ mod virtual_links {
         }
         for name in ["wlan0", "wlp2s0", "enp3s0", "eth0", "br0", "br-lan", "bridge0"] {
             assert!(!is_virtual(name), "{name}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod browse_lifetime {
+    use std::future::Future;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::{Context, Waker};
+    use std::time::Instant;
+
+    use super::*;
+
+    struct Lock {
+        allowed: bool,
+        held: AtomicUsize,
+        releases: AtomicUsize,
+    }
+
+    impl Lock {
+        fn new(allowed: bool) -> Self {
+            Self { allowed, held: AtomicUsize::new(0), releases: AtomicUsize::new(0) }
+        }
+    }
+
+    impl Multicast for Lock {
+        fn acquire(&self) -> bool {
+            if self.allowed {
+                self.held.fetch_add(1, Ordering::SeqCst);
+            }
+            self.allowed
+        }
+
+        fn release(&self) {
+            assert_ne!(self.held.fetch_sub(1, Ordering::SeqCst), 0, "release without acquire");
+            self.releases.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelling_overlapping_browses_releases_one_reference_each() {
+        let multicast = Lock::new(true);
+        let window = Duration::from_secs(30);
+        let mut first = Box::pin(browse_with_multicast(window, None, Some(&multicast)));
+        let mut other = Box::pin(browse_with_multicast(window, None, Some(&multicast)));
+        let mut task = Context::from_waker(Waker::noop());
+
+        assert_eq!(multicast.held.load(Ordering::SeqCst), 0);
+        assert!(first.as_mut().poll(&mut task).is_pending());
+        assert!(other.as_mut().poll(&mut task).is_pending());
+        assert_eq!(multicast.held.load(Ordering::SeqCst), 2);
+        drop(first);
+        assert_eq!(multicast.held.load(Ordering::SeqCst), 1);
+        drop(other);
+        assert_eq!(multicast.held.load(Ordering::SeqCst), 0);
+        assert_eq!(multicast.releases.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn completing_a_browse_releases_only_an_acquired_reference() {
+        for allowed in [true, false] {
+            let multicast = Lock::new(allowed);
+            browse_with_multicast(Duration::ZERO, None, Some(&multicast)).await.expect("browse");
+            assert_eq!(multicast.held.load(Ordering::SeqCst), 0);
+            assert_eq!(multicast.releases.load(Ordering::SeqCst), usize::from(allowed));
+        }
+    }
+
+    #[test]
+    fn dropping_the_guard_requests_shutdown_even_with_a_cloned_handle() {
+        let guard = BrowseDaemon(ServiceDaemon::new_with_port(0).expect("daemon"));
+        let observer = guard.0.clone();
+        drop(guard);
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            // An Exit command can overtake the reply to a status request sent while it is shutting down.
+            let stopped = match observer.status() {
+                Ok(status) => {
+                    matches!(status.recv_timeout(Duration::from_millis(10)), Ok(mdns_sd::DaemonStatus::Shutdown))
+                }
+                Err(mdns_sd::Error::DaemonShutdown) => true,
+                Err(_) => false,
+            };
+            if stopped {
+                break;
+            }
+            assert!(Instant::now() < deadline, "mDNS browse daemon still running");
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 }

@@ -2,8 +2,8 @@ use crate::path::{FdLink, LinkKind, StreamLink};
 
 use super::{
     ClientActor, ClientEvent, CloseCode, DeviceId, Duration, Ended, Error, FIRST_RETRY, Hop, Instant, LinkId,
-    MAX_RETRY, NetworkKind, OPEN_TTLS, OwnedFd, PROBE_EVERY, Peer, Reached, Relay, Retry, SessionHandle, Via,
-    close_code_for, oneshot, punch, reach, slot,
+    MAX_IDLE_RETRY, MAX_RETRY, NetworkKind, OPEN_TTLS, OwnedFd, PROBE_EVERY, Peer, Reached, Relay, Retry,
+    SessionHandle, Via, close_code_for, oneshot, punch, reach, slot,
 };
 use crate::phone::Opened;
 
@@ -159,15 +159,20 @@ impl ClientActor {
         log::info!("{id}: disconnected: {reason}");
         self.emit(ClientEvent::Disconnected { id: id.clone(), reason });
         let unpaired = result.as_ref().is_err_and(|error| self.closed_by_desktop(&id, error));
-        if !unpaired && self.wants(&id) {
-            self.retries.insert(id, Retry { at: Instant::now() + FIRST_RETRY, delay: FIRST_RETRY });
+        let paused = matches!(result, Err(Error::Closed(CloseCode::Paused)));
+        if !unpaired && (self.wants(&id) || paused) {
+            self.retries.insert(id, Retry::new(Instant::now(), FIRST_RETRY, paused));
         }
     }
 
     pub(super) fn retry_due(&mut self) {
         let now = Instant::now();
-        let due: Vec<DeviceId> =
-            self.retries.iter().filter(|(_, retry)| retry.at <= now).map(|(id, _)| id.clone()).collect();
+        let due: Vec<DeviceId> = self
+            .retries
+            .iter()
+            .filter(|(id, retry)| retry.at <= now && self.wants(id))
+            .map(|(id, _)| id.clone())
+            .collect();
         for id in due {
             let Some(retry) = self.retries.remove(&id) else { continue };
             if self.sessions.get(&id).is_some_and(SessionHandle::is_live) {
@@ -222,10 +227,17 @@ impl ClientActor {
             return;
         };
         let known = self.phone.desktops().iter().any(|peer| peer.id == id);
+        // Presence can end while a dial is waiting on IP, Bluetooth or relay. Drain the bounded dial rather
+        // than aborting it mid-handshake (which would skip transport cleanup); do not adopt an unwanted result.
+        let wanted = self.wants(&id) || waiters.iter().any(|reply| !reply.is_closed());
         let result = match opened {
             Ok(opened) if !known => {
                 opened.close(CloseCode::Done);
                 Err(Error::UnknownDevice)
+            }
+            Ok(opened) if !wanted => {
+                opened.close(CloseCode::Done);
+                Err(Error::Stopped)
             }
             Ok(opened) => match self.phone.opened(opened) {
                 Ok(session) => {
@@ -240,7 +252,8 @@ impl ClientActor {
         };
         if let Err(error) = &result {
             let unpaired = known && self.closed_by_desktop(&id, error);
-            if over != Over::Any && !unpaired && (redial.is_some() || !waiters.is_empty()) {
+            let paused = matches!(error, Error::Closed(CloseCode::Paused));
+            if over != Over::Any && !unpaired && !paused && wanted && (redial.is_some() || !waiters.is_empty()) {
                 log::info!("{id}: {over:?} dial failed: {error}; trying every path for who joined it");
                 if let Some(dial) = self.dial(&id, Start::Any) {
                     dial.redial = redial;
@@ -250,10 +263,14 @@ impl ClientActor {
             }
             match redial {
                 Some(delay) if !unpaired && self.wants(&id) => {
-                    let delay = (delay * 2).min(MAX_RETRY);
-                    log::info!("{id}: redial failed: {error}; next in {} s", delay.as_secs());
-                    let retry = self.retries.entry(id.clone()).or_insert(Retry { at: Instant::now() + delay, delay });
-                    retry.delay = retry.delay.max(delay);
+                    let cap = if self.screen_on || self.is_busy(&id) { MAX_RETRY } else { MAX_IDLE_RETRY };
+                    let next = Retry::new(Instant::now(), (delay * 2).min(cap), paused);
+                    log::info!("{id}: redial failed: {error}; next in {} s", next.delay.as_secs());
+                    self.retries.insert(id.clone(), next);
+                }
+                // A direct request can discover the pause before a background retry was scheduled.
+                _ if paused && known => {
+                    self.retries.insert(id.clone(), Retry::new(Instant::now(), FIRST_RETRY, true));
                 }
                 _ => log::info!("{id}: {over:?} dial failed: {error}"),
             }
@@ -288,7 +305,9 @@ impl ClientActor {
             // A new network may reach a desktop the last one could not; the backoff learned on the old one only delays.
             let at = Instant::now();
             for retry in self.retries.values_mut() {
-                *retry = Retry { at, delay: FIRST_RETRY };
+                if !retry.paused {
+                    *retry = Retry::new(at, Duration::ZERO, false);
+                }
             }
         }
         if before == Some(NetworkKind::Wifi) && now != NetworkKind::Wifi {
@@ -301,7 +320,12 @@ impl ClientActor {
                 .phone
                 .desktops()
                 .iter()
-                .filter(|peer| peer.bluetooth.is_some() && !self.on_bluetooth(&peer.id) && self.wants(&peer.id))
+                .filter(|peer| {
+                    peer.bluetooth.is_some()
+                        && !self.on_bluetooth(&peer.id)
+                        && self.wants(&peer.id)
+                        && !self.retries.get(&peer.id).is_some_and(|retry| retry.paused)
+                })
                 .cloned()
                 .collect();
             for peer in over_wifi {
@@ -323,7 +347,7 @@ impl ClientActor {
             .iter()
             .filter_map(|(id, handle)| {
                 let relayed = self.on_relay(id, handle);
-                (relayed || handle.on_bluetooth()).then(|| (id.clone(), relayed))
+                (self.wants(id) && (relayed || handle.on_bluetooth())).then(|| (id.clone(), relayed))
             })
             .collect();
         self.next_probe = (!waiting.is_empty()).then(|| Instant::now() + PROBE_EVERY);
@@ -340,6 +364,7 @@ impl ClientActor {
             let public = peer.public.filter(|_| relayed);
             peer.addresses.splice(0..0, public);
             let dialer = self.phone.dialer().clone();
+            let multicast = self.phone.multicast();
             let session = self.sessions.get(&id).cloned();
             let observed = self.relayed.get(&id).filter(|_| relayed).and_then(Relay::observed);
             let opener = relayed.then(|| self.phone.socket().clone());
@@ -359,7 +384,7 @@ impl ClientActor {
                         Ok(()) => {}
                     }
                 }
-                let reached = reach::reach(&dialer, &peer).await;
+                let reached = reach::reach(&dialer, &peer, multicast.as_deref()).await;
                 (task_id, reached)
             });
             self.probing.insert(id, probe);
@@ -371,9 +396,13 @@ impl ClientActor {
     pub(super) async fn probed(&mut self, id: DeviceId, reached: Result<Reached, Error>) {
         self.probing.remove(&id);
         let Ok(reached) = reached else { return };
-        let Some(handle) =
-            self.sessions.get(&id).filter(|handle| handle.on_bluetooth() || self.on_relay(&id, handle)).cloned()
+        let Some(handle) = self
+            .sessions
+            .get(&id)
+            .filter(|handle| self.wants(&id) && (handle.on_bluetooth() || self.on_relay(&id, handle)))
+            .cloned()
         else {
+            crate::wire::Connection::from(reached.dialed.connection).close(CloseCode::Done);
             return;
         };
         let from = if handle.on_bluetooth() { "Bluetooth" } else { "the relay" };
