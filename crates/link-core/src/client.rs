@@ -16,11 +16,11 @@ use std::time::Duration;
 use link_proto::CloseCode;
 use link_proto::message::{
     CALL_APP, CALLS, CAN_CONTROL, CLIP_CLOCK, CLIP_ITEMS, Call, CameraRequest, Codec, FsRefusal, GROUP_CHANNEL,
-    HEARTBEAT, HotspotEnd, LATE_HASH, MAX_PUNCH_ADDRESSES, MAX_SNAPSHOT, MESSAGES, MIRROR_STREAMS, Message,
-    MessagesRefusal, MirrorRequest, MirrorStarted, MirrorStop, NOTIFICATION_REPLIES, NOTIFICATION_SYNC, NetworkKind,
-    NotificationDigest, NotificationPosted, NotificationRemoved, NotificationSnapshot, PRESENTING, PhotoRefusal, Punch,
-    SCREEN_SHAPE, SHARE_OUTBOX, SHARING, STATUS_SIGNAL, STATUS_STORAGE, STATUS_TOGGLES, SYSTEM_CONTROL, ScreenShape,
-    Share, Sharing, Status, SystemCommand, SystemResult, TEXTS_MMS, TransferId, WIFI_DIRECT_JOIN,
+    HotspotEnd, LATE_HASH, MAX_PUNCH_ADDRESSES, MAX_SNAPSHOT, MESSAGES, MIRROR_STREAMS, Message, MessagesRefusal,
+    MirrorRequest, MirrorStarted, MirrorStop, NOTIFICATION_REPLIES, NOTIFICATION_SYNC, NetworkKind, NotificationDigest,
+    NotificationPosted, NotificationRemoved, NotificationSnapshot, PRESENTING, PhotoRefusal, Punch, SCREEN_SHAPE,
+    SHARE_OUTBOX, SHARING, STATUS_SIGNAL, STATUS_STORAGE, STATUS_TOGGLES, SYSTEM_CONTROL, ScreenShape, Share, Sharing,
+    Status, SystemCommand, SystemResult, TEXTS_MMS, TransferId, WIFI_DIRECT_JOIN,
 };
 use link_proto::session::Role;
 use tokio::sync::{mpsc, oneshot};
