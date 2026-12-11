@@ -333,12 +333,14 @@ async fn bottleneck(to: SocketAddr, bytes_per_second: u32) -> std::io::Result<So
             drop(queue.try_send(buf[..n].to_vec()));
         }
     });
+    // Each packet leaves at its own deadline, not one sleep after the last: a coarse timer (about 15 ms on Windows)
+    // rounds every short sleep up, which held the path at a quarter of its rate; a late deadline sends at once.
     tokio::spawn(async move {
+        let mut next = tokio::time::Instant::now();
         while let Some(packet) = queued.recv().await {
-            tokio::time::sleep(
-                Duration::from_secs(1) * u32::try_from(packet.len()).unwrap_or(u32::MAX) / bytes_per_second,
-            )
-            .await;
+            next = next.max(tokio::time::Instant::now())
+                + Duration::from_secs(1) * u32::try_from(packet.len()).unwrap_or(u32::MAX) / bytes_per_second;
+            tokio::time::sleep_until(next).await;
             drop(out.send(&packet).await);
         }
     });

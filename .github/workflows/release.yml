@@ -34,10 +34,16 @@ jobs:
           LINK_KEYSTORE_PASSWORD: ${{ secrets.LINK_KEYSTORE_PASSWORD }}
           LINK_KEY_ALIAS: ${{ secrets.LINK_KEY_ALIAS }}
         # The in-app updater compares versionName with the release tag; Android installs only a higher versionCode.
+        # v0.2.29 failed when Gradle could not fetch its Kotlin plugin; a fetch that fails is tried twice more.
         run: |
           v="${GITHUB_REF_NAME#v}"; IFS=. read -r major minor patch <<< "$v"
           export LINK_VERSION_NAME="$v" LINK_VERSION_CODE=$((major * 10000 + minor * 100 + patch))
-          ./gradlew -q :app:assembleRelease
+          for attempt in 1 2 3; do
+            ./gradlew -q :app:assembleRelease && break
+            [ "$attempt" -lt 3 ] || exit 1
+            echo "::warning::Gradle failed (attempt $attempt), trying again in 30 s"
+            sleep 30
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: android, path: apps/android/app/build/outputs/apk/release/*.apk }
 
@@ -47,8 +53,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with: { toolchain: stable }
+      # Without recommends: v0.2.29 pulled 203 MB (OpenCV, OpenMPI) for these headers and spent 48 min at 70 kB/s.
       - run: >
-          sudo apt-get update && sudo apt-get install -y protobuf-compiler pkg-config libdbus-1-dev libfuse3-dev libxkbcommon-dev libpipewire-0.3-dev
+          sudo apt-get update -o Acquire::Retries=3 && sudo apt-get install -y --no-install-recommends -o Acquire::Retries=3
+          protobuf-compiler pkg-config libdbus-1-dev libfuse3-dev libxkbcommon-dev libpipewire-0.3-dev
           libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgstreamer-plugins-bad1.0-dev
       - run: cargo build --release --locked -p link-daemon -p link-session -p link-mount
       # A tag builds its own version; a manual run builds 0~r<count>, which sorts below every tag.

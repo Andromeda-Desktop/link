@@ -14,6 +14,7 @@ permissions:
 
 jobs:
   window:
+    name: window (${{ matrix.distro }})
     strategy:
       fail-fast: false
       matrix:
@@ -36,7 +37,31 @@ jobs:
       - run: git config --global --add safe.directory "$PWD" && echo "PIN=$(cat dist/window/libdesk-commit)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { repository: Andromeda-Desktop/desktop, ref: "${{ env.PIN }}", path: desktop }
-      - run: dist/window/build.sh desktop stage
+      # libdesk is most of this build and changes only with the pin: meson compiles through ccache once it is installed.
+      # A tag's run reads main's cache; only main saves, so pull requests and tags never push it out.
+      - name: ccache
+        run: |
+          case ${{ matrix.distro }} in
+            ubuntu|debian) apt-get install -y -qq --no-install-recommends ccache zstd ;;
+            fedora) dnf install -y -q ccache tar zstd ;;
+            arch) pacman -S --noconfirm --needed ccache zstd ;;
+          esac
+          echo "CCACHE_DIR=$PWD/.ccache" >> "$GITHUB_ENV"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ccache-window-${{ matrix.distro }}-${{ github.run_id }}
+          restore-keys: ccache-window-${{ matrix.distro }}-
+      # A fixed build dir, not build.sh's temporary one, so each compile line, paths included, repeats between runs.
+      - env: { WINDOW_BUILD_DIR: build-window }
+        run: ccache --zero-stats && dist/window/build.sh desktop stage && ccache --show-stats
+      - if: github.ref == 'refs/heads/main'
+        run: ccache --max-size=400M --cleanup > /dev/null
+      - if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ccache-window-${{ matrix.distro }}-${{ github.run_id }}
       - run: "! ldd stage/usr/lib/andromeda-link/andromeda-link-app | grep 'not found'"
       # Same version rule as the deb, rpm and arch jobs: the window depends on andromeda-link of the same version.
       - run: |
@@ -125,8 +150,17 @@ jobs:
           git -C /tmp/stb-src checkout -q 31c1ad37456438565541f4919958214b6e762fb4
           mkdir -p /tmp/stb && cp /tmp/stb-src/*.h /tmp/stb/
       - run: DARWIN_SDK=$(xcrun --show-sdk-path) STB_INCLUDE=/tmp/stb desktop/tools/macos/deps.py
+      # Cargo's release builds of the agents, the updater and the fake phone are most of this job. build.sh keeps its
+      # cargo dir in build-mac/cargo, which rust-cache saves on main for the next push and the next tag.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            . -> build-mac/cargo
+            . -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # A bundle version is at most three numbers: a push build is 0.0.<commit count>.
-      - run: |
+      - env: { MAC_BUILD_DIR: build-mac }
+        run: |
           if [ "$GITHUB_REF_TYPE" = tag ]; then v=${GITHUB_REF_NAME#v}; else v="0.0.$(git rev-list --count HEAD)"; fi
           dist/macos/build.sh desktop out "$v"
           ditto -c -k --keepParent "out/Andromeda Link.app" out/Andromeda-Link-macos-arm64.zip
