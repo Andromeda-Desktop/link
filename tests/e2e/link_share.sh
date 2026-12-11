@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Link sessions and shares across two network namespaces joined by a veth pair, inside an unprivileged user namespace.
 # Proves: a present phone (keep-alive) shows connected on D-Bus and stays on the same connection through a 5 s black
-# hole; a black hole past the 90 s idle timeout ends the session on both sides, D-Bus Share then queues, and the phone
+# hole; the first use in a black hole shows the phone disconnected within seconds; a black hole past the 90 s idle
+# timeout ends the session on both sides, D-Bus Share then queues, and the phone
 # redials by itself once the path returns and gets the queued share once; a share queued before the first session
 # arrives when it connects; it also redials after a daemon restart; text and links travel both ways
 # (D-Bus Share to the phone's event output, the phone's shares to the D-Bus Received signal); an oversized text and
@@ -127,8 +128,11 @@ link Share "$ID" text "'after a short drop'" > /dev/null || fail "session did no
 record '{"step":"survives-short-drop","seconds":5}'
 
 blackhole
-# D-Bus shows the phone disconnected once its heartbeats are late; the session itself ends on the idle timer, which
-# restarts on the first ping after the last packet: 90 s IDLE_TIMEOUT + 30 s KEEP_ALIVE, plus margin.
+# A modern peer is probed on demand, not on a timer: the first use after the path goes quiet sends one probe, and
+# D-Bus shows the phone disconnected once that probe goes unanswered (DEMAND_RECENT + DEMAND_TIMEOUT, about 4 s).
+# The session itself ends on the idle timer, which restarts on the first ping after the last packet: 90 s
+# IDLE_TIMEOUT + 30 s KEEP_ALIVE, plus margin.
+link Ping "'$ID'" "''" > /dev/null || fail "Ping at the start of the black hole"
 wait_for 10 "desktop still shows the phone connected in a black hole" disconnected
 wait_for 130 "phone never noticed the black hole" eval '[[ $(events disconnected) == 1 ]]'
 link Share "$ID" text "'into the void'" > /dev/null || fail "Share during the black hole was not queued"

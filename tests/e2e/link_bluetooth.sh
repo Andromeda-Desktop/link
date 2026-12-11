@@ -156,8 +156,10 @@ if [[ ${LINK_BT:-l2cap} == l2cap ]]; then
   grep '"event":"connected"' "$OUT/hold.jsonl" | tail -1 | grep -q '"via":"last-known"' || fail "the move back is not on IP"
   link Share "$ID" text "'off the standby link'" > /dev/null || fail "Share after the move back"
   wait_for 5 "the phone missed the share after the move back" grep -q '"text":"off the standby link"' "$OUT/hold.jsonl"
-  # A path that goes quiet while the phone still reports Wi-Fi: the overdue heartbeat moves the session.
+  # A path that goes quiet while the phone still reports Wi-Fi: the first use sends an on-demand probe, and the
+  # overdue answer moves the session.
   blackhole
+  say "ping"
   wait_for 20 "an overdue heartbeat did not move the session to its standby link" eval '[[ $(events connected) == 5 ]]'
   grep -q "heartbeat is overdue; moving the session to its standby" "$OUT/hold.log" || fail "the move was not for the heartbeat"
   link Share "$ID" text "'after the heartbeat move'" > /dev/null || fail "Share after the heartbeat move"
