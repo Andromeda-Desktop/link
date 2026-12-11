@@ -21,7 +21,7 @@ jobs:
       - run: rustup target add x86_64-pc-windows-gnullvm && rustup component add clippy
       # Only main saves, so a pull request's run never pushes main's cache out of the repo's 10 GiB.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with: { key: cross, save-if: "${{ github.ref == 'refs/heads/main' }}" }
+        with: { key: cross, save-if: "${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/try-cache') }}" }
       - run: tools/win-check.sh
 
   test:
@@ -40,5 +40,5 @@ jobs:
           7z x -bd -o"$RUNNER_TEMP/protoc" protoc.zip
           echo "PROTOC=$RUNNER_TEMP/protoc/bin/protoc.exe" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with: { save-if: "${{ github.ref == 'refs/heads/main' }}" }
+        with: { save-if: "${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/try-cache') }}" }
       - run: cargo test --locked $(tools/win-check.sh --list | sed 's/^/-p /')

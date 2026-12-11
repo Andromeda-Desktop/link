@@ -55,9 +55,9 @@ jobs:
       # A fixed build dir, not build.sh's temporary one, so each compile line, paths included, repeats between runs.
       - env: { WINDOW_BUILD_DIR: build-window }
         run: ccache --zero-stats && dist/window/build.sh desktop stage && ccache --show-stats
-      - if: github.ref == 'refs/heads/main'
+      - if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/try-cache')
         run: ccache --max-size=400M --cleanup > /dev/null
-      - if: github.ref == 'refs/heads/main'
+      - if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/try-cache')
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ccache
@@ -157,7 +157,7 @@ jobs:
           workspaces: |
             . -> build-mac/cargo
             . -> target
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/try-cache') }}
       # A bundle version is at most three numbers: a push build is 0.0.<commit count>.
       - env: { MAC_BUILD_DIR: build-mac }
         run: |
