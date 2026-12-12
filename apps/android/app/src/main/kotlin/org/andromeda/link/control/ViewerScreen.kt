@@ -3,6 +3,7 @@ package org.andromeda.link.control
 import android.app.Activity
 import android.graphics.SurfaceTexture
 import android.os.SystemClock
+import android.util.Log
 import android.view.Surface
 import android.view.TextureView
 import androidx.activity.compose.BackHandler
@@ -94,6 +95,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -270,6 +272,11 @@ fun ViewerScreen(
                 if (target.take()) {
                     try {
                         play(stream, target.surface) { muted }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.e("Viewer", "play", e)
+                        viewModel.playFailed(stream)
                     } finally {
                         target.drop()
                     }
@@ -646,7 +653,8 @@ private fun Picture(
                 if (ended == null) {
                     Text(stringResource(R.string.viewer_waiting, deskName), t.body, color = s.label2, align = TextAlign.Center)
                 } else {
-                    Text(stringResource(R.string.viewer_stopped, deskName), t.body, color = s.label2, align = TextAlign.Center)
+                    val title = if (ended.playFailed) R.string.viewer_play_failed else R.string.viewer_stopped
+                    Text(stringResource(title, deskName), t.body, color = s.label2, align = TextAlign.Center)
                     val why = ended.failure?.text(LocalResources.current) ?: ended.reason?.ifEmpty { null }
                     if (why != null) Text(why, t.footnote, color = s.label3, align = TextAlign.Center)
                 }

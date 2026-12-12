@@ -38,10 +38,14 @@ sealed interface ViewerPhase {
         val stream: RemoteEvent.Stream,
     ) : ViewerPhase
 
-    /** The desktop ended or refused it (`reason`), or it never opened (`failure`); the viewer only offers to go back. */
+    /**
+     * The desktop ended or refused it (`reason`), it never opened (`failure`), or this phone could not play it
+     * (`playFailed`); the viewer only offers to go back.
+     */
     data class Ended(
         val reason: String?,
         val failure: LinkFailure? = null,
+        val playFailed: Boolean = false,
     ) : ViewerPhase
 }
 
@@ -96,6 +100,13 @@ class ViewerViewModel(
     fun select(source: Int) {
         if (source == _state.value.current) return
         viewModelScope.launch { repository.startRemote(desktopId, source) }
+    }
+
+    /** This phone could not play [stream]: it ends, unless another stream has replaced it. */
+    fun playFailed(stream: RemoteEvent.Stream) {
+        viewModelScope.launch {
+            if (_state.value.stream === stream) enter(ViewerPhase.Ended(null, playFailed = true))
+        }
     }
 
     fun toggleMute() = _state.update { it.copy(muted = !it.muted) }

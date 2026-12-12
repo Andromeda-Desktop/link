@@ -330,6 +330,7 @@
     <string name="viewer_more">Touch, sound, end</string>
     <string name="viewer_waiting">Waiting for the picture from %1$s</string>
     <string name="viewer_stopped">%1$s stopped sharing the screen</string>
+    <string name="viewer_play_failed">This phone could not keep playing %1$s\'s screen</string>
     <string name="viewer_off_pad">%1$s lets this phone watch, not click. Turn on \"Allow input\" in Link on the desktop.</string>
     <string name="viewer_grab">Lift: right click · Move: drag</string>
     <string name="viewer_end">End</string>

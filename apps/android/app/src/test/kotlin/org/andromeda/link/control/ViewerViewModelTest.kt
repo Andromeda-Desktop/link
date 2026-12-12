@@ -83,9 +83,12 @@ class ViewerViewModelTest {
         var open = false
         var leaves = 0
         var refused = false
+        var failed: RemoteEvent.Stream? = null
+        var before = viewer.state.value
+        val shownStreams = mutableListOf<RemoteEvent.Stream>()
         advanceUntilIdle()
         repeat(40) { step ->
-            val action = random.nextInt(6)
+            val action = random.nextInt(7)
             when (action) {
                 0 -> {
                     if (!open) refused = random.nextInt(4) == 0
@@ -104,11 +107,21 @@ class ViewerViewModelTest {
                 }
                 3 -> screens.remote.tryEmit(RemoteEvent.Stopped(DESKTOP, "ended"))
                 4 -> screens.remote.tryEmit(RemoteEvent.Started(DESKTOP, listOf(RemoteSource("screen", false)), 0))
-                else -> screens.remote.tryEmit(RemoteEvent.Stream("other", 1, 1, Video()))
+                5 -> screens.remote.tryEmit(RemoteEvent.Stream("other", 1, 1, Video()))
+                else -> {
+                    before = viewer.state.value
+                    failed = if (random.nextBoolean()) before.stream else shownStreams.randomOrNull(random)
+                    failed?.let(viewer::playFailed)
+                }
             }
             advanceUntilIdle()
             val at = "seed $seed step $step action $action"
             val state = viewer.state.value
+            if (action == 6 && failed != null) {
+                val ends = failed === before.stream
+                assertEquals(at, if (ends) ViewerPhase.Ended(null, playFailed = true) else before.phase, state.phase)
+            }
+            state.stream?.let(shownStreams::add)
             val shown = state.stream?.video
             if (!open) assertEquals(at, ViewerPhase.Waiting, state.phase)
             if (shown != null) assertFalse(at, (shown as Video).stopped)
