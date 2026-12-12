@@ -118,14 +118,70 @@ class GalaxyView(
 
     // Debug builds: `adb shell am broadcast -a org.andromeda.link.GALAXY_BENCH` runs one scripted motion (turn, zoom in
     // through two infinite-zoom loops, zoom out, fly home; in the overview it only turns) and logs its frame times;
-    // `--ez frames true` logs only the frame count.
+    // `--ez frames true` logs only the frame count. `--es motion showcase` instead starts close on the galaxy and pulls
+    // out to the home view while it keeps turning, then eases the turn out (`--ef yaw` rad/s, `--ef close` x home
+    // distance, `--ef hold`, `--ef pull` and `--ef coast` s) and logs its frame times.
     private val benchReceiver =
         object : BroadcastReceiver() {
             override fun onReceive(
                 c: Context,
                 i: Intent,
-            ) = if (i.getBooleanExtra("frames", false)) Log.i(TAG, "frames=$frames").let {} else runBench()
+            ) = when {
+                i.getBooleanExtra("frames", false) -> Log.i(TAG, "frames=$frames").let {}
+                i.getStringExtra("motion") == "showcase" ->
+                    runShowcase(
+                        i.getFloatExtra("yaw", .6f).toDouble(),
+                        i.getFloatExtra("close", .3f).toDouble(),
+                        i.getFloatExtra("hold", 1f).toDouble(),
+                        i.getFloatExtra("pull", 3f).toDouble(),
+                        i.getFloatExtra("coast", 4f).toDouble(),
+                    )
+                else -> runBench()
+            }
         }
+
+    private fun runShowcase(
+        yawRate: Double,
+        close: Double,
+        hold: Double,
+        pull: Double,
+        coast: Double,
+    ) {
+        if (synchronized(lock) { mode } != Mode.Home) return
+        stopMotion()
+        gl.post { bench = mutableListOf() }
+        val start = SystemClock.uptimeMillis()
+        var last = start
+        val step =
+            object : Choreographer.FrameCallback {
+                override fun doFrame(now: Long) {
+                    val ms = now / 1_000_000
+                    val t = (ms - start) / 1000.0
+                    val dt = ((ms - last) / 1000.0).coerceIn(0.0, .1)
+                    last = ms
+                    val k = ((t - hold) / pull).coerceIn(0.0, 1.0)
+                    val e = if (k < .5) 4 * k * k * k else 1 - (-2 * k + 2).pow(3) / 2
+                    val c = ((t - hold - pull) / coast).coerceIn(0.0, 1.0)
+                    synchronized(lock) {
+                        val h = homeCam()
+                        cam = Cam(h.t, cam.yaw + yawRate * (1 - c) * (1 - c) * dt, h.pitch, h.dist * exp(ln(close) * (1 - e)), h.sh)
+                    }
+                    requestRender(motion = true)
+                    if (c < 1) {
+                        Choreographer.getInstance().postFrameCallback(this)
+                    } else {
+                        gl.post {
+                            val b = bench.orEmpty().sorted()
+                            bench = null
+                            if (b.isNotEmpty()) {
+                                Log.i(TAG, "showcase n=${b.size} median=${b[b.size / 2]} p90=${b[b.size * 9 / 10]} max=${b.last()}")
+                            }
+                        }
+                    }
+                }
+            }
+        Choreographer.getInstance().postFrameCallback(step)
+    }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
