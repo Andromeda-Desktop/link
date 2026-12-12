@@ -48,6 +48,9 @@ test('link_model', executable('link_model_test', 'tests/link_model_test.cpp', li
   include_directories: include_directories('src'), cpp_args: _warnings + [_translations],
   override_options: ['optimization=2']))
 
+test('sky_spin', executable('sky_spin_test', 'tests/sky_spin_test.cpp',
+  include_directories: include_directories('src'), cpp_args: _warnings))
+
 test('link_bus', executable('link_bus_test', 'tests/link_bus_test.cpp', 'src/link_bus.cpp', dependencies: [_desk, _ffi],
   include_directories: include_directories('src'), cpp_args: _warnings))
 

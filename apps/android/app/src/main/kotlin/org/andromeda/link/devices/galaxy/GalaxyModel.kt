@@ -413,3 +413,21 @@ private val HALPHA = doubleArrayOf(1.0, .25, .42)
 private val YOUNG = doubleArrayOf(.75, .85, 1.0)
 private val BLACK = doubleArrayOf(0.0, 0.0, 0.0)
 private val GLOBULAR = doubleArrayOf(1.0, .88, .72)
+
+/** The coast after a drag: the turn speed (rad/s) is times exp(-dt / COAST_TAU_S) over any dt; desktop sky_spin.h turns alike. */
+const val COAST_TAU_S = .85
+
+/** The coast ends below this speed, rad/s (2e-5 rad per 60 Hz frame). */
+const val COAST_MIN_PER_S = 2e-5 * 60
+
+/** The speed left after [dt] seconds from [speed]. */
+fun coastSpeed(
+    speed: Double,
+    dt: Double,
+): Double = speed * exp(-dt / COAST_TAU_S)
+
+/** The angle turned in [dt] seconds from [speed] (rad/s). */
+fun coastTurn(
+    speed: Double,
+    dt: Double,
+): Double = speed * COAST_TAU_S * (1 - exp(-dt / COAST_TAU_S))

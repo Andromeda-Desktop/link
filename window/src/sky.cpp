@@ -1,5 +1,7 @@
 #include "sky.h"
 
+#include "sky_spin.h"
+
 #include "app/app_window.h"
 #include "core/blocking_pool.h"
 #include "design_tokens.h"
@@ -37,11 +39,6 @@ namespace linkapp {
     constexpr float kZoomStep = 0.1F;
     constexpr float kDistMin = 1.6F;
     constexpr float kDistMax = 6.0F;
-    // After a drag the turn keeps its speed, times kSpinDecay per 60 Hz frame, until it is below kSpinMin rad per frame
-    // (GalaxyView.kt SPIN_DECAY, SPIN_MIN).
-    constexpr float kFrameMs = 1000.0F / 60.0F;
-    constexpr float kSpinDecay = 0.93F;
-    constexpr float kSpinMin = 2e-5F;
     // A drag that rests this long before its release does not spin (as ScrollView's fling).
     constexpr std::chrono::milliseconds kSpinRest{80};
     // A star this close above the sky's bottom hides its leader (the sheet covers it).
@@ -289,24 +286,22 @@ namespace linkapp {
       return;
     }
     const bool moving = m_hand == Hand::Drag && std::chrono::steady_clock::now() - m_movedAt < kSpinRest
-                        && (std::abs(m_turnPerMs[0]) + std::abs(m_turnPerMs[1])) * kFrameMs > kSpinMin && motionAllowed();
+                        && std::abs(m_turnPerMs[0]) + std::abs(m_turnPerMs[1]) > spin::kMinPerMs && motionAllowed();
     m_hand = moving ? Hand::Spin : Hand::Idle;
     if (moving) spin();
   }
 
-  // The turn left after f frames of decay d is v (1 - d^f) / (1 - d); it ends when v d^f is below kSpinMin.
+  // The timer runs in ms since the release, until the speed is below spin::kMinPerMs.
   void Sky::spin() {
-    const float v = (std::abs(m_turnPerMs[0]) + std::abs(m_turnPerMs[1])) * kFrameMs;
-    const float frames = std::log(kSpinMin / v) / std::log(kSpinDecay);
-    const std::array<float, 2> perFrame{m_turnPerMs[0] * kFrameMs, m_turnPerMs[1] * kFrameMs};
+    const float ms = spin::stopMs(std::abs(m_turnPerMs[0]) + std::abs(m_turnPerMs[1]));
+    const std::array<float, 2> perMs = m_turnPerMs;
     const float startYaw = m_yaw;
     const float startPitch = m_pitch;
     m_window.animations().animateTimer(
-        0.0F, frames, frames * kFrameMs, Easing::Linear,
-        [this, perFrame, startYaw, startPitch](float f) {
-          const float carried = (1.0F - std::pow(kSpinDecay, f)) / (1.0F - kSpinDecay);
-          m_yaw = startYaw + perFrame[0] * carried;
-          m_pitch = std::clamp(kHero.pitch + startPitch + perFrame[1] * carried, kPitchMin, kPitchMax) - kHero.pitch;
+        0.0F, ms, ms, Easing::Linear,
+        [this, perMs, startYaw, startPitch](float t) {
+          m_yaw = startYaw + spin::turnAfter(perMs[0], t);
+          m_pitch = std::clamp(kHero.pitch + startPitch + spin::turnAfter(perMs[1], t), kPitchMin, kPitchMax) - kHero.pitch;
           applyCamera();
         },
         [this] { m_hand = Hand::Idle; }, &m_hand);

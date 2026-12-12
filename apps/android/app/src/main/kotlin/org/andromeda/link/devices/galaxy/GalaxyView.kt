@@ -253,9 +253,11 @@ class GalaxyView(
 
     // ---- gestures (main thread) ----
 
+    /** The finger moved by [dx], [dy] px in [dtMs] ms since the previous pan step. */
     fun orbit(
         dx: Float,
         dy: Float,
+        dtMs: Long,
     ) {
         if (mode != Mode.Home) return
         stopMotion()
@@ -265,8 +267,9 @@ class GalaxyView(
             cam.yaw += ky
             cam.pitch = (cam.pitch + kp).coerceIn(-PITCH_MAX, PITCH_MAX)
         }
-        velYaw = ky
-        velPitch = kp
+        val dt = max(dtMs, 1L) / 1000.0
+        velYaw = ky / dt
+        velPitch = kp / dt
         requestRender(motion = true)
     }
 
@@ -283,7 +286,7 @@ class GalaxyView(
 
     /** Lets the last drag speed carry the turn on and slow down. */
     fun release() {
-        if (abs(velYaw) + abs(velPitch) > SPIN_MIN) startMotion()
+        if (abs(velYaw) + abs(velPitch) > COAST_MIN_PER_S) startMotion()
     }
 
     /** [ids] in a stable order; a new [selected] outside a fly-in moves the origin to it at once. */
@@ -432,8 +435,12 @@ class GalaxyView(
     private var velPitch = 0.0
     private var tween: Tween? = null
     private var moving = false
+
+    /** The frame time of the last tick of a running motion, ns; 0 before the first tick. */
+    private var lastFrame = 0L
     private val tick: Choreographer.FrameCallback =
         Choreographer.FrameCallback { now ->
+            val dt = if (lastFrame == 0L) 0.0 else max(0L, now - lastFrame) / 1e9
             var busy = false
             synchronized(lock) {
                 val tw = tween
@@ -462,14 +469,15 @@ class GalaxyView(
                     } else {
                         busy = true
                     }
-                } else if (abs(velYaw) + abs(velPitch) > SPIN_MIN) {
-                    cam.yaw += velYaw
-                    cam.pitch = (cam.pitch + velPitch).coerceIn(-PITCH_MAX, PITCH_MAX)
-                    velYaw *= SPIN_DECAY
-                    velPitch *= SPIN_DECAY
+                } else if (abs(velYaw) + abs(velPitch) > COAST_MIN_PER_S) {
+                    cam.yaw += coastTurn(velYaw, dt)
+                    cam.pitch = (cam.pitch + coastTurn(velPitch, dt)).coerceIn(-PITCH_MAX, PITCH_MAX)
+                    velYaw = coastSpeed(velYaw, dt)
+                    velPitch = coastSpeed(velPitch, dt)
                     busy = true
                 }
             }
+            lastFrame = if (busy) now else 0L
             spots?.let { onOverview(it) }
             spots = null
             requestRender(motion = busy)
@@ -487,6 +495,7 @@ class GalaxyView(
         tween = null
         if (moving) Choreographer.getInstance().removeFrameCallback(tick)
         moving = false
+        lastFrame = 0L
     }
 
     // ---- camera (call under lock) ----
@@ -1217,8 +1226,6 @@ class GalaxyView(
         const val TURN_YAW = .006
         const val TURN_PITCH = .005
         const val PITCH_MAX = 1.4
-        const val SPIN_MIN = 2e-5
-        const val SPIN_DECAY = .93
         const val FLY_MS = 1000.0
         const val DIST_MIN = 1e-5
 

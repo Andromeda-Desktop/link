@@ -154,7 +154,8 @@ fun Modifier.galaxyGestures(control: GalaxyControl): Modifier =
                         moved += pan.getDistance()
                         if (!active && moved > viewConfiguration.touchSlop) active = true
                         if (active) {
-                            view?.orbit(pan.x, pan.y)
+                            val finger = event.changes.first { it.pressed }
+                            view?.orbit(pan.x, pan.y, finger.uptimeMillis - finger.previousUptimeMillis)
                             event.changes.forEach { it.consume() }
                         }
                     }
