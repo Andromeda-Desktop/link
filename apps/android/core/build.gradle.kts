@@ -88,4 +88,6 @@ tasks.matching { it.name.startsWith("runKtlint") }.configureEach { mustRunAfter(
 dependencies {
     api(libs.kotlinx.coroutines.android)
     implementation("${libs.jna.get()}@aar")
+    testImplementation(libs.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
 }
