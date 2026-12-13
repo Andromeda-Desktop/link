@@ -129,7 +129,7 @@ class LinkRepository(
     private var client: LinkClient? = null
     private val presenceLock = Mutex()
     private var present = false
-    private val multicast = WifiMulticast(context.applicationContext)
+    private val multicast = WifiMulticast(context.applicationContext, scope)
     private val _desktops = MutableStateFlow<List<Desktop>>(emptyList())
 
     private val pausedPrefs = context.getSharedPreferences("paused-desktops", Context.MODE_PRIVATE)
@@ -971,6 +971,7 @@ class LinkRepository(
 /** Only live native mDNS browses hold a reference; Android receives multicast while any one of them is active. */
 private class WifiMulticast(
     context: Context,
+    scope: CoroutineScope,
 ) : PhoneMulticast {
     private val lock by lazy {
         context
@@ -978,14 +979,17 @@ private class WifiMulticast(
             ?.createMulticastLock("andromeda-link")
             ?.apply { setReferenceCounted(false) }
     }
-    private var references = 0
 
-    @Synchronized
-    override fun acquire(): Boolean {
+    private val reception = MulticastReception(scope, ::acquireLock, ::releaseLock)
+
+    override fun acquire(): Boolean = reception.acquire()
+
+    override fun release() = reception.release()
+
+    private fun acquireLock(): Boolean {
         return try {
             val wifiLock = lock ?: return false
-            if (references == 0 && !wifiLock.isHeld) wifiLock.acquire()
-            references++
+            if (!wifiLock.isHeld) wifiLock.acquire()
             true
         } catch (error: RuntimeException) {
             Log.w("link", "Could not enable multicast reception", error)
@@ -993,15 +997,14 @@ private class WifiMulticast(
         }
     }
 
-    @Synchronized
-    override fun release() {
-        if (references == 0) return
-        references--
-        if (references != 0) return
-        try {
-            lock?.release()
+    private fun releaseLock(): Boolean {
+        return try {
+            val wifiLock = lock ?: return true
+            if (wifiLock.isHeld) wifiLock.release()
+            !wifiLock.isHeld
         } catch (error: RuntimeException) {
             Log.w("link", "Could not release multicast reception", error)
+            false
         }
     }
 }
