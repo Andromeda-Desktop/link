@@ -6,7 +6,7 @@ use std::os::unix::net::UnixStream;
 
 use anyhow::Context as _;
 use futures_util::StreamExt;
-use reis::event::{Device, DeviceCapability, EiEvent};
+use reis::event::{Device, DeviceCapability, EiEvent, Region};
 use reis::{ei, tokio::EiConvertEventStream};
 use xkbcommon::xkb;
 
@@ -110,8 +110,12 @@ impl Ei {
                 self.on::<ei::Pointer>(|pointer| pointer.motion_relative(dx as f32, dy as f32));
             }
             Action::Point(point) => {
-                let (x, y, width, height) = point.rect;
-                let (x, y) = (f64::from(x) + point.x * f64::from(width), f64::from(y) + point.y * f64::from(height));
+                let regions = self
+                    .devices
+                    .iter()
+                    .filter(|device| device.interface::<ei::PointerAbsolute>().is_some())
+                    .flat_map(Device::regions);
+                let (x, y) = place(&point, regions);
                 #[expect(clippy::cast_possible_truncation, reason = "libei takes f32 pixels")]
                 self.on::<ei::PointerAbsolute>(|pointer| pointer.motion_absolute(x as f32, y as f32));
             }
@@ -196,8 +200,50 @@ impl Ei {
     }
 }
 
+/// Where `point` lands in absolute pointer coordinates. The region whose `mapping_id` names the shown output wins:
+/// a server may use another space than the portal's layout (Andromeda uses Xwayland's, which starts at 0).
+fn place<'a>(point: &super::Point, mut regions: impl Iterator<Item = &'a Region>) -> (f64, f64) {
+    let region =
+        point.output.as_deref().and_then(|output| regions.find(|region| region.mapping_id.as_deref() == Some(output)));
+    let (x, y, width, height) = region.map_or_else(
+        || {
+            let (x, y, width, height) = point.rect;
+            (f64::from(x), f64::from(y), f64::from(width), f64::from(height))
+        },
+        |region| (f64::from(region.x), f64::from(region.y), f64::from(region.width), f64::from(region.height)),
+    );
+    (x + point.x * width, y + point.y * height)
+}
+
 /// `CLOCK_MONOTONIC` in microseconds, the clock libei's frame timestamps use.
 fn monotonic_micros() -> u64 {
     let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
     u64::try_from(now.tv_sec).unwrap_or(0) * 1_000_000 + u64::try_from(now.tv_nsec).unwrap_or(0) / 1000
+}
+
+#[cfg(test)]
+mod tests {
+    use reis::event::Region;
+
+    use super::{super::Point, place};
+
+    fn region(name: &str, x: u32, width: u32, height: u32) -> Region {
+        Region { x, y: 0, width, height, scale: 1.0, mapping_id: Some(name.to_owned()) }
+    }
+
+    fn point(output: &str, rect: (i32, i32, i32, i32), x: f64, y: f64) -> Point {
+        Point { output: Some(output.to_owned()), rect, x, y }
+    }
+
+    #[test]
+    fn a_point_lands_in_the_region_of_its_output_not_at_its_layout_position() {
+        // The layout starts at x 1920, and the server's regions start at 0.
+        let regions = [region("DP-2", 0, 2560, 1440), region("eDP-1", 2560, 1920, 1080)];
+        let on_monitor = point("DP-2", (1920, 0, 2560, 1440), 0.5, 0.5);
+        assert_eq!(place(&on_monitor, regions.iter()), (1280.0, 720.0));
+        let on_panel = point("eDP-1", (4480, 0, 1920, 1080), 0.5, 0.5);
+        assert_eq!(place(&on_panel, regions.iter()), (3520.0, 540.0));
+        let unnamed = point("HDMI-A-1", (100, 0, 1000, 500), 0.5, 0.5);
+        assert_eq!(place(&unnamed, regions.iter()), (600.0, 250.0));
+    }
 }
