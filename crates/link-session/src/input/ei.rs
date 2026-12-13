@@ -70,7 +70,9 @@ impl Ei {
         let event = self.events.next().await.context("the EIS server closed the connection")??;
         match event {
             EiEvent::SeatAdded(added) => {
+                // The screen view points absolutely; the trackpad moves relatively.
                 let wanted = DeviceCapability::Pointer
+                    | DeviceCapability::PointerAbsolute
                     | DeviceCapability::Keyboard
                     | DeviceCapability::Button
                     | DeviceCapability::Scroll
