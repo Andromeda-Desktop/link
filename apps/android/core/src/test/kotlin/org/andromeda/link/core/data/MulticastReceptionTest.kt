@@ -38,73 +38,77 @@ class MulticastReceptionTest {
     }
 
     @Test
-    fun lastDepartureRetriesWithoutWaitingForAnotherScan() = runTest {
-        val lock = Lock()
-        val reception = MulticastReception(this, lock::acquire, lock::release)
+    fun lastDepartureRetriesWithoutWaitingForAnotherScan() =
+        runTest {
+            val lock = Lock()
+            val reception = MulticastReception(this, lock::acquire, lock::release)
 
-        assertTrue(reception.acquire())
-        lock.failures = 1
-        reception.release()
-        assertTrue(lock.held)
-        assertEquals(1, lock.releases)
+            assertTrue(reception.acquire())
+            lock.failures = 1
+            reception.release()
+            assertTrue(lock.held)
+            assertEquals(1, lock.releases)
 
-        advanceUntilIdle()
-        assertFalse(lock.held)
-        assertEquals(2, lock.releases)
-    }
-
-    @Test
-    fun newOverlappingScansCancelTheStaleRetry() = runTest {
-        val lock = Lock()
-        val reception = MulticastReception(this, lock::acquire, lock::release)
-
-        assertTrue(reception.acquire())
-        lock.failures = 1
-        reception.release()
-        runCurrent()
-        advanceTimeBy(100)
-        assertTrue(reception.acquire())
-        assertTrue(reception.acquire())
-
-        advanceTimeBy(10_000)
-        assertTrue(lock.held)
-        assertEquals(1, lock.acquisitions)
-        assertEquals(1, lock.releases)
-        reception.release()
-        assertTrue(lock.held)
-        reception.release()
-        assertFalse(lock.held)
-        assertEquals(2, lock.releases)
-    }
+            advanceUntilIdle()
+            assertFalse(lock.held)
+            assertEquals(2, lock.releases)
+        }
 
     @Test
-    fun persistentFailureDoesNotCreateBackgroundPolling() = runTest {
-        val lock = Lock()
-        val reception = MulticastReception(this, lock::acquire, lock::release)
+    fun newOverlappingScansCancelTheStaleRetry() =
+        runTest {
+            val lock = Lock()
+            val reception = MulticastReception(this, lock::acquire, lock::release)
 
-        assertTrue(reception.acquire())
-        lock.failures = 10
-        reception.release()
-        advanceUntilIdle()
-        assertEquals(4, lock.releases)
+            assertTrue(reception.acquire())
+            lock.failures = 1
+            reception.release()
+            runCurrent()
+            advanceTimeBy(100)
+            assertTrue(reception.acquire())
+            assertTrue(reception.acquire())
 
-        advanceTimeBy(60_000)
-        reception.release()
-        assertEquals(4, lock.releases)
-
-        lock.failures = 0
-        assertTrue(reception.acquire())
-        reception.release()
-        assertFalse(lock.held)
-    }
+            advanceTimeBy(10_000)
+            assertTrue(lock.held)
+            assertEquals(1, lock.acquisitions)
+            assertEquals(1, lock.releases)
+            reception.release()
+            assertTrue(lock.held)
+            reception.release()
+            assertFalse(lock.held)
+            assertEquals(2, lock.releases)
+        }
 
     @Test
-    fun unavailablePlatformDoesNotCreateAReference() = runTest {
-        val lock = Lock().apply { available = false }
-        val reception = MulticastReception(this, lock::acquire, lock::release)
-        assertFalse(reception.acquire())
-        reception.release()
-        advanceUntilIdle()
-        assertEquals(0, lock.releases)
-    }
+    fun persistentFailureDoesNotCreateBackgroundPolling() =
+        runTest {
+            val lock = Lock()
+            val reception = MulticastReception(this, lock::acquire, lock::release)
+
+            assertTrue(reception.acquire())
+            lock.failures = 10
+            reception.release()
+            advanceUntilIdle()
+            assertEquals(4, lock.releases)
+
+            advanceTimeBy(60_000)
+            reception.release()
+            assertEquals(4, lock.releases)
+
+            lock.failures = 0
+            assertTrue(reception.acquire())
+            reception.release()
+            assertFalse(lock.held)
+        }
+
+    @Test
+    fun unavailablePlatformDoesNotCreateAReference() =
+        runTest {
+            val lock = Lock().apply { available = false }
+            val reception = MulticastReception(this, lock::acquire, lock::release)
+            assertFalse(reception.acquire())
+            reception.release()
+            advanceUntilIdle()
+            assertEquals(0, lock.releases)
+        }
 }

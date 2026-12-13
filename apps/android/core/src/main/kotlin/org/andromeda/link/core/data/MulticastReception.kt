@@ -33,23 +33,24 @@ internal class MulticastReception(
         if (releaseLock()) {
             clearRetry()
         } else if (retry == null) {
-            retry = scope.launch {
-                val self = coroutineContext[Job]
-                for (delayMs in releaseRetryDelaysMs) {
-                    delay(delayMs)
-                    synchronized(this@MulticastReception) {
-                        // A scan may have reused the lock and cancelled this retry while it waited for the monitor.
-                        if (retry !== self || scans != 0) return@launch
-                        if (releaseLock()) {
-                            retry = null
-                            return@launch
+            retry =
+                scope.launch {
+                    val self = coroutineContext[Job]
+                    for (delayMs in releaseRetryDelaysMs) {
+                        delay(delayMs)
+                        synchronized(this@MulticastReception) {
+                            // A scan may have reused the lock and cancelled this retry while it waited for the monitor.
+                            if (retry !== self || scans != 0) return@launch
+                            if (releaseLock()) {
+                                retry = null
+                                return@launch
+                            }
                         }
                     }
+                    synchronized(this@MulticastReception) {
+                        if (retry === self) retry = null
+                    }
                 }
-                synchronized(this@MulticastReception) {
-                    if (retry === self) retry = null
-                }
-            }
         }
     }
 
