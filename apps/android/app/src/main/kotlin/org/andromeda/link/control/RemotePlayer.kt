@@ -10,6 +10,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -62,17 +64,25 @@ suspend fun play(
             shown.cancel()
         }
     } finally {
-        codec.stop()
+        // A codec in its error state throws from stop(); release() still frees it, and the first error stays the thrown one.
+        try {
+            codec.stop()
+        } catch (e: IllegalStateException) {
+            Log.w(TAG, "stop", e)
+        }
         codec.release()
     }
 }
 
-private fun decode(
+private suspend fun decode(
     codec: MediaCodec,
     unit: RemoteUnit,
 ) {
     var index = codec.dequeueInputBuffer(INPUT_WAIT_US)
-    while (index < 0) index = codec.dequeueInputBuffer(INPUT_WAIT_US)
+    while (index < 0) {
+        currentCoroutineContext().ensureActive()
+        index = codec.dequeueInputBuffer(INPUT_WAIT_US)
+    }
     codec.getInputBuffer(index)?.apply {
         clear()
         put(unit.data)
