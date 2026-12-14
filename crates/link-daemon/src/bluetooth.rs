@@ -206,7 +206,10 @@ pub struct Accept {
 
 impl Accept {
     /// Whether to accept at `now`, and when that answer next changes by itself.
-    #[cfg_attr(not(target_os = "linux"), expect(dead_code, reason = "only BlueZ refuses unbonded devices"))]
+    #[cfg_attr(
+        all(not(target_os = "linux"), not(test)),
+        expect(dead_code, reason = "only BlueZ refuses unbonded devices")
+    )]
     fn at(self, now: Instant) -> (bool, Option<Instant>) {
         let window = self.until.filter(|until| now < *until);
         (self.paired || window.is_some(), window.filter(|_| !self.paired))
