@@ -398,6 +398,77 @@ namespace {
            "phone B's page fills the grid", 0, 0);
   }
 
+  void photosAsk() {
+    using L = Photos::Load;
+    using N = Photos::OffNote;
+    const auto toOff = [](Photos& p, const std::string& dev) {
+      const auto a = p.startLoad(dev);
+      expect(a.has_value() && p.failed(a->serial, L::Off), "load fails to Off", 0, 0);
+      expect(p.load() == L::Off && p.offNote() == N::None, "Off starts with no note", 0, 0);
+    };
+
+    // Off -> Asking -> Ask again from Asking -> SharingAnswered(true) -> reloads -> Ready.
+    Photos p;
+    expect(!p.startAsk().has_value(), "cannot ask before Off", 0, 0);
+    toOff(p, "A");
+    const auto ask1 = p.startAsk();
+    expect(ask1.has_value() && p.load() == L::Asking && p.offNote() == N::None, "Off -> Asking", 0, 0);
+    const auto askAgain = p.startAsk();
+    expect(askAgain.has_value() && *askAgain != *ask1 && p.load() == L::Asking && p.offNote() == N::None,
+           "ask again from Asking bumps serial", 0, 0);
+    expect(!p.askFailed(*ask1, L::Failed), "stale first ask error ignored after ask again", 0, 0);
+    expect(!p.sharingAnswered("B", "browse", true).changed && p.load() == L::Asking, "answer for another phone ignored", 0, 0);
+    expect(!p.sharingAnswered("A", "files", true).changed && p.load() == L::Asking, "answer for another feature ignored", 0, 0);
+    const auto allowed = p.sharingAnswered("A", "browse", true);
+    expect(allowed.changed && allowed.ask.has_value() && p.load() == L::Loading, "Asking + allowed reloads", 0, 0);
+    expect(!p.askFailed(*askAgain, L::Failed), "late AskSharing error ignored after reload started", 0, 0);
+    expect(p.loaded(allowed.ask->serial, 1, {{.path = "/a/1", .name = "a", .atS = 1}}) && p.load() == L::Ready, "reload reaches Ready", 0, 0);
+
+    // Asking -> SharingAnswered(false) -> Off(Declined) -> ask again.
+    toOff(p, "A");
+    expect(p.startAsk().has_value(), "Off -> Asking for decline", 0, 0);
+    const auto declined = p.sharingAnswered("A", "browse", false);
+    expect(declined.changed && !declined.ask.has_value() && p.load() == L::Off && p.offNote() == N::Declined,
+           "Asking + denied -> Off with Declined note", 0, 0);
+    expect(p.startAsk().has_value() && p.offNote() == N::None, "can ask again after declined", 0, 0);
+
+    // AskSharing errors: NotConnected -> Failed, Refused update -> Off(Update), other -> Off(Failed).
+    expect(p.cancelAsk() && p.load() == L::Off && p.offNote() == N::None, "cancelAsk drops Asking to Off", 0, 0);
+    const auto ask2 = p.startAsk();
+    expect(ask2 && p.askFailed(*ask2, L::Off, N::Update) && p.load() == L::Off && p.offNote() == N::Update,
+           "Refused update -> Off with Update note", 0, 0);
+    expect(!p.startAsk().has_value() && p.load() == L::Off && p.offNote() == N::Update, "cannot ask again in Update note", 0, 0);
+    toOff(p, "A");
+    const auto ask3 = p.startAsk();
+    expect(ask3 && p.askFailed(*ask3, L::Failed) && p.load() == L::Failed && p.offNote() == N::None,
+           "NotConnected -> Failed", 0, 0);
+    toOff(p, "A");
+    const auto ask4 = p.startAsk();
+    expect(ask4 && p.askFailed(*ask4, L::Off, N::Failed) && p.load() == L::Off && p.offNote() == N::Failed,
+           "other error -> Off with Failed note", 0, 0);
+
+    // SharingAnswered(true) while Off (not asked) reloads; false while Off does nothing.
+    toOff(p, "A");
+    expect(!p.sharingAnswered("A", "browse", false).changed && p.offNote() == N::None, "false while Off ignored", 0, 0);
+    const auto hand = p.sharingAnswered("A", "browse", true);
+    expect(hand.changed && hand.ask.has_value() && p.load() == L::Loading, "true while Off (not asked) reloads", 0, 0);
+    expect(p.failed(hand.ask->serial, L::Off) && p.load() == L::Off, "hand-enabled load can finish to Off", 0, 0);
+
+    // Switching phone or leaving page drops Asking (late replies/answers ignored).
+    const auto askA = p.startAsk();
+    expect(askA && p.load() == L::Asking, "Asking on A", 0, 0);
+    expect(p.cancelAsk() && p.load() == L::Off, "leaving page drops Asking", 0, 0);
+    expect(!p.askFailed(*askA, L::Off, N::Update), "dropped ask error ignored", 0, 0);
+    expect(!p.sharingAnswered("A", "browse", false).changed && p.offNote() == N::None, "late deny after cancel ignored", 0, 0);
+
+    const auto askA2 = p.startAsk();
+    expect(askA2.has_value(), "Asking on A before switch", 0, 0);
+    const auto loadB = p.startLoad("B");
+    expect(loadB.has_value() && p.load() == L::Loading && p.device() == "B", "switching phone drops Asking", 0, 0);
+    expect(!p.askFailed(*askA2, L::Failed), "A ask error ignored on B", 0, 0);
+    expect(!p.sharingAnswered("A", "browse", true).changed && p.device() == "B", "A answer ignored on B", 0, 0);
+  }
+
   void dialing() {
     Messages m;
     m.setContacts({{.name = "Maya Okafor", .numbers = {"+49 151 1234-0001"}}, {.name = "Mum", .numbers = {}},
@@ -522,9 +593,10 @@ namespace {
     };
     Photos photos;
     std::vector<Photos::Ask> asks; // in flight, answered in any order
+    std::vector<std::uint64_t> askSerials;
     std::size_t batch = 0;
     for (int step = 0; step < 4000; ++step) {
-      switch (rng() % 10) {
+      switch (rng() % 13) {
       case 0:
         if (const auto ask = photos.startLoad("phone")) asks.push_back(*ask);
         break;
@@ -550,10 +622,15 @@ namespace {
       case 4: {
         if (asks.empty()) break;
         const Photos::Ask ask = asks.front();
-        asks.erase(asks.begin());
         const L before = photos.load();
-        const bool took = photos.failed(ask.serial, static_cast<L>(4 + rng() % 4));
-        if (took && before == L::More) expect(photos.load() == L::Ready, "a failed next page keeps the photos", seed, step);
+        const L why = static_cast<L>(4 + rng() % 5);
+        const bool took = photos.failed(ask.serial, why);
+        if (why == L::Asking) {
+          expect(!took && photos.load() == before, "failed never moves to Asking", seed, step);
+        } else {
+          asks.erase(asks.begin());
+          if (took && before == L::More) expect(photos.load() == L::Ready, "a failed next page keeps the photos", seed, step);
+        }
         break;
       }
       case 5: (void)photos.setMedia(static_cast<M>(rng() % 3)); break;
@@ -568,6 +645,30 @@ namespace {
         break;
       }
       case 9: photos.saveAnswered(rng() % 2); break;
+      case 10:
+        if (const auto serial = photos.startAsk()) askSerials.push_back(*serial);
+        break;
+      case 11: {
+        if (askSerials.empty()) break;
+        const std::size_t at = rng() % askSerials.size();
+        const std::uint64_t serial = askSerials[at];
+        askSerials.erase(askSerials.begin() + static_cast<std::ptrdiff_t>(at));
+        const std::array<std::pair<L, Photos::OffNote>, 3> outcomes{
+            {{L::Failed, Photos::OffNote::None}, {L::Off, Photos::OffNote::Failed}, {L::Off, Photos::OffNote::Update}}};
+        const auto [why, note] = outcomes[rng() % outcomes.size()];
+        (void)photos.askFailed(serial, why, note);
+        break;
+      }
+      case 12: {
+        if (rng() % 3 == 0) {
+          (void)photos.cancelAsk();
+          break;
+        }
+        const std::string dev = rng() % 4 == 0 ? "other" : "phone";
+        const std::string feat = rng() % 4 == 0 ? "files" : "browse";
+        if (const auto res = photos.sharingAnswered(dev, feat, rng() % 2 == 0); res.ask) asks.push_back(*res.ask);
+        break;
+      }
       }
       const auto& items = photos.items();
       const std::vector<Photo> want = of(photos.media());
@@ -581,6 +682,7 @@ namespace {
       expect(prefix, "the photos are the newest items of the shown media, without gaps or repeats", seed, step);
       expect(picked == photos.selectedCount(), "the selection is a subset of the photos", seed, step);
       const L load = photos.load();
+      expect(load == L::Off || photos.offNote() == Photos::OffNote::None, "offNote only while Off", seed, step);
       if (load != L::Ready && load != L::Loading && load != L::More) {
         expect(items.empty() && picked == 0, "no photos unless loaded", seed, step);
       }
@@ -878,6 +980,7 @@ int main() {
   dialing();
   phoneSwitch();
   photosFollowThePhone();
+  photosAsk();
   for (unsigned seed = 1; seed <= 20; ++seed) runActivity(seed);
   for (unsigned seed = 1; seed <= 20; ++seed) runCommands(seed);
   if (failures == 0) std::puts("link_model: ok");

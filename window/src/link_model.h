@@ -441,13 +441,15 @@ namespace linkapp {
 
   // The Photos page, filled page by page (Link1 PhotosPage) for one media filter.
   // Load: Idle | settled -> Loading (first page) -> Ready | Off | Denied | Unsupported | Failed;
+  // Off -> Asking (AskSharing) -> Loading (SharingAnswered allowed) | Off (declined/failed/update) | Failed;
   // Ready with more on the phone -> More (next page, items stay) -> Ready. A new media filter drops the items and any
   // answer in flight (by serial) and goes back to Idle. Save: Idle | Done -> Saving -> Done once every photo of the
   // batch answered. The selection is a subset of items.
   class Photos {
   public:
     // Off: the phone's Files switch for this desktop is off; Unsupported: its Link lacks Photos.
-    enum class Load : std::uint8_t { Idle, Loading, More, Ready, Off, Denied, Unsupported, Failed };
+    enum class Load : std::uint8_t { Idle, Loading, More, Ready, Off, Denied, Unsupported, Failed, Asking };
+    enum class OffNote : std::uint8_t { None, Declined, Failed, Update };
     enum class Save : std::uint8_t { Idle, Saving, Done };
     enum class Media : std::uint8_t { All, Photos, Videos };
     // One PhotosPage call; its answer goes back with the serial.
@@ -456,9 +458,14 @@ namespace linkapp {
       std::uint32_t offset = 0;
       Media media = Media::All;
     };
+    struct SharingResult {
+      bool changed = false;
+      std::optional<Ask> ask;
+    };
     static constexpr std::uint16_t kCount = 64;
 
     [[nodiscard]] Load load() const { return m_load; }
+    [[nodiscard]] OffNote offNote() const { return m_offNote; }
     [[nodiscard]] Media media() const { return m_media; }
     [[nodiscard]] const std::vector<Photo>& items() const { return m_items; }
     // Items of the media filter on the phone, as its last answer gave.
@@ -477,6 +484,14 @@ namespace linkapp {
     bool loaded(std::uint64_t serial, std::uint32_t total, std::vector<Photo> page);
     // Loading -> Off | Denied | Unsupported | Failed; More -> Ready with the items kept, so the next scroll asks again.
     bool failed(std::uint64_t serial, Load why);
+    // Off (except OffNote::Update) | Asking -> Asking (bumps serial); nullopt otherwise or when no device is set.
+    [[nodiscard]] std::optional<std::uint64_t> startAsk();
+    // Asking of the same serial -> Failed | Off (with OffNote::Failed or OffNote::Update).
+    bool askFailed(std::uint64_t serial, Load why, OffNote note = OffNote::None);
+    // Asking -> Off; false when not Asking.
+    bool cancelAsk();
+    // For this device and "browse": Asking | Off + allowed -> Loading; Asking + !allowed -> Off (OffNote::Declined).
+    [[nodiscard]] SharingResult sharingAnswered(const std::string& device, const std::string& feature, bool allowed);
 
     void toggle(std::size_t index);
     void clearSelection() { m_selected.clear(); }
@@ -498,6 +513,7 @@ namespace linkapp {
     void forget();
 
     Load m_load = Load::Idle;
+    OffNote m_offNote = OffNote::None;
     Media m_media = Media::All;
     std::string m_device;
     std::uint64_t m_serial = 0;

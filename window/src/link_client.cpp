@@ -100,6 +100,14 @@ namespace linkapp {
     m_proxy->uponSignal("PairingFailed").onInterface(kInterface).call([this](const std::string& reason) {
       if (pairStep(m_pair, {.kind = PairEvent::Kind::Failed, .error = reason})) changed();
     });
+    m_proxy->uponSignal("SharingAnswered")
+        .onInterface(kInterface)
+        .call([this](const std::string& device, const std::string& feature, bool allowed) {
+          if (device != presence().phone.id) return;
+          const auto res = m_photos.sharingAnswered(device, feature, allowed);
+          if (res.ask) askPhotos(*res.ask);
+          if (res.changed) changed();
+        });
     m_proxy->uponSignal("NotificationPosted")
         .onInterface(kInterface)
         .call([this](const std::string& device, const std::string& id, const std::string& app, const std::string& title,
@@ -410,6 +418,10 @@ namespace linkapp {
           if (shown.kind == Presence::Kind::Connected &&
               (m_photos.load() == Photos::Load::Idle || m_photos.device() != shown.phone.id)) {
             loadPhotos();
+          } else if (m_photos.load() == Photos::Load::Asking &&
+                     (m_photos.device() != shown.phone.id ||
+                      (shown.kind != Presence::Kind::Connected && shown.kind != Presence::Kind::Locked))) {
+            (void)m_photos.cancelAsk();
           }
           changed();
         });
@@ -619,6 +631,31 @@ namespace linkapp {
   void LinkClient::setPhotoMedia(Photos::Media media) {
     if (m_photos.setMedia(media)) loadPhotos();
     changed();
+  }
+
+  void LinkClient::askSharing() {
+    const std::string device = presence().phone.id;
+    if (device.empty() || device != m_photos.device()) return;
+    const auto serial = m_photos.startAsk();
+    if (!serial) return;
+    changed();
+    m_proxy->callMethodAsync("AskSharing")
+        .onInterface(kInterface)
+        .withArguments(device, std::string("browse"))
+        .uponReplyInvoke([this, serial = *serial, alive = std::weak_ptr<bool>(m_alive)](std::optional<bus::Error> error) {
+          if (alive.expired() || !error) return;
+          kLog.warn("AskSharing: {}", error->getMessage());
+          const bool notConnected = error->getName().ends_with(".NotConnected");
+          const bool update = error->getName().ends_with(".Refused") && error->getMessage() == "update";
+          const bool moved = notConnected ? m_photos.askFailed(serial, Photos::Load::Failed)
+                           : update       ? m_photos.askFailed(serial, Photos::Load::Off, Photos::OffNote::Update)
+                                          : m_photos.askFailed(serial, Photos::Load::Off, Photos::OffNote::Failed);
+          if (moved) changed();
+        });
+  }
+
+  void LinkClient::cancelAskSharing() {
+    if (m_photos.cancelAsk()) changed();
   }
 
   void LinkClient::askPhotos(const Photos::Ask& ask) {
@@ -1331,6 +1368,7 @@ namespace linkapp {
   void LinkClient::select(const std::string& deviceId) {
     if (deviceId == m_selected) return;
     m_selected = deviceId;
+    (void)m_photos.cancelAsk();
     andromeda::writeFileAsync(selectedFile(), deviceId + '\n');
     refresh();
     changed();

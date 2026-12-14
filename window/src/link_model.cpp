@@ -620,6 +620,7 @@ namespace linkapp {
       return std::nullopt;
     }
     m_load = Load::Loading;
+    m_offNote = OffNote::None;
     return Ask{.serial = ++m_serial, .offset = 0, .media = m_media};
   }
 
@@ -639,6 +640,7 @@ namespace linkapp {
   void Photos::forget() {
     ++m_serial;
     m_load = Load::Idle;
+    m_offNote = OffNote::None;
     m_items.clear();
     m_listed.clear();
     m_selected.clear();
@@ -664,7 +666,8 @@ namespace linkapp {
   }
 
   bool Photos::failed(std::uint64_t serial, Load why) {
-    if (serial != m_serial || why == Load::Idle || why == Load::Loading || why == Load::More || why == Load::Ready) {
+    if (serial != m_serial || why == Load::Idle || why == Load::Loading || why == Load::More || why == Load::Ready ||
+        why == Load::Asking) {
       return false;
     }
     if (m_load == Load::More) {
@@ -673,11 +676,50 @@ namespace linkapp {
     }
     if (m_load != Load::Loading) return false;
     m_load = why;
+    m_offNote = OffNote::None;
     m_items.clear();
     m_listed.clear();
     m_selected.clear();
     m_total = m_next = 0;
     return true;
+  }
+
+  std::optional<std::uint64_t> Photos::startAsk() {
+    if ((m_load != Load::Off && m_load != Load::Asking) || m_device.empty()) return std::nullopt;
+    if (m_load == Load::Off && m_offNote == OffNote::Update) return std::nullopt;
+    m_load = Load::Asking;
+    m_offNote = OffNote::None;
+    return ++m_serial;
+  }
+
+  bool Photos::askFailed(std::uint64_t serial, Load why, OffNote note) {
+    if (serial != m_serial || m_load != Load::Asking) return false;
+    if (why != Load::Failed && why != Load::Off) return false;
+    if (why == Load::Off && note != OffNote::Failed && note != OffNote::Update) return false;
+    m_load = why;
+    m_offNote = why == Load::Off ? note : OffNote::None;
+    return true;
+  }
+
+  bool Photos::cancelAsk() {
+    if (m_load != Load::Asking) return false;
+    ++m_serial;
+    m_load = Load::Off;
+    m_offNote = OffNote::None;
+    return true;
+  }
+
+  Photos::SharingResult Photos::sharingAnswered(const std::string& device, const std::string& feature, bool allowed) {
+    if (device.empty() || device != m_device || feature != "browse") return {};
+    if (allowed) {
+      if (m_load != Load::Asking && m_load != Load::Off) return {};
+      return {.changed = true, .ask = startLoad(m_device)};
+    }
+    if (m_load != Load::Asking) return {};
+    ++m_serial;
+    m_load = Load::Off;
+    m_offNote = OffNote::Declined;
+    return {.changed = true};
   }
 
   void Photos::toggle(std::size_t index) {

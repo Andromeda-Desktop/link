@@ -95,6 +95,9 @@ namespace linkapp {
     void loadPhotos();
     // The next PhotosPage when the last answer left more on the phone; ignored while a page loads.
     void loadMorePhotos();
+    // Asks the phone to turn on Files ("browse") for this desktop while Photos is Off.
+    void askSharing();
+    void cancelAskSharing();
     // Shows only photos, only videos, or both, from the first page.
     void setPhotoMedia(Photos::Media media);
     void togglePhoto(std::size_t index);

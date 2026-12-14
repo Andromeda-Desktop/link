@@ -1178,6 +1178,7 @@ namespace linkapp {
     if (m_client) m_client->cancelPairing();
     if (m_page == page) return;
     if (m_client && m_page == Page::Mirror) m_client->stopMirror();
+    if (m_client && m_page == Page::Photos) m_client->cancelAskSharing();
     if (m_client && m_viewing) {
       m_viewing.reset();
       m_client->closePhoto();
@@ -2190,8 +2191,23 @@ namespace linkapp {
         return filled(emptyState("photo", i18n::tr("link.photos.loading-title"), i18n::tr("link.photos.loading-body"), s));
       }
       break;
-    case Photos::Load::Off:
-      return filled(emptyState("photo-off", i18n::tr("link.photos.off-title"), i18n::tr("link.photos.off-body"), s, retry()));
+    case Photos::Load::Off: {
+      const char* body = photos.offNote() == Photos::OffNote::Declined ? "link.photos.declined-body"
+                       : photos.offNote() == Photos::OffNote::Failed   ? "link.photos.failed-body"
+                       : photos.offNote() == Photos::OffNote::Update   ? "link.photos.update-body"
+                                                                       : "link.photos.off-body";
+      // A phone that can ask answers at once when Files is already on, so Ask the phone also retries.
+      auto action = photos.offNote() == Photos::OffNote::Update
+                         ? retry()
+                         : ui::button({.text = i18n::tr("link.photos.ask-button"), .variant = ButtonVariant::Primary,
+                                       .onClick = [this] { m_client->askSharing(); }});
+      return filled(emptyState("photo-off", i18n::tr("link.photos.off-title"), i18n::tr(body), s, std::move(action)));
+    }
+    case Photos::Load::Asking:
+      return filled(emptyState("device-mobile", i18n::tr("link.photos.asking-title"),
+                               i18n::tr("link.photos.asking-body", "phone", m_client->presence().phone.name), s,
+                               ui::button({.text = i18n::tr("link.photos.ask-again"), .variant = ButtonVariant::Secondary,
+                                           .onClick = [this] { m_client->askSharing(); }})));
     case Photos::Load::Denied:
       return filled(emptyState("photo-off", i18n::tr("link.photos.denied-title"), i18n::tr("link.photos.denied-body"), s, retry()));
     case Photos::Load::Unsupported:
