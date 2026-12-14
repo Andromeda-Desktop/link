@@ -377,6 +377,8 @@
     "none-body": "New photos on the phone show here.",
     "none-title": "No photos",
     "not-saved": "{count} not saved",
+    "off-body": "Turn on Files on this phone for this desktop in Link on the phone.",
+    "off-title": "Photos are off",
     "place": "{index} of {count}",
     "saved": "Saved {count} to Downloads",
     "save": "Save to Downloads",

@@ -440,13 +440,14 @@ namespace linkapp {
   };
 
   // The Photos page, filled page by page (Link1 PhotosPage) for one media filter.
-  // Load: Idle | settled -> Loading (first page) -> Ready | Denied | Unsupported | Failed;
+  // Load: Idle | settled -> Loading (first page) -> Ready | Off | Denied | Unsupported | Failed;
   // Ready with more on the phone -> More (next page, items stay) -> Ready. A new media filter drops the items and any
   // answer in flight (by serial) and goes back to Idle. Save: Idle | Done -> Saving -> Done once every photo of the
   // batch answered. The selection is a subset of items.
   class Photos {
   public:
-    enum class Load : std::uint8_t { Idle, Loading, More, Ready, Denied, Unsupported, Failed };
+    // Off: the phone's Files switch for this desktop is off; Unsupported: its Link lacks Photos.
+    enum class Load : std::uint8_t { Idle, Loading, More, Ready, Off, Denied, Unsupported, Failed };
     enum class Save : std::uint8_t { Idle, Saving, Done };
     enum class Media : std::uint8_t { All, Photos, Videos };
     // One PhotosPage call; its answer goes back with the serial.
@@ -474,7 +475,7 @@ namespace linkapp {
     // Loading | More of the same serial -> Ready: a first page replaces the items, a next page appends the photos
     // not yet listed. The selection keeps the photos still listed.
     bool loaded(std::uint64_t serial, std::uint32_t total, std::vector<Photo> page);
-    // Loading -> Denied | Unsupported | Failed; More -> Ready with the items kept, so the next scroll asks again.
+    // Loading -> Off | Denied | Unsupported | Failed; More -> Ready with the items kept, so the next scroll asks again.
     bool failed(std::uint64_t serial, Load why);
 
     void toggle(std::size_t index);

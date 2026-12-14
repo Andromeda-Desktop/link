@@ -2190,6 +2190,8 @@ namespace linkapp {
         return filled(emptyState("photo", i18n::tr("link.photos.loading-title"), i18n::tr("link.photos.loading-body"), s));
       }
       break;
+    case Photos::Load::Off:
+      return filled(emptyState("photo-off", i18n::tr("link.photos.off-title"), i18n::tr("link.photos.off-body"), s, retry()));
     case Photos::Load::Denied:
       return filled(emptyState("photo-off", i18n::tr("link.photos.denied-title"), i18n::tr("link.photos.denied-body"), s, retry()));
     case Photos::Load::Unsupported:

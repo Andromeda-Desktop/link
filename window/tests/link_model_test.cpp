@@ -552,7 +552,7 @@ namespace {
         const Photos::Ask ask = asks.front();
         asks.erase(asks.begin());
         const L before = photos.load();
-        const bool took = photos.failed(ask.serial, static_cast<L>(4 + rng() % 3));
+        const bool took = photos.failed(ask.serial, static_cast<L>(4 + rng() % 4));
         if (took && before == L::More) expect(photos.load() == L::Ready, "a failed next page keeps the photos", seed, step);
         break;
       }

@@ -633,9 +633,11 @@ namespace linkapp {
           if (error) {
             kLog.warn("PhotosPage: {}", error->getMessage());
             const bool refused = error->getName().ends_with(".Refused");
-            if (m_photos.failed(ask.serial, !refused                             ? Photos::Load::Failed
-                                            : error->getMessage() == "denied" ? Photos::Load::Denied
-                                                                              : Photos::Load::Unsupported)) {
+            const std::string why = error->getMessage();
+            if (m_photos.failed(ask.serial, !refused                 ? Photos::Load::Failed
+                                            : why == "not-allowed" ? Photos::Load::Off
+                                            : why == "denied"      ? Photos::Load::Denied
+                                                                   : Photos::Load::Unsupported)) {
               changed();
             }
             return;
