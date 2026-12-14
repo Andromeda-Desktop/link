@@ -99,7 +99,7 @@ pub enum Feature {
     Terminal,
 }
 
-/// One switch per feature and paired device, all on after pairing but `browse`, `screen`, `messages`, `input`,
+/// One switch per feature and paired device, all on after pairing but `screen`, `messages`, `input`,
 /// `system`, `dnd_sync`, `nearby`, `mic`, `webcam`, and `terminal`. A store from before a feature gets its value after pairing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -134,7 +134,7 @@ impl Default for Grants {
             media: true,
             ring: true,
             calls: true,
-            browse: false,
+            browse: true,
             screen: false,
             messages: false,
             input: false,
