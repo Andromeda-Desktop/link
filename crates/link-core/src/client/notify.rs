@@ -1,8 +1,8 @@
 use super::{
     CALLS, ClientActor, ClientEvent, DeviceId, Error, Feature, FsRefusal, Instant, MAX_SNAPSHOT, MESSAGES, Message,
     MessagesRefusal, NotificationDigest, NotificationPosted, NotificationRemoved, NotificationSnapshot, Peer,
-    PhotoRefusal, SHARING, SessionHandle, Sharing, TEXTS_MMS, Takes, browse, camera, for_desktop, messages,
-    shown_digest, slot, stops_of,
+    PhotoRefusal, SHARING, SessionHandle, Sharing, SharingAnswer, SharingAsk, TEXTS_MMS, Takes, browse, camera,
+    for_desktop, messages, shown_digest, slot, stops_of,
 };
 
 impl ClientActor {
@@ -151,6 +151,7 @@ impl ClientActor {
     /// Turns one feature on or off for desktop `id` and tells that desktop what changed.
     pub(super) async fn set_sharing(&mut self, id: &DeviceId, feature: Feature, on: bool) -> Result<(), Error> {
         self.phone.set_sharing(id, feature, on)?;
+        let asked = on && self.sharing_asks.remove(&(id.clone(), feature.as_str().to_owned()));
         if !on {
             for stop in stops_of(feature) {
                 if matches!(stop, Message::MirrorStop(_)) {
@@ -163,6 +164,13 @@ impl ClientActor {
             && let Some(handle) = self.sessions.get(id).filter(|handle| handle.is_live())
         {
             Self::send_sharing(peer, handle).await;
+            if asked {
+                let answer =
+                    Message::SharingAnswer(SharingAnswer { feature: feature.as_str().to_owned(), allowed: true });
+                if let Err(error) = handle.send(answer).await {
+                    log::info!("{id}: sending sharing-answer: {error}");
+                }
+            }
         }
         if feature == Feature::Messages {
             self.messages_changed(Some(id), &[Message::ContactsChanged, Message::TextsChanged]).await;
@@ -181,6 +189,47 @@ impl ClientActor {
         if let Err(error) = handle.send(Message::Sharing(Sharing { allows: peer.grants.sharing() })).await {
             log::info!("{}: sending sharing: {error}", peer.id);
         }
+    }
+
+    pub(super) async fn sharing_ask(&mut self, from: DeviceId, ask: SharingAsk) {
+        let Some(peer) = self.phone.desktops().iter().find(|peer| peer.id == from) else { return };
+        let reply = if ask.feature != Feature::Browse.as_str() {
+            Some(false)
+        } else if peer.grants.browse {
+            Some(true)
+        } else {
+            None
+        };
+        if let Some(allowed) = reply {
+            if let Some(handle) = self.sessions.get(&from) {
+                let answer = Message::SharingAnswer(SharingAnswer { feature: ask.feature, allowed });
+                if let Err(error) = handle.send(answer).await {
+                    log::info!("{from}: answering sharing-ask: {error}");
+                }
+            }
+            return;
+        }
+        if self.sharing_asks.insert((from.clone(), ask.feature.clone())) {
+            self.emit(ClientEvent::Message { from, message: Message::SharingAsk(ask) });
+        }
+    }
+
+    pub(super) async fn answer_sharing(&mut self, id: &DeviceId, feature: &str, allowed: bool) -> Result<(), Error> {
+        Message::SharingAnswer(SharingAnswer { feature: feature.to_owned(), allowed: false }).validate()?;
+        self.sharing_asks.remove(&(id.clone(), feature.to_owned()));
+        let target = (feature == Feature::Browse.as_str()).then_some(Feature::Browse);
+        if allowed && let Some(target) = target {
+            self.set_sharing(id, target, true).await?;
+        }
+        let peer = self.phone.desktops().iter().find(|peer| peer.id == *id).cloned().ok_or(Error::UnknownDevice)?;
+        let state = target.is_some_and(|target| peer.grants.allows(target));
+        if let Some(handle) = self.sessions.get(id).filter(|handle| handle.is_live()) {
+            let answer = Message::SharingAnswer(SharingAnswer { feature: feature.to_owned(), allowed: state });
+            if let Err(error) = handle.send(answer).await {
+                log::info!("{id}: sending sharing-answer: {error}");
+            }
+        }
+        Ok(())
     }
 
     /// Sends each of `changed` to `only`, else to every live desktop that takes them.

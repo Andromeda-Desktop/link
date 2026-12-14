@@ -250,6 +250,10 @@ impl Client {
         self.request(|reply| Command::SetSharing { id, feature, on, reply }).await?
     }
 
+    pub async fn answer_sharing(&self, id: DeviceId, feature: String, allowed: bool) -> Result<(), Error> {
+        self.request(|reply| Command::AnswerSharing { id, feature, allowed, reply }).await?
+    }
+
     /// Sends an unacknowledged message to every connected desktop whose switch for its feature is on, without
     /// dialling; returns how many it was written to.
     pub async fn broadcast(&self, message: Message) -> Result<usize, Error> {

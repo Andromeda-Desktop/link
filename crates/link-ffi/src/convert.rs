@@ -177,6 +177,7 @@ pub(super) fn translate(event: ClientEvent, runtime: &tokio::runtime::Handle, cl
                     screen_off: status.screen_off,
                 },
                 Message::MirrorStop(stop) => LinkEvent::MirrorStopped { desktop_id, reason: stop.reason },
+                Message::SharingAsk(ask) => LinkEvent::SharingAsked { desktop_id, feature: ask.feature },
                 Message::MicRequest => LinkEvent::MicRequested { desktop_id },
                 Message::MicStop => LinkEvent::MicStopped { desktop_id },
                 Message::CameraRequest(request) => LinkEvent::CameraRequested {

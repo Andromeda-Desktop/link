@@ -1,8 +1,8 @@
 use super::watch;
 use super::{
-    Admission, Checkup, CloseCode, Command, DesktopStatus, DeviceId, Feature, Gate, Hello, HubHandle, MediaPlayer,
-    RemoteStream, Route, SYSTEM_TIMEOUT, Sent, SessionHandle, Share, Source, Spki, StoredCommand, SystemCommand,
-    TransferHandle, TransferId, browse, oneshot,
+    Admission, AskFailure, Checkup, CloseCode, Command, DesktopStatus, DeviceId, Feature, Gate, Hello, HubHandle,
+    MediaPlayer, RemoteStream, Route, SYSTEM_TIMEOUT, Sent, SessionHandle, Share, Source, Spki, StoredCommand,
+    SystemCommand, TransferHandle, TransferId, browse, oneshot,
 };
 
 impl HubHandle {
@@ -234,6 +234,10 @@ impl HubHandle {
 
     pub async fn ping(&self, id: DeviceId, message: Option<String>) -> Result<(), link_core::Error> {
         self.request(|reply| Command::Ping { id, message, reply }).await.unwrap_or(Err(link_core::Error::Stopped))
+    }
+
+    pub async fn ask_sharing(&self, id: DeviceId, feature: String) -> Result<(), AskFailure> {
+        self.request(|reply| Command::AskSharing { id, feature, reply }).await.unwrap_or(Err(AskFailure::NotConnected))
     }
 
     pub async fn set_grant(&self, id: DeviceId, feature: String, granted: bool) -> bool {

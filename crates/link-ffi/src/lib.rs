@@ -230,6 +230,12 @@ pub enum LinkEvent {
         desktop_id: String,
         live: bool,
     },
+    /// The desktop asks to turn on `feature` (only `"browse"`) for this desktop; answer with
+    /// [`LinkClient::answer_sharing`].
+    SharingAsked {
+        desktop_id: String,
+        feature: String,
+    },
     /// The desktop asks to mirror the screen: show Android's capture prompt, then [`LinkClient::start_mirror`], or
     /// refuse with [`LinkClient::stop_mirror`].
     MirrorRequested {
@@ -1232,6 +1238,11 @@ impl LinkClient {
             Feature::Webcam => store::Feature::Webcam,
         };
         self.run(async move { client.set_sharing(id, feature, on).await }).await
+    }
+
+    pub async fn answer_sharing(&self, desktop_id: String, feature: String, allowed: bool) -> Result<(), LinkError> {
+        let (client, id) = (self.client.clone(), parse_id(&desktop_id)?);
+        self.run(async move { client.answer_sharing(id, feature, allowed).await }).await
     }
 
     /// Mirrors a notification to every connected desktop that takes notifications; returns how many.

@@ -28,7 +28,7 @@ use zbus::fdo;
 use zbus::object_server::SignalEmitter;
 
 use crate::browse;
-use crate::hub::{Event, Gate, HubHandle, Signal, Snapshot};
+use crate::hub::{AskFailure, Event, Gate, HubHandle, Signal, Snapshot};
 use crate::messages::SendFailure;
 use crate::mirror::Capture;
 use link_core::proto::message::Facing;
@@ -603,6 +603,26 @@ impl Link {
             .collect();
         Ok((total, rows))
     }
+
+    /// Asks the user on the phone to turn on `feature` for this desktop; only `"browse"`.
+    async fn ask_sharing(&self, device_id: String, feature: String) -> Result<(), LinkError> {
+        let id = DeviceId::parse(&device_id).map_err(|_| LinkError::Rejected("not a device id".to_owned()))?;
+        match self.hub.ask_sharing(id, feature).await {
+            Ok(()) => Ok(()),
+            Err(AskFailure::Rejected) => Err(LinkError::Rejected("only browse may be asked".to_owned())),
+            Err(AskFailure::NotConnected) => Err(LinkError::NotConnected(format!("{device_id} is not connected"))),
+            Err(AskFailure::Update) => Err(LinkError::Refused("update".to_owned())),
+            Err(AskFailure::Failed(reason)) => Err(LinkError::Failed(reason)),
+        }
+    }
+
+    #[zbus(signal)]
+    async fn sharing_answered(
+        emitter: &SignalEmitter<'_>,
+        device_id: &str,
+        feature: &str,
+        allowed: bool,
+    ) -> zbus::Result<()>;
 
     /// Copies a photo of the last `RecentPhotos` answer for this device into the downloads folder, under a free name
     /// made from the photo's own, and returns the saved path. `.Rejected` for any other path.
@@ -1573,6 +1593,9 @@ pub async fn forward(
                 Event::Pinged { id, message } => {
                     Link::pinged(emitter, id.as_str(), &message.unwrap_or_default()).await?;
                 }
+                Event::SharingAnswered { id, feature, allowed } => {
+                    Link::sharing_answered(emitter, id.as_str(), &feature, allowed).await?;
+                }
                 Event::RemoteInput { id, input } => emit_input(emitter, &id, input).await?,
                 Event::MediaKey { key } => Link::media_key(emitter, key).await?,
                 Event::SystemCommand { id, serial, command } => {
@@ -1668,4 +1691,181 @@ fn written(data: &[u8]) -> std::io::Result<File> {
     file.write_all(data)?;
     file.seek(std::io::SeekFrom::Start(0))?;
     Ok(file)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::net::{Ipv4Addr, SocketAddr};
+    use std::time::Duration;
+
+    use futures_util::StreamExt;
+    use link_core::control::Control;
+    use link_core::identity::Identity;
+    use link_core::inbox::Inbox;
+    use link_core::proto::VERSION;
+    use link_core::proto::message::{Hello, SHARING_ASK, SharingAnswer, SharingAsk};
+    use link_core::proto::session::Role;
+    use link_core::session::{SessionEvent, SessionHandle, session};
+    use link_core::store::{Peer, Store};
+    use link_core::tls::ServerPin;
+    use link_core::transfer;
+    use link_core::transport::{Dialer, PathServer};
+    use link_core::wire::Connection;
+    use tokio::sync::mpsc;
+
+    use super::*;
+    use crate::desktop_media;
+    use crate::hub::Hub;
+    use crate::localsend;
+    use crate::paths::Paths;
+
+    #[expect(clippy::expect_used, reason = "a failed step fails the test")]
+    async fn connect_phone(
+        hub: &HubHandle,
+        server: &PathServer,
+        desk: &Identity,
+        phone: &Identity,
+        features: Vec<&str>,
+    ) -> (SessionHandle, mpsc::Receiver<SessionEvent>) {
+        let dialer = Dialer::new(phone).expect("dialer");
+        let addr = server.endpoint.local_addr().expect("addr");
+        let (connected, accepted) = tokio::join!(dialer.dial(addr, ServerPin::Key(desk.spki().fingerprint())), async {
+            server.endpoint.accept().await.expect("incoming").await.expect("accept")
+        });
+        let (phone_conn, desk_conn) =
+            (Connection::from(connected.expect("dial").connection), Connection::from(accepted));
+        let phone_hello = Hello {
+            version: VERSION,
+            name: "phone".to_owned(),
+            addresses: features.into_iter().map(str::to_owned).collect(),
+        };
+        let desk_hello = Hello { version: VERSION, name: "desk".to_owned(), addresses: Vec::new() };
+        let (phone_ctrl, desk_ctrl) = tokio::try_join!(
+            async {
+                let mut ctrl = Control::open(&phone_conn, None).await?;
+                ctrl.hello_as_client(phone_hello.clone()).await?;
+                Ok::<_, Error>(ctrl)
+            },
+            async {
+                let mut ctrl = Control::accept(&desk_conn, None).await?;
+                ctrl.hello_as_server(desk_hello).await?;
+                Ok(ctrl)
+            }
+        )
+        .expect("handshake");
+        let (phone_events_tx, phone_events) = mpsc::channel(16);
+        let phone_route = link_core::session::Route {
+            peer: desk.spki().device_id(),
+            events: phone_events_tx,
+            transfers: hub.transfers().clone(),
+            heartbeat: link_core::session::HeartbeatMode::TransportOnly,
+            path: None,
+        };
+        let (phone_s, phone_a) = session(phone_conn, phone_ctrl, Role::Phone, phone_route);
+        let id = phone.spki().device_id();
+        let (desk_s, desk_a) = session(desk_conn, desk_ctrl, Role::Desktop, hub.route(id.clone()));
+        tokio::spawn(phone_a.run());
+        tokio::spawn(desk_a.run());
+        hub.connected(id, phone_hello, desk_s).await;
+        (phone_s, phone_events)
+    }
+
+    fn method_error(error: &zbus::Error) -> (&str, &str) {
+        match error {
+            zbus::Error::MethodError(name, detail, _) => (name.as_str(), detail.as_deref().unwrap_or("")),
+            other => panic!("expected D-Bus MethodError, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    #[expect(clippy::expect_used, reason = "a failed step fails the test")]
+    async fn ask_sharing_checks_feature_and_forwards_ask_and_answer() {
+        let dir = std::env::temp_dir().join(format!("link-dbus-ask-{}", std::process::id()));
+        let paths = Paths {
+            state: dir.clone(),
+            identity: dir.join("id.pk8"),
+            sealed_identity: dir.join("id.cred"),
+            devices: dir.join("devices.json"),
+            downloads: dir.join("dl"),
+            art: dir.join("art"),
+            notifications: dir.join("notif"),
+        };
+        std::fs::create_dir_all(&paths.downloads).expect("dirs");
+        let (desk, old_phone, new_phone) =
+            (Identity::generate().expect("k"), Identity::generate().expect("k"), Identity::generate().expect("k"));
+        let mut store = Store::default();
+        store.peers.push(Peer::new(old_phone.spki(), "old".to_owned()));
+        store.peers.push(Peer::new(new_phone.spki(), "new".to_owned()));
+        let server = PathServer::bind(&desk, SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).expect("server");
+        let inbox = Inbox::new(paths.downloads.clone(), &paths.state).expect("inbox");
+        let (transfers, _ta, transfer_events) = transfer::transfers(inbox);
+        let (_ls_actor, localsend, _ls_nearby) = localsend::LocalSend::new(
+            &paths.state,
+            paths.downloads.clone(),
+            "desk".to_owned(),
+            mpsc::unbounded_channel().0,
+        )
+        .expect("ls");
+        let (desktop_media, _mr) = desktop_media::channel();
+        let hub_transfers = crate::hub::Transfers {
+            handle: transfers,
+            events: transfer_events,
+            localsend,
+            localsend_signals: mpsc::unbounded_channel().1,
+        };
+        let (hub, handle, snapshots, events) =
+            Hub::new(desk.spki().clone(), store, paths, desktop_media, hub_transfers, server.puncher.clone(), None);
+        tokio::spawn(hub.run(std::future::pending()));
+        let (server_sock, client_sock) = tokio::net::UnixStream::pair().expect("pair");
+        let (_nearby_tx, nearby) = watch::channel(Vec::new());
+        let link = Link::new(handle.clone(), snapshots.clone(), nearby.clone(), None);
+        let (server_conn, client_conn) = tokio::try_join!(
+            zbus::connection::Builder::unix_stream(server_sock.into_std().expect("std"))
+                .server(zbus::Guid::generate())
+                .p2p()
+                .serve_at(PATH, link)
+                .build(),
+            zbus::connection::Builder::unix_stream(client_sock.into_std().expect("std")).p2p().build(),
+        )
+        .expect("p2p dbus");
+        tokio::spawn(async move { drop(forward(&server_conn, snapshots, events, nearby).await) });
+        let proxy = link_api::Link1Proxy::new(&client_conn).await.expect("proxy");
+        let mut answered = proxy.receive_sharing_answered().await.expect("signal stream");
+
+        let old_id = old_phone.spki().device_id().to_string();
+        let new_id = new_phone.spki().device_id().to_string();
+        assert_eq!(
+            method_error(&proxy.ask_sharing(&old_id, "browse").await.expect_err("not connected")).0,
+            "org.andromeda.Link1.Error.NotConnected"
+        );
+
+        let (_old_s, _old_events) = connect_phone(&handle, &server, &desk, &old_phone, vec![]).await;
+        let (new_s, mut new_events) = connect_phone(&handle, &server, &desk, &new_phone, vec![SHARING_ASK]).await;
+        assert_eq!(
+            method_error(&proxy.ask_sharing(&new_id, "commands").await.expect_err("rejected")).0,
+            "org.andromeda.Link1.Error.Rejected"
+        );
+        assert_eq!(
+            method_error(&proxy.ask_sharing(&old_id, "browse").await.expect_err("refused")),
+            ("org.andromeda.Link1.Error.Refused", "update")
+        );
+
+        proxy.ask_sharing(&new_id, "browse").await.expect("ask browse");
+        let wait = Duration::from_secs(5);
+        let SessionEvent::Message { message, .. } =
+            tokio::time::timeout(wait, new_events.recv()).await.expect("t").expect("msg")
+        else {
+            panic!("expected Message");
+        };
+        assert_eq!(message, Message::SharingAsk(SharingAsk { feature: "browse".to_owned() }));
+
+        new_s
+            .send(Message::SharingAnswer(SharingAnswer { feature: "browse".to_owned(), allowed: true }))
+            .await
+            .expect("answer");
+        let signal = tokio::time::timeout(wait, answered.next()).await.expect("signal").expect("some");
+        let args = signal.args().expect("args");
+        assert_eq!((*args.device_id(), *args.feature(), *args.allowed()), (new_id.as_str(), "browse", true));
+        drop(std::fs::remove_dir_all(&dir));
+    }
 }

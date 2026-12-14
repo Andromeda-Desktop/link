@@ -92,6 +92,14 @@
       <arg name="total" type="u" direction="out"/>
       <arg name="photos" type="a(sstbu)" direction="out"/>
     </method>
+    <!-- Asks the user on the phone to turn on feature for this desktop; only "browse" (Files, which Photos needs).
+         Returns once the phone has the question; the answer comes as SharingAnswered. Errors: .NotConnected without
+         a live session, .Refused with "update" when the phone's Link cannot ask (no feature:sharing-ask), .Rejected
+         for any other feature. -->
+    <method name="AskSharing">
+      <arg name="device_id" type="s" direction="in"/>
+      <arg name="feature" type="s" direction="in"/>
+    </method>
     <!-- Copies a photo of the last RecentPhotos answer for this device into the downloads folder, named from its own
          name (cleaned, never replacing a file), and returns the saved path. Errors: .Rejected for any other path. -->
     <method name="SavePhoto">
@@ -376,6 +384,12 @@
     </signal>
     <signal name="PairingFailed">
       <arg name="reason" type="s"/>
+    </signal>
+    <!-- The phone answered an AskSharing: whether feature is now on for this desktop. -->
+    <signal name="SharingAnswered">
+      <arg name="device_id" type="s"/>
+      <arg name="feature" type="s"/>
+      <arg name="allowed" type="b"/>
     </signal>
     <!-- A device shared text or a link, already checked against messages.cddl. -->
     <signal name="Received">

@@ -493,6 +493,26 @@ pub struct Sharing {
 
 pub const MAX_SHARING: usize = 32;
 
+/// A phone's hello carries this when it answers `sharing-ask`; older phones close a session on the type.
+pub const SHARING_ASK: &str = "feature:sharing-ask";
+
+/// Desktop to phone: asks the user on the phone to turn on `feature` (a store feature name such as "browse") for
+/// this desktop. The phone answers with one `sharing-answer` for it, then a `sharing` when the answer changed it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SharingAsk {
+    pub feature: String,
+}
+
+/// Phone to desktop, once per `sharing-ask`: whether `feature` is now on for this desktop. False when the user
+/// declined, did not answer in time, or the phone does not know the feature.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SharingAnswer {
+    pub feature: String,
+    pub allowed: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Command {
@@ -687,6 +707,8 @@ pub enum Message {
     Presenting(Presenting),
     Capabilities(Capabilities),
     Sharing(Sharing),
+    SharingAsk(SharingAsk),
+    SharingAnswer(SharingAnswer),
     DesktopStatus(DesktopStatus),
     SystemCommand(SystemCommand),
     SystemResult(SystemResult),
@@ -799,6 +821,8 @@ impl Message {
             Self::Presenting(_) => "presenting",
             Self::Capabilities(_) => "capabilities",
             Self::Sharing(_) => "sharing",
+            Self::SharingAsk(_) => "sharing-ask",
+            Self::SharingAnswer(_) => "sharing-answer",
             Self::DesktopStatus(_) => "desktop-status",
             Self::SystemCommand(_) => "system-command",
             Self::SystemResult(_) => "system-result",
@@ -904,6 +928,8 @@ impl Message {
             Self::Presenting(body) => Value::serialized(body),
             Self::Capabilities(body) => Value::serialized(body),
             Self::Sharing(body) => Value::serialized(body),
+            Self::SharingAsk(body) => Value::serialized(body),
+            Self::SharingAnswer(body) => Value::serialized(body),
             Self::DesktopStatus(body) => Value::serialized(body),
             Self::SystemCommand(body) => Value::serialized(body),
             Self::SystemResult(body) => Value::serialized(body),
@@ -1064,6 +1090,8 @@ impl Message {
             "presenting" => Self::Presenting(body.deserialized()?),
             "capabilities" => Self::Capabilities(body.deserialized()?),
             "sharing" => Self::Sharing(body.deserialized()?),
+            "sharing-ask" => Self::SharingAsk(body.deserialized()?),
+            "sharing-answer" => Self::SharingAnswer(body.deserialized()?),
             "desktop-status" => Self::DesktopStatus(body.deserialized()?),
             "system-command" => Self::SystemCommand(body.deserialized()?),
             "system-result" => Self::SystemResult(body.deserialized()?),
@@ -1228,6 +1256,9 @@ impl Message {
             Self::Sharing(sharing) => {
                 sharing.allows.len() <= MAX_SHARING
                     && sharing.allows.iter().all(|entry| sized(entry, 1, MAX_CAPABILITY_LEN))
+            }
+            Self::SharingAsk(SharingAsk { feature }) | Self::SharingAnswer(SharingAnswer { feature, .. }) => {
+                sized(feature, 1, MAX_CAPABILITY_LEN)
             }
             Self::DesktopStatus(status) => status.valid(),
             Self::SystemCommand(command) => command.valid(),

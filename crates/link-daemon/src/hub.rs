@@ -23,8 +23,8 @@ use link_core::proto::message::{
     CallState, Capabilities, DesktopStatus, FEATURE, FS_STAT, FS_WRITE, Facing, FsRefusal, Hello, Hotspot, HotspotEnd,
     HotspotJoined, LATE_HASH, MAX_SYSTEM_ERROR_LEN, MESSAGES, MediaPlayer, Message, MessagesRefusal,
     NotificationPosted, NotificationPull, PHONE_TOGGLES, PHOTOS_PAGE, PHOTOS_RECENT, PhotoMedia, PhotoRefusal, Ping,
-    RemoteInput, Ringer, SHARE_OUTBOX, SYSTEM, SYSTEM_CONTROL, Share, Status, SystemCommand, SystemCommandKind,
-    SystemResult, TEXTS_MMS, Text, TransferId, USB,
+    RemoteInput, Ringer, SHARE_OUTBOX, SHARING_ASK, SYSTEM, SYSTEM_CONTROL, Share, SharingAnswer, SharingAsk, Status,
+    SystemCommand, SystemCommandKind, SystemResult, TEXTS_MMS, Text, TransferId, USB,
 };
 use link_core::proto::pairing::{Secret, Secrets};
 use link_core::session::{Route, SessionEvent, SessionHandle};
@@ -70,6 +70,15 @@ pub enum Gate {
     NotConnected,
     /// The phone's switch for the action's feature is off for this desktop.
     NotShared,
+}
+
+/// Why [`HubHandle::ask_sharing`] did not send the question.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AskFailure {
+    Rejected,
+    NotConnected,
+    Update,
+    Failed(String),
 }
 
 pub enum Admission {
@@ -247,6 +256,11 @@ pub enum Event {
     Pinged {
         id: DeviceId,
         message: Option<String>,
+    },
+    SharingAnswered {
+        id: DeviceId,
+        feature: String,
+        allowed: bool,
     },
 }
 
@@ -462,6 +476,11 @@ enum Command {
         id: DeviceId,
         message: Option<String>,
         reply: oneshot::Sender<Result<(), link_core::Error>>,
+    },
+    AskSharing {
+        id: DeviceId,
+        feature: String,
+        reply: oneshot::Sender<Result<(), AskFailure>>,
     },
     Doctor {
         reply: oneshot::Sender<Vec<Checkup>>,
@@ -890,6 +909,7 @@ impl Hub {
                 }
             }
             Command::Ping { id, message, reply } => drop(reply.send(self.ping(&id, message).await)),
+            Command::AskSharing { id, feature, reply } => drop(reply.send(self.ask_sharing(&id, feature).await)),
             Command::Doctor { reply } => drop(reply.send(self.checkups())),
             Command::DesktopPlayer { player } => self.media.desktop_player(player, self.sessions.values()),
             Command::DesktopPlayerGone { player } => self.media.desktop_gone(player, self.sessions.values()),
@@ -982,13 +1002,7 @@ impl Hub {
             SessionEvent::Received { .. } | SessionEvent::Status { .. } | SessionEvent::SystemCommand { .. } => {}
             SessionEvent::Unpaired { from } => self.unpaired(from).await,
             SessionEvent::Message { from, message } if browse::is_answer(&message) => {
-                // Answers to this desktop's own requests, which need no grant of the phone's here.
-                if let Some(next) = self.browsing.on_answer(&from, message)
-                    && let Some(session) = self.sessions.get(&from)
-                    && session.send(next).await.is_err()
-                {
-                    log::info!("{from}: asking for the next page of a listing failed");
-                }
+                self.on_browse_answer(&from, message).await;
             }
             // The phone's own switch governs its contacts and texts; this desktop asked for them.
             SessionEvent::Message { from, message: Message::Contacts(page) } => {
@@ -1055,6 +1069,9 @@ impl Hub {
             SessionEvent::Message { from, message: Message::Sharing(sharing) } => {
                 self.set_sharing(from, &sharing.allows);
                 self.publish();
+            }
+            SessionEvent::Message { from, message: Message::SharingAnswer(answer) } => {
+                self.sharing_answered(from, answer).await;
             }
             SessionEvent::Message { from, message: Message::Ping(ping) } if self.sessions.contains_key(&from) => {
                 self.emit(Event::Pinged { id: from, message: ping.message }).await;
@@ -1457,12 +1474,43 @@ impl Hub {
         true
     }
 
+    async fn on_browse_answer(&mut self, from: &DeviceId, message: Message) {
+        if let Some(next) = self.browsing.on_answer(from, message)
+            && let Some(session) = self.sessions.get(from)
+            && session.send(next).await.is_err()
+        {
+            log::info!("{from}: asking for the next page of a listing failed");
+        }
+    }
+
+    async fn sharing_answered(&self, from: DeviceId, answer: SharingAnswer) {
+        if self.sessions.contains_key(&from) && self.store.peer(&from).is_some() {
+            self.emit(Event::SharingAnswered { id: from, feature: answer.feature, allowed: answer.allowed }).await;
+        }
+    }
+
     async fn ping(&self, id: &DeviceId, message: Option<String>) -> Result<(), link_core::Error> {
         match self.sessions.get(id) {
             Some(_) if !self.phone_has(id, CONTROL) => Err(link_core::Error::Unexpected("ping")),
             Some(session) => session.send(Message::Ping(Ping { message })).await,
             None => Err(link_core::Error::NotConnected),
         }
+    }
+
+    async fn ask_sharing(&self, id: &DeviceId, feature: String) -> Result<(), AskFailure> {
+        if feature != Feature::Browse.as_str() {
+            return Err(AskFailure::Rejected);
+        }
+        let Some(session) = self.sessions.get(id).filter(|session| session.is_live()) else {
+            return Err(AskFailure::NotConnected);
+        };
+        if !self.phone_has(id, SHARING_ASK) {
+            return Err(AskFailure::Update);
+        }
+        session.send(Message::SharingAsk(SharingAsk { feature })).await.map_err(|error| match error {
+            link_core::Error::NotConnected => AskFailure::NotConnected,
+            other => AskFailure::Failed(other.to_string()),
+        })
     }
 
     fn capabilities(&self) -> &[String] {

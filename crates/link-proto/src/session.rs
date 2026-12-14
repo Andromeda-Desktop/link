@@ -109,10 +109,12 @@ fn receives(role: Role, message: &Message) -> bool {
         | Message::RunCommand(_)
         | Message::TermUp(_)
         | Message::Presenting(_)
-        | Message::Sharing(_) => role == Role::Desktop,
+        | Message::Sharing(_)
+        | Message::SharingAnswer(_) => role == Role::Desktop,
         Message::NotificationAction(_)
         | Message::NotificationDismiss(_)
         | Message::NotificationPull(_)
+        | Message::SharingAsk(_)
         | Message::CallAction(_)
         | Message::HotspotRequest
         | Message::HotspotJoined(_)
@@ -581,6 +583,46 @@ mod tests {
         assert_eq!(
             SessionState::new(desktop).on_message(envelope(1, ask)),
             Err(SessionError::Unexpected("photos-recent"))
+        );
+    }
+
+    #[test]
+    #[expect(clippy::expect_used, reason = "a failed step fails the test")]
+    fn sharing_ask_and_answer_round_trip_and_keep_their_limits() {
+        use crate::message::{MAX_CAPABILITY_LEN, SharingAnswer, SharingAsk};
+        let ask = Message::SharingAsk(SharingAsk { feature: "browse".to_owned() });
+        let answer_yes = Message::SharingAnswer(SharingAnswer { feature: "browse".to_owned(), allowed: true });
+        let answer_no = Message::SharingAnswer(SharingAnswer { feature: "commands".to_owned(), allowed: false });
+        for message in [ask.clone(), answer_yes.clone(), answer_no] {
+            let decoded = Envelope::from_cbor(&Envelope::new(3, message.clone()).to_cbor());
+            assert_eq!(decoded.expect("valid").message, message);
+        }
+        let oversize = "a".repeat(MAX_CAPABILITY_LEN + 1);
+        for bad in [
+            Message::SharingAsk(SharingAsk { feature: oversize.clone() }),
+            Message::SharingAsk(SharingAsk { feature: String::new() }),
+            Message::SharingAnswer(SharingAnswer { feature: oversize, allowed: true }),
+            Message::SharingAnswer(SharingAnswer { feature: String::new(), allowed: false }),
+        ] {
+            let kind = bad.kind();
+            let decoded = Envelope::from_cbor(&Envelope::new(1, bad).to_cbor());
+            assert!(matches!(decoded, Err(DecodeError::Invalid(k)) if k == kind), "{kind} decoded as {decoded:?}");
+        }
+        assert_eq!(
+            SessionState::new(Role::Phone).on_message(envelope(1, ask.clone())),
+            Ok(Inbound::Deliver(ask.clone()))
+        );
+        assert_eq!(
+            SessionState::new(Role::Desktop).on_message(envelope(1, ask)),
+            Err(SessionError::Unexpected("sharing-ask"))
+        );
+        assert_eq!(
+            SessionState::new(Role::Desktop).on_message(envelope(1, answer_yes.clone())),
+            Ok(Inbound::Deliver(answer_yes.clone()))
+        );
+        assert_eq!(
+            SessionState::new(Role::Phone).on_message(envelope(1, answer_yes)),
+            Err(SessionError::Unexpected("sharing-answer"))
         );
     }
 }

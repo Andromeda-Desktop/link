@@ -20,7 +20,7 @@ use link_proto::message::{
     MirrorRequest, MirrorStarted, MirrorStop, NOTIFICATION_REPLIES, NOTIFICATION_SYNC, NetworkKind, NotificationDigest,
     NotificationPosted, NotificationRemoved, NotificationSnapshot, PRESENTING, PhotoRefusal, Punch, SCREEN_SHAPE,
     SHARE_OUTBOX, SHARING, STATUS_SIGNAL, STATUS_STORAGE, STATUS_TOGGLES, SYSTEM_CONTROL, ScreenShape, Share, Sharing,
-    Status, SystemCommand, SystemResult, TEXTS_MMS, TransferId, WIFI_DIRECT_JOIN,
+    SharingAnswer, SharingAsk, Status, SystemCommand, SystemResult, TEXTS_MMS, TransferId, WIFI_DIRECT_JOIN,
 };
 use link_proto::session::Role;
 use tokio::sync::{mpsc, oneshot};
@@ -178,6 +178,12 @@ enum Command {
         on: bool,
         reply: oneshot::Sender<Result<(), Error>>,
     },
+    AnswerSharing {
+        id: DeviceId,
+        feature: String,
+        allowed: bool,
+        reply: oneshot::Sender<Result<(), Error>>,
+    },
     SetBrowseRoots {
         roots: browse::Roots,
     },
@@ -293,6 +299,8 @@ pub struct ClientActor {
     camera: Option<Arc<dyn Camera>>,
     /// The phone's notifications on show, oldest first; None until the app first posts, removes, or syncs.
     notifications: Option<Vec<NotificationPosted>>,
+    /// Unanswered `sharing-ask`s per desktop and feature, so a repeated ask emits nothing until answered.
+    sharing_asks: HashSet<(DeviceId, String)>,
 }
 
 struct Ended {
@@ -367,6 +375,7 @@ pub fn client(phone: Phone, inbox: Inbox) -> (Client, ClientActor, mpsc::Unbound
         messages: None,
         camera: None,
         notifications: None,
+        sharing_asks: HashSet::new(),
     };
     (Client { commands: commands_tx, transfers, outbox }, actor, events_rx)
 }
@@ -466,18 +475,7 @@ impl ClientActor {
                 self.screen_on = on;
                 self.slot_event(slot::Event::IdleChanged).await;
             }
-            Command::Forget { id, reply } => {
-                self.outbox.forget(id.clone());
-                self.retries.remove(&id);
-                self.controlled_by.remove(&id);
-                self.status_to.remove(&id);
-                self.standby.remove(&id);
-                self.relayed.remove(&id);
-                if let Some(handle) = self.sessions.remove(&id) {
-                    handle.close(CloseCode::Done);
-                }
-                drop(reply.send(self.phone.forget(&id)));
-            }
+            Command::Forget { id, reply } => drop(reply.send(self.forget(&id))),
             Command::Desktops { reply } => drop(reply.send(self.desktops())),
             Command::SetStatus { status } => {
                 let before = self.status.map(|status| status.network);
@@ -502,6 +500,9 @@ impl ClientActor {
             Command::Mirroring { id, on } => self.set_mirroring(&id, on),
             Command::SetSharing { id, feature, on, reply } => {
                 drop(reply.send(self.set_sharing(&id, feature, on).await));
+            }
+            Command::AnswerSharing { id, feature, allowed, reply } => {
+                drop(reply.send(self.answer_sharing(&id, &feature, allowed).await));
             }
             Command::SetBrowseRoots { roots } => self.phone.set_browse_roots(roots),
             Command::SetMessages { messages } => {
@@ -539,6 +540,20 @@ impl ClientActor {
             }
             Command::SyncNotifications { notifications } => self.sync_notifications(notifications).await,
         }
+    }
+
+    fn forget(&mut self, id: &DeviceId) -> Result<(), Error> {
+        self.outbox.forget(id.clone());
+        self.retries.remove(id);
+        self.controlled_by.remove(id);
+        self.status_to.remove(id);
+        self.standby.remove(id);
+        self.relayed.remove(id);
+        self.sharing_asks.retain(|(peer, _)| peer != id);
+        if let Some(handle) = self.sessions.remove(id) {
+            handle.close(CloseCode::Done);
+        }
+        self.phone.forget(id)
     }
 
     async fn on_transfer(&mut self, event: TransferEvent) {
@@ -813,6 +828,9 @@ impl ClientActor {
                     }
                 }
                 self.emit(ClientEvent::Message { from, message });
+            }
+            SessionEvent::Message { from, message: Message::SharingAsk(ask) } => {
+                self.sharing_ask(from, ask).await;
             }
             SessionEvent::SystemCommand { from, id, command } => self.on_system_command(from, id, command).await,
             SessionEvent::Message { from, message } => {
@@ -1324,5 +1342,148 @@ mod tests {
                 assert_eq!(sent.replies.len(), if replies { posted.replies.len() } else { 0 }, "{takes:?}");
             }
         }
+    }
+
+    #[expect(clippy::expect_used, reason = "a failed step fails the test")]
+    async fn paired_session(
+        phone_conn: quinn::Connection,
+        desk_conn: quinn::Connection,
+        phone_id: DeviceId,
+        desk_id: DeviceId,
+        phone_events: mpsc::Sender<SessionEvent>,
+        transfers: TransferHandle,
+    ) -> (SessionHandle, SessionHandle, mpsc::Receiver<SessionEvent>) {
+        use crate::control::Control;
+        use crate::wire::Connection;
+        let (phone_conn, desk_conn) = (Connection::from(phone_conn), Connection::from(desk_conn));
+        let (phone_ctrl, desk_ctrl) = tokio::try_join!(
+            async {
+                let mut ctrl = Control::open(&phone_conn, None).await?;
+                ctrl.hello_as_client(link_proto::message::Hello {
+                    version: link_proto::VERSION,
+                    name: "phone".to_owned(),
+                    addresses: vec![link_proto::message::SHARING_ASK.to_owned()],
+                })
+                .await?;
+                Ok::<_, Error>(ctrl)
+            },
+            async {
+                let mut ctrl = Control::accept(&desk_conn, None).await?;
+                ctrl.hello_as_server(link_proto::message::Hello {
+                    version: link_proto::VERSION,
+                    name: "desk".to_owned(),
+                    addresses: vec![SHARING.to_owned()],
+                })
+                .await?;
+                Ok(ctrl)
+            }
+        )
+        .expect("handshake");
+        let (desk_events_tx, desk_events) = mpsc::channel(32);
+        let route = |peer, events| Route {
+            peer,
+            events,
+            transfers: transfers.clone(),
+            heartbeat: session::HeartbeatMode::TransportOnly,
+            path: None,
+        };
+        let (phone_s, phone_a) = session::session(phone_conn, phone_ctrl, Role::Phone, route(desk_id, phone_events));
+        let (desk_s, desk_a) = session::session(desk_conn, desk_ctrl, Role::Desktop, route(phone_id, desk_events_tx));
+        tokio::spawn(phone_a.run());
+        tokio::spawn(desk_a.run());
+        (phone_s, desk_s, desk_events)
+    }
+
+    #[expect(clippy::expect_used, reason = "a failed step fails the test")]
+    async fn next_session_msg(events: &mut mpsc::Receiver<SessionEvent>) -> Message {
+        let wait = Duration::from_secs(5);
+        loop {
+            match tokio::time::timeout(wait, events.recv()).await.expect("session event") {
+                Some(SessionEvent::Message { message, .. }) => return message,
+                Some(_) => {}
+                None => panic!("session closed"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    #[expect(clippy::expect_used, reason = "a failed step fails the test")]
+    async fn sharing_ask_gates_repeats_and_non_browse_and_answers_with_real_state() {
+        let dir = std::env::temp_dir().join(format!("link-client-sharing-ask-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let (phone_key, desk_key) =
+            (crate::identity::Identity::generate().expect("key"), crate::identity::Identity::generate().expect("key"));
+        let (phone_conn, desk_conn) = crate::transport::connected(&phone_key, &desk_key).await.expect("connected");
+        let mut peer = Peer::new(desk_key.spki(), "desk".to_owned());
+        peer.grants.browse = false;
+        peer.grants.commands = false;
+        peer.features = vec![SHARING.to_owned()];
+        let mut store = crate::store::Store::default();
+        store.upsert(peer);
+        store.save(&dir.join("store.json")).expect("store");
+        let phone_id = phone_key.spki().device_id();
+        let id = desk_key.device_id();
+        let phone = Phone::new(phone_key, dir.join("store.json"), "phone".to_owned(), None).expect("phone");
+        let (client, mut actor, mut events) = client(phone, Inbox::new(dir.clone(), &dir).expect("inbox"));
+        let (phone_s, desk_s, mut desk_events) = paired_session(
+            phone_conn,
+            desk_conn,
+            phone_id,
+            id.clone(),
+            actor.session_events_tx.clone(),
+            actor.transfers.clone(),
+        )
+        .await;
+        actor.sessions.insert(id.clone(), phone_s);
+        tokio::spawn(actor.run());
+
+        // (a) Ask "browse" twice while off: one event; (b) ask "commands": answer false, no event, grant unchanged.
+        let ask = |feature: &str| Message::SharingAsk(SharingAsk { feature: feature.to_owned() });
+        desk_s.send(ask("browse")).await.expect("ask browse 1");
+        desk_s.send(ask("browse")).await.expect("ask browse 2");
+        desk_s.send(ask("commands")).await.expect("ask commands");
+        let first = tokio::time::timeout(Duration::from_secs(5), events.recv()).await.expect("event").expect("some");
+        assert!(
+            matches!(first, ClientEvent::Message { from: ref f, message: Message::SharingAsk(ref a) } if *f == id && a.feature == "browse")
+        );
+        assert_eq!(
+            next_session_msg(&mut desk_events).await,
+            Message::SharingAnswer(SharingAnswer { feature: "commands".to_owned(), allowed: false })
+        );
+        assert!(events.try_recv().is_err(), "duplicate browse or commands emitted an event");
+        let state = client.desktops().await.expect("desktops");
+        assert!(!state[0].peer.grants.browse && !state[0].peer.grants.commands);
+
+        // Answer allowed: grant on, `sharing` then `sharing-answer{allowed:true}` sent.
+        client.answer_sharing(id.clone(), "browse".to_owned(), true).await.expect("answer true");
+        let Message::Sharing(sharing) = next_session_msg(&mut desk_events).await else { panic!("expected sharing") };
+        assert!(sharing.allows.contains(&"browse".to_owned()));
+        assert_eq!(
+            next_session_msg(&mut desk_events).await,
+            Message::SharingAnswer(SharingAnswer { feature: "browse".to_owned(), allowed: true })
+        );
+        assert!(client.desktops().await.expect("desktops")[0].peer.grants.browse);
+
+        // (c) Ask "browse" while already on: answer true at once, no event.
+        desk_s.send(ask("browse")).await.expect("ask browse when on");
+        assert_eq!(
+            next_session_msg(&mut desk_events).await,
+            Message::SharingAnswer(SharingAnswer { feature: "browse".to_owned(), allowed: true })
+        );
+        assert!(events.try_recv().is_err(), "ask when already on emitted an event");
+
+        // (d) The user turns the switch on by hand while an ask waits: the desktop still gets its answer.
+        client.set_sharing(id.clone(), Feature::Browse, false).await.expect("off");
+        assert!(matches!(next_session_msg(&mut desk_events).await, Message::Sharing(_)));
+        desk_s.send(ask("browse")).await.expect("ask browse when off again");
+        let asked = tokio::time::timeout(Duration::from_secs(5), events.recv()).await.expect("event").expect("some");
+        assert!(matches!(asked, ClientEvent::Message { message: Message::SharingAsk(_), .. }));
+        client.set_sharing(id.clone(), Feature::Browse, true).await.expect("on by hand");
+        assert!(matches!(next_session_msg(&mut desk_events).await, Message::Sharing(_)));
+        assert_eq!(
+            next_session_msg(&mut desk_events).await,
+            Message::SharingAnswer(SharingAnswer { feature: "browse".to_owned(), allowed: true })
+        );
+        drop(std::fs::remove_dir_all(&dir));
     }
 }
