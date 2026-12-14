@@ -4,11 +4,12 @@ use super::{
 };
 
 impl Hub {
-    /// Names the adapter in later pairing QR codes and opens it to pairing during each window, the open one too.
+    /// Names the adapter in later pairing QR codes and opens it to unbonded devices while a phone is paired and during
+    /// each window, the open one too.
     pub(super) fn set_bluetooth(
         &mut self,
         address: String,
-        open: watch::Sender<Option<Instant>>,
+        open: watch::Sender<crate::bluetooth::Accept>,
         beacon: watch::Sender<bool>,
     ) {
         self.bluetooth = Some((address, open));
@@ -19,10 +20,18 @@ impl Hub {
         self.refresh();
     }
 
-    /// Keeps the adapter accepting unpaired devices until at least `until`.
+    /// Keeps the adapter accepting unbonded devices until at least `until`.
     pub(super) fn open_bluetooth_until(&self, until: Instant) {
         if let Some((_, open)) = &self.bluetooth {
-            open.send_modify(|deadline| *deadline = Some(deadline.map_or(until, |deadline| deadline.max(until))));
+            open.send_modify(|accept| accept.until = Some(accept.until.map_or(until, |deadline| deadline.max(until))));
+        }
+    }
+
+    /// Tells the adapter whether a phone is paired, so it accepts the Bluetooth reconnects of phones paired by QR code.
+    pub(super) fn tell_bluetooth_paired(&self) {
+        let paired = !self.store.peers.is_empty();
+        if let Some((_, open)) = &self.bluetooth {
+            open.send_if_modified(|accept| std::mem::replace(&mut accept.paired, paired) != paired);
         }
     }
 

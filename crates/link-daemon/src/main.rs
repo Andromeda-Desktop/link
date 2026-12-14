@@ -145,7 +145,7 @@ async fn run() -> anyhow::Result<()> {
             #[cfg(target_os = "linux")]
             l2cap::start(socket, bluetooth.on_radio()).await;
             if let Some(address) = &bluetooth.address {
-                hub.set_bluetooth(address.clone(), bluetooth.pairing_window(), bluetooth.pairing_beacon()).await;
+                hub.set_bluetooth(address.clone(), bluetooth.unbonded(), bluetooth.pairing_beacon()).await;
             }
             drop(bluetooth_ready.send(bluetooth));
         }

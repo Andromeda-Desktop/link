@@ -1,9 +1,9 @@
+use super::watch;
 use super::{
     Admission, Checkup, CloseCode, Command, DesktopStatus, DeviceId, Feature, Gate, Hello, HubHandle, MediaPlayer,
     RemoteStream, Route, SYSTEM_TIMEOUT, Sent, SessionHandle, Share, Source, Spki, StoredCommand, SystemCommand,
     TransferHandle, TransferId, browse, oneshot,
 };
-use super::{Instant, watch};
 
 impl HubHandle {
     async fn request<T>(&self, make: impl FnOnce(oneshot::Sender<T>) -> Command) -> Option<T> {
@@ -34,12 +34,12 @@ impl HubHandle {
         self.tell(Command::UsbCables(cables)).await;
     }
 
-    /// The adapter serves Link: `open` admits unpaired devices during a pairing window, `beacon` advertises it.
+    /// The adapter serves Link: `open` admits unbonded devices while it asks, `beacon` advertises a pairing window.
     /// It may come after the hub runs: macOS asks the user before the first Bluetooth use.
     pub async fn set_bluetooth(
         &self,
         address: String,
-        open: watch::Sender<Option<Instant>>,
+        open: watch::Sender<crate::bluetooth::Accept>,
         beacon: watch::Sender<bool>,
     ) {
         self.tell(Command::Bluetooth { address, open, beacon }).await;

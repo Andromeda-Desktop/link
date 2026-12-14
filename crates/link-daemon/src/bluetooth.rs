@@ -72,15 +72,15 @@ pub type Connection = std::os::fd::OwnedFd;
 pub enum Connection {}
 
 impl Bluetooth {
-    /// Opens the adapter to pairing during each window; the test socket needs no radio.
-    #[cfg_attr(not(target_os = "linux"), expect(clippy::unused_self, reason = "only BlueZ needs a pairing window"))]
-    pub fn pairing_window(&self) -> watch::Sender<Option<Instant>> {
+    /// Opens the adapter to unbonded devices as each [`Accept`] asks; the test socket needs no radio.
+    #[cfg_attr(not(target_os = "linux"), expect(clippy::unused_self, reason = "only BlueZ refuses unbonded devices"))]
+    pub fn unbonded(&self) -> watch::Sender<Accept> {
         #[cfg(target_os = "linux")]
         if self.registration.is_some() {
-            return open_for_pairing();
+            return accept_unbonded();
         }
         // macOS asks the user itself when an unpaired device connects.
-        watch::channel(None).0
+        watch::channel(Accept::default()).0
     }
 
     /// Advertises over Bluetooth LE while it holds true, so a phone that types the pairing code finds this desktop
@@ -195,32 +195,56 @@ impl Profile {
     }
 }
 
+/// When the adapter accepts connections from devices it has no Bluetooth bond with (`BlueZ` otherwise refuses them):
+/// while any phone is paired with Link, since a phone paired by QR code has no bond and Link's TLS admits only paired
+/// phones anyway; and during a pairing window, until `until`, so a phone with no IP path can pair over Bluetooth.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Accept {
+    pub paired: bool,
+    pub until: Option<Instant>,
+}
+
+impl Accept {
+    /// Whether to accept at `now`, and when that answer next changes by itself.
+    #[cfg_attr(not(target_os = "linux"), expect(dead_code, reason = "only BlueZ refuses unbonded devices"))]
+    fn at(self, now: Instant) -> (bool, Option<Instant>) {
+        let window = self.until.filter(|until| now < *until);
+        (self.paired || window.is_some(), window.filter(|_| !self.paired))
+    }
+}
+
 #[cfg(target_os = "linux")]
-/// Keeps the adapter accepting connections from devices it is not paired with while a pairing window is open, so a
-/// phone with no IP path can pair over Bluetooth; `BlueZ` otherwise accepts only paired devices. Each send is the
-/// latest window's deadline. Restores the setting only if it was the one to change it.
-pub fn open_for_pairing() -> watch::Sender<Option<Instant>> {
-    let (tx, mut rx) = watch::channel(None::<Instant>);
+/// Keeps the adapter's `Connectable` as each [`Accept`] sent asks, turning it back on when something else turns it
+/// off or the adapter powers on again. Restores the setting only if it was the one to change it.
+pub fn accept_unbonded() -> watch::Sender<Accept> {
+    let (tx, mut rx) = watch::channel(Accept::default());
     tokio::spawn(async move {
         let mut opened = false;
+        let mut adapter: Option<Adapter> = None;
         loop {
-            let until = *rx.borrow_and_update();
-            if let Some(until) = until.filter(|until| Instant::now() < *until) {
-                if !opened {
-                    opened = connectable(true).await.is_ok_and(|was| !was);
-                }
-                tokio::select! {
-                    () = tokio::time::sleep_until(until) => {}
-                    changed = rx.changed() => if changed.is_err() { break },
-                }
-                continue;
+            let (want, until) = rx.borrow_and_update().at(Instant::now());
+            if (want || opened) && adapter.is_none() {
+                adapter = Adapter::watch()
+                    .await
+                    .inspect_err(|error| log::info!("Bluetooth: the adapter's Connectable: {error}"))
+                    .ok();
             }
-            if opened {
-                drop(connectable(false).await);
-                opened = false;
+            if let Some(found) = &adapter {
+                if want {
+                    if let Ok(was) = connectable(&found.proxy, true).await {
+                        opened |= !was;
+                    }
+                } else if opened {
+                    drop(connectable(&found.proxy, false).await);
+                    opened = false;
+                }
             }
-            if rx.changed().await.is_err() {
-                break;
+            let retry = want && adapter.is_none();
+            tokio::select! {
+                changed = rx.changed() => if changed.is_err() { break },
+                () = sleep_until(until) => {}
+                () = tokio::time::sleep(ADAPTER_RETRY), if retry => {}
+                change = next_change(&mut adapter) => if change.is_none() { adapter = None },
             }
         }
     });
@@ -228,15 +252,59 @@ pub fn open_for_pairing() -> watch::Sender<Option<Instant>> {
 }
 
 #[cfg(target_os = "linux")]
-/// Sets whether the adapter accepts new connections and returns what it was.
-async fn connectable(on: bool) -> zbus::Result<bool> {
-    let bus = zbus::Connection::system().await?;
-    let adapter = zbus::Proxy::new(&bus, "org.bluez", ADAPTER, "org.bluez.Adapter1").await?;
+async fn next_change(adapter: &mut Option<Adapter>) -> Option<()> {
+    use futures_util::StreamExt as _;
+    match adapter {
+        Some(found) => found.changes.next().await,
+        None => std::future::pending().await,
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn sleep_until(until: Option<Instant>) {
+    match until {
+        Some(until) => tokio::time::sleep_until(until).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// How long to wait before looking for the adapter again while it is missing (`bluetoothd` restarting, no adapter).
+#[cfg(target_os = "linux")]
+const ADAPTER_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The adapter and a stream that yields when its `Connectable` or `Powered` changes; it ends with `bluetoothd`.
+#[cfg(target_os = "linux")]
+struct Adapter {
+    proxy: zbus::Proxy<'static>,
+    changes: futures_util::stream::BoxStream<'static, ()>,
+}
+
+#[cfg(target_os = "linux")]
+impl Adapter {
+    async fn watch() -> zbus::Result<Self> {
+        use futures_util::StreamExt as _;
+        let bus = zbus::Connection::system().await?;
+        let proxy = zbus::Proxy::new_owned(bus, "org.bluez", ADAPTER, "org.bluez.Adapter1").await?;
+        let connectable = proxy.receive_property_changed::<bool>("Connectable").await.map(|_| true);
+        let powered = proxy.receive_property_changed::<bool>("Powered").await.map(|_| true);
+        let lost =
+            proxy.receive_owner_changed().await?.filter(|owner| std::future::ready(owner.is_none())).map(|_| false);
+        let changes = futures_util::stream::select(futures_util::stream::select(connectable, powered), lost)
+            .take_while(|alive| std::future::ready(*alive))
+            .map(|_| ())
+            .boxed();
+        Ok(Self { proxy, changes })
+    }
+}
+
+#[cfg(target_os = "linux")]
+/// Sets whether the adapter accepts connections from unbonded devices and returns what it was.
+async fn connectable(adapter: &zbus::Proxy<'_>, on: bool) -> zbus::Result<bool> {
     let was: bool = adapter.get_property("Connectable").await?;
     if was != on {
         adapter.set_property("Connectable", on).await.map_err(zbus::Error::from)?;
         log::info!(
-            "Bluetooth: {} connections from unpaired devices",
+            "Bluetooth: {} connections from unbonded devices",
             if on { "accepting" } else { "no longer accepting" }
         );
     }
@@ -316,4 +384,22 @@ fn test_socket(path: &std::path::Path, tx: mpsc::Sender<Connection>) -> std::io:
         }
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Accept, Instant};
+    use std::time::Duration;
+
+    #[test]
+    fn a_paired_phone_keeps_the_adapter_open_and_a_window_opens_it_until_it_ends() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(60);
+        let earlier = now.checked_sub(Duration::from_secs(1)).unwrap_or(now);
+        assert_eq!(Accept { paired: false, until: None }.at(now), (false, None));
+        assert_eq!(Accept { paired: true, until: None }.at(now), (true, None));
+        assert_eq!(Accept { paired: false, until: Some(later) }.at(now), (true, Some(later)));
+        assert_eq!(Accept { paired: false, until: Some(earlier) }.at(now), (false, None));
+        assert_eq!(Accept { paired: true, until: Some(later) }.at(now), (true, None));
+    }
 }

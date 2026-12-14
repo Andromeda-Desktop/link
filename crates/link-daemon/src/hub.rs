@@ -285,7 +285,7 @@ enum Command {
     UsbCables(usize),
     Bluetooth {
         address: String,
-        open: watch::Sender<Option<Instant>>,
+        open: watch::Sender<crate::bluetooth::Accept>,
         beacon: watch::Sender<bool>,
     },
     Unpair {
@@ -542,7 +542,7 @@ pub struct Hub {
     /// The code a phone with a session reported while Android pairs Bluetooth with it, until when it counts.
     bt_pairing: Option<(u32, Instant)>,
     /// This desktop's Bluetooth adapter, named in the QR code, and the deadline that keeps it open to pairing.
-    bluetooth: Option<(String, watch::Sender<Option<Instant>>)>,
+    bluetooth: Option<(String, watch::Sender<crate::bluetooth::Accept>)>,
     /// True while the adapter advertises the pairing window over LE.
     beacon: Option<watch::Sender<bool>>,
     /// Work too large for Bluetooth, waiting for the phone's session to move to its hotspot.
@@ -1707,6 +1707,7 @@ impl Hub {
         if let Some(beacon) = &self.beacon {
             beacon.send_if_modified(|on| std::mem::replace(on, pairing) != pairing);
         }
+        self.tell_bluetooth_paired();
         if !pairing && self.store.peers.is_empty() {
             self.advertiser = None;
             return;
