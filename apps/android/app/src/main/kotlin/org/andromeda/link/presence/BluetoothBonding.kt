@@ -21,7 +21,7 @@ import org.andromeda.link.core.domain.Desktop
  * Pairs Bluetooth with each desktop while a Wi-Fi session to it runs, so Bluetooth can carry the session later: the
  * desktop accepts connections only from devices it is paired with. Android asks the user once ("Pair with Arch?");
  * the code it shows goes to the desktop over the Link session, which confirms it there without asking. Tried once
- * per desktop per process, so a declined pairing is not asked again until the app restarts.
+ * per session to each unpaired desktop, so a failed or declined pairing is tried again on the next session.
  */
 class BluetoothBonding(
     private val context: Context,
@@ -39,13 +39,28 @@ class BluetoothBonding(
 
     @SuppressLint("MissingPermission")
     private fun pairIfNeeded(desktop: Desktop) {
-        val address = desktop.bluetoothAddress ?: return
-        val adapter = adapter ?: return
-        if (!desktop.connected || desktop.bluetooth || !desktop.btPairing || desktop.id in tried || !allowed()) return
-        if (!adapter.isEnabled) return
-        val device = adapter.getRemoteDevice(address)
-        if (device.bondState != BluetoothDevice.BOND_NONE) return
+        if (!desktop.connected) {
+            tried -= desktop.id
+            return
+        }
+        if (desktop.bluetooth || desktop.id in tried) return
         tried += desktop.id
+        val address = desktop.bluetoothAddress
+        val adapter = adapter
+        val skip =
+            when {
+                address == null || !desktop.btPairing -> "${desktop.id} offers no Bluetooth pairing"
+                adapter == null -> "this phone has no Bluetooth"
+                !allowed() -> "the Nearby devices permission is off"
+                !adapter.isEnabled -> "Bluetooth is off"
+                adapter.getRemoteDevice(address).bondState != BluetoothDevice.BOND_NONE -> return
+                else -> null
+            }
+        if (skip != null) {
+            Log.i(TAG, "not pairing Bluetooth with ${desktop.id}: $skip")
+            return
+        }
+        val device = adapter?.getRemoteDevice(address ?: return) ?: return
         scope.launch {
             // The desktop refuses unpaired devices until told; the pairing would fail before Android asks the user.
             if (repository.reportBtPairing(desktop.id, null).isFailure) return@launch
