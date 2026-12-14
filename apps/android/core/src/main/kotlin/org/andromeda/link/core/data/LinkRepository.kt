@@ -66,6 +66,7 @@ import org.andromeda.link.core.domain.ScreenShape
 import org.andromeda.link.core.domain.ShareDelivery
 import org.andromeda.link.core.domain.ShareKind
 import org.andromeda.link.core.domain.Sharing
+import org.andromeda.link.core.domain.SharingAsk
 import org.andromeda.link.core.domain.SoundCommand
 import org.andromeda.link.core.domain.SpeakerStream
 import org.andromeda.link.core.domain.TermSend
@@ -155,6 +156,7 @@ class LinkRepository(
     private val _callActions = MutableSharedFlow<CallAction>(extraBufferCapacity = INCOMING_BUFFER)
     private val _mirrorCommands = MutableSharedFlow<MirrorCommand>(extraBufferCapacity = MIRROR_BUFFER)
     private val _mirrorBlocked = MutableSharedFlow<String>(extraBufferCapacity = INCOMING_BUFFER)
+    private val _sharingAsks = MutableSharedFlow<SharingAsk>(extraBufferCapacity = INCOMING_BUFFER)
     private val _remote = MutableSharedFlow<RemoteEvent>(extraBufferCapacity = MIRROR_BUFFER)
     private val _speaker = MutableSharedFlow<SpeakerStream>(extraBufferCapacity = MIRROR_BUFFER)
     private val _terminal = MutableSharedFlow<TerminalEvent>(extraBufferCapacity = MIRROR_BUFFER)
@@ -330,6 +332,9 @@ class LinkRepository(
 
     /** Desktops that asked to mirror while their Screen switch is off, by id. */
     val mirrorBlocked: SharedFlow<String> = _mirrorBlocked.asSharedFlow()
+
+    /** Desktops asking to turn on a sharing switch on this phone. */
+    val sharingAsks: SharedFlow<SharingAsk> = _sharingAsks.asSharedFlow()
 
     /** Turns [desktopId]'s Screen switch on, then answers its waiting request as if the switch had been on. */
     suspend fun allowMirror(desktopId: String): Result<Unit> =
@@ -577,6 +582,12 @@ class LinkRepository(
         on: Boolean,
     ): Result<Unit> = callAndRefresh { it.setSharing(desktopId, feature.toFfi(), on) }
 
+    suspend fun answerSharing(
+        desktopId: String,
+        feature: String,
+        allowed: Boolean,
+    ): Result<Unit> = callAndRefresh { it.answerSharing(desktopId, feature, allowed) }
+
     /** The folders a desktop with this phone's browse switch on sees, by name; empty without All files access. */
     suspend fun setBrowseRoots(
         roots: Map<String, String>,
@@ -789,6 +800,7 @@ class LinkRepository(
                     _notificationCommands.emit(NotificationCommand.Dismiss(event.desktopId, event.id))
                 is LinkEvent.MirrorRequested -> _mirrorCommands.emit(MirrorCommand.Requested(event.desktopId))
                 is LinkEvent.MirrorBlocked -> _mirrorBlocked.emit(event.desktopId)
+                is LinkEvent.SharingAsked -> _sharingAsks.emit(SharingAsk(event.desktopId, event.feature))
                 is LinkEvent.MirrorInput ->
                     _mirrorCommands.emit(
                         MirrorCommand.Input(

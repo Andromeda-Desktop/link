@@ -389,6 +389,14 @@
     <string name="device_not_allowed">Off</string>
     <string name="device_browse_no_photos">Without Photos access, %1$s cannot see your photos.</string>
     <string name="device_browse_photos_only">Without All files access, %1$s sees only Photos.</string>
+    <string name="device_bt_unpaired">Not paired over Bluetooth. Pair so %1$s reaches this phone without Wi-Fi.</string>
+    <string name="device_bt_pair">Pair over Bluetooth</string>
+    <string name="device_bt_pairing">Pairing…</string>
+    <string name="device_bt_away">Connect over Wi-Fi once to pair Bluetooth</string>
+    <string name="sharing_ask_photos_title">%1$s wants to see your photos</string>
+    <string name="sharing_ask_photos_body">Turns on Files on this phone for %1$s.</string>
+    <string name="sharing_ask_allow">Allow</string>
+    <string name="sharing_ask_deny">Don\'t allow</string>
     <string name="device_touchpad_hint">Use this phone as the desktop\'s mouse and keyboard</string>
     <string name="device_presenter_hint">Next and previous slide</string>
     <string name="terminal_title">Terminal</string>

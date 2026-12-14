@@ -1,7 +1,9 @@
 package org.andromeda.link.devices
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -36,6 +38,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -45,6 +48,7 @@ import org.andromeda.link.core.domain.Desktop
 import org.andromeda.link.core.domain.Feature
 import org.andromeda.link.files.MediaAccess
 import org.andromeda.link.files.PhoneFiles
+import org.andromeda.link.presence.BondState
 import org.andromeda.link.screen.ScreenInput
 import org.andromeda.link.ui.kit.BottomFade
 import org.andromeda.link.ui.kit.Capsule
@@ -90,10 +94,16 @@ fun DeviceScreen(
             media = files.mediaAccess()
             onMediaGrant()
         }
+    val askBluetooth =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            viewModel.refreshBond()
+            if (granted) viewModel.pairBluetooth()
+        }
     LifecycleResumeEffect(Unit) {
         controlEnabled = ScreenInput.enabled || LogAccess.helperPossible()
         allFiles = PhoneFiles.allFiles(context)
         media = files.mediaAccess()
+        viewModel.refreshBond()
         onPauseOrDispose {}
     }
     val back by rememberUpdatedState(onBack)
@@ -136,7 +146,17 @@ fun DeviceScreen(
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                 if (desktop == null) return@Column
                 Column(Modifier.padding(horizontal = Tok.Space.p16.dp)) {
-                    Identity(desktop, state.busy, viewModel::connect)
+                    Identity(desktop, state.busy, state.bondState, viewModel::connect) {
+                        val missing =
+                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                                ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) !=
+                                PackageManager.PERMISSION_GRANTED
+                        if (missing) {
+                            askBluetooth.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                        } else {
+                            viewModel.pairBluetooth()
+                        }
+                    }
                     Grants(
                         desktop,
                         state,
@@ -175,16 +195,22 @@ fun DeviceScreen(
     }
 }
 
-/** The desktop glyph, its name and where it is; an away desktop offers Connect. */
+/** The desktop glyph, its name and where it is; an away desktop offers Connect, an unbonded one Bluetooth pairing. */
 @Composable
 private fun Identity(
     desktop: Desktop,
     busy: Boolean,
+    bondState: BondState?,
     onConnect: () -> Unit,
+    onPairBluetooth: () -> Unit,
 ) {
     val s = LinkTheme.scheme
     val t = LinkTheme.phoneType
     val on = desktop.connected
+    val offersBt =
+        desktop.bluetoothAddress != null &&
+            desktop.btPairing &&
+            (bondState == BondState.NONE || bondState == BondState.BONDING)
     Column {
         Row(
             Modifier.padding(top = Tok.Space.p8.dp),
@@ -224,6 +250,31 @@ private fun Identity(
                 icon = Icons.Refresh,
                 kind = CapsuleKind.Primary,
                 large = true,
+            )
+            if (offersBt) {
+                Text(
+                    stringResource(R.string.device_bt_away),
+                    t.footnote,
+                    Modifier.padding(top = Tok.Space.p12.dp),
+                    color = s.label2,
+                )
+            }
+        } else if (!desktop.bluetooth && offersBt) {
+            Text(
+                stringResource(R.string.device_bt_unpaired, desktop.name),
+                t.footnote,
+                Modifier.padding(top = Tok.Space.p16.dp),
+                color = s.label2,
+            )
+            val pairing = bondState == BondState.BONDING
+            Capsule(
+                stringResource(if (pairing) R.string.device_bt_pairing else R.string.device_bt_pair),
+                { if (!busy && !pairing) onPairBluetooth() },
+                Modifier.fillMaxWidth().padding(top = Tok.Space.p12.dp),
+                icon = Icons.Bt,
+                kind = CapsuleKind.Primary,
+                large = true,
+                enabled = !busy && !pairing,
             )
         }
     }

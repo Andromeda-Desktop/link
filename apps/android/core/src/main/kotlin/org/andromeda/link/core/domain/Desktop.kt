@@ -57,3 +57,9 @@ data class Sharing(
 }
 
 enum class Feature { Clipboard, Files, Notifications, Media, Ring, Calls, Browse, Screen, Messages, Speaker, Mic, Webcam }
+
+/** A desktop asks to turn on [feature] (e.g. `"browse"`). */
+data class SharingAsk(
+    val desktopId: String,
+    val feature: String,
+)

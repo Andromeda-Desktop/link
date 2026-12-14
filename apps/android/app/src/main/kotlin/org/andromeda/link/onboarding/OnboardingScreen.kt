@@ -36,12 +36,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -70,6 +72,7 @@ import org.andromeda.link.ui.kit.Separator
 import org.andromeda.link.ui.kit.Symbol
 import org.andromeda.link.ui.kit.Text
 import org.andromeda.link.ui.kit.ValueRow
+import org.andromeda.link.ui.text
 import org.andromeda.link.ui.theme.LinkTheme
 import org.andromeda.link.ui.theme.Tok
 
@@ -168,7 +171,15 @@ fun OnboardingScreen(
     onDone: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: OnboardingViewModel =
-        viewModel { OnboardingViewModel(container.application, container.mirror, container.ringer, container.files) },
+        viewModel {
+            OnboardingViewModel(
+                container.application,
+                container.repository,
+                container.mirror,
+                container.ringer,
+                container.files,
+            )
+        },
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val pager = rememberPagerState(PAGES.indexOfFirst { it.grant == start }.coerceAtLeast(0)) { PAGES.size }
@@ -180,10 +191,14 @@ fun OnboardingScreen(
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
+    var askedGrant by rememberSaveable { mutableStateOf<Grant?>(null) }
     val request =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+            val grant = askedGrant
+            askedGrant = null
             viewModel.refresh()
             container.refreshBrowseRoots()
+            if (grant == Grant.Photos) viewModel.onPhotosGranted()
         }
     val last = pager.currentPage == PAGES.lastIndex
     // The scroll runs in the screen's scope: an effect keyed on currentPage would cancel it halfway, where currentPage
@@ -204,8 +219,13 @@ fun OnboardingScreen(
             if (!pager.isScrollInProgress) next()
         }
     }
+    val resources = LocalResources.current
     Box(modifier) {
-        Screen(background = LinkTheme.scheme.solidRegular) {
+        Screen(
+            toast = state.failure?.text(resources),
+            onToastEnd = viewModel::failureShown,
+            background = LinkTheme.scheme.solidRegular,
+        ) {
             Row(
                 Modifier.fillMaxWidth().padding(start = Tok.Space.p16.dp, end = Tok.Space.p4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -261,6 +281,7 @@ fun OnboardingScreen(
                                 {
                                     val permissions = viewModel.permissions(page.grant)
                                     if (permissions.isNotEmpty()) {
+                                        askedGrant = page.grant
                                         request.launch(permissions)
                                     } else {
                                         viewModel.settings(page.grant, mirrorSettings)?.let(context::startActivity)

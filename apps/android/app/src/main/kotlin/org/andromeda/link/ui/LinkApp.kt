@@ -67,11 +67,22 @@ fun LinkApp(
     pairingLink: StateFlow<String?>,
     onLinkHandle: () -> Unit,
     modifier: Modifier = Modifier,
-    home: HomeViewModel = viewModel { HomeViewModel(container.repository, container.presence, container.mirror, container.clipboard) },
+    home: HomeViewModel =
+        viewModel {
+            HomeViewModel(container.repository, container.presence, container.mirror, container.clipboard, container.bonding)
+        },
     pairing: PairingViewModel = viewModel { PairingViewModel(container.repository) },
     picker: PickerViewModel = viewModel { PickerViewModel(container.files) },
     onboarding: OnboardingViewModel =
-        viewModel { OnboardingViewModel(container.application, container.mirror, container.ringer, container.files) },
+        viewModel {
+            OnboardingViewModel(
+                container.application,
+                container.repository,
+                container.mirror,
+                container.ringer,
+                container.files,
+            )
+        },
 ) {
     val linkHandle by rememberUpdatedState(onLinkHandle)
     var screen by rememberSaveable { mutableStateOf(Screen.Home) }
@@ -236,7 +247,7 @@ fun LinkApp(
                     Screen.Device ->
                         desktopId?.let { id ->
                             DeviceScreen(
-                                viewModel(key = "device-$id") { DeviceViewModel(container.repository, id) },
+                                viewModel(key = "device-$id") { DeviceViewModel(container.repository, container.bonding, id) },
                                 files = container.files,
                                 onMediaGrant = container::refreshBrowseRoots,
                                 onBack = { screen = returnScreen },

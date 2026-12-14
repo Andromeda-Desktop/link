@@ -88,7 +88,10 @@ fun SettingsScreen(
     methodSheet: Boolean,
     onMethodSheet: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
-    viewModel: HomeViewModel = viewModel { HomeViewModel(container.repository, container.presence, container.mirror, container.clipboard) },
+    viewModel: HomeViewModel =
+        viewModel {
+            HomeViewModel(container.repository, container.presence, container.mirror, container.clipboard, container.bonding)
+        },
 ) {
     val context = LocalContext.current
     val state by viewModel.state.collectAsStateWithLifecycle()

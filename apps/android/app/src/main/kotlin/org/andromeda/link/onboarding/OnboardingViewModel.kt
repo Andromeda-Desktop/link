@@ -17,8 +17,13 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 import org.andromeda.link.clipboard.ClipboardWatcher
 import org.andromeda.link.clipboard.LogAccess
+import org.andromeda.link.core.data.LinkRepository
+import org.andromeda.link.core.domain.Feature
+import org.andromeda.link.core.domain.LinkFailure
+import org.andromeda.link.core.domain.linkFailure
 import org.andromeda.link.files.MediaAccess
 import org.andromeda.link.files.PhoneFiles
 import org.andromeda.link.notifications.NotificationMirror
@@ -32,6 +37,7 @@ internal val OPTIONAL = setOf(Grant.Texts, Grant.Photos, Grant.AutoClipboard)
 
 data class OnboardingState(
     val granted: Set<Grant> = emptySet(),
+    val failure: LinkFailure? = null,
 ) {
     val complete: Boolean get() = missing.isEmpty()
 
@@ -47,19 +53,42 @@ data class OnboardingState(
 /** The permission onboarding: what is granted, rechecked whenever the app returns from Settings or a prompt. */
 class OnboardingViewModel(
     private val application: Application,
+    private val repository: LinkRepository,
     mirror: NotificationMirror,
     private val ringer: Ringer,
     private val files: PhoneFiles,
 ) : ViewModel() {
     private val checked = MutableStateFlow(check())
+    private val failure = MutableStateFlow<LinkFailure?>(null)
 
     val state: StateFlow<OnboardingState> =
-        combine(checked, mirror.granted) { others, listener ->
-            OnboardingState(if (listener) others + Grant.NotificationAccess else others - Grant.NotificationAccess)
+        combine(checked, mirror.granted, failure) { others, listener, failed ->
+            OnboardingState(
+                granted = if (listener) others + Grant.NotificationAccess else others - Grant.NotificationAccess,
+                failure = failed,
+            )
         }.stateIn(viewModelScope, SharingStarted.Eagerly, OnboardingState(checked.value))
 
     fun refresh() {
         checked.value = check()
+    }
+
+    fun onPhotosGranted() {
+        if (files.mediaAccess() != MediaAccess.None) enableBrowseForPaired()
+    }
+
+    fun failureShown() {
+        failure.value = null
+    }
+
+    private fun enableBrowseForPaired() {
+        viewModelScope.launch {
+            for (desktop in repository.desktops.value) {
+                repository.setSharing(desktop.id, Feature.Browse, true).exceptionOrNull()?.let {
+                    failure.value = it.linkFailure()
+                }
+            }
+        }
     }
 
     /** The two halves of automatic clipboard, which the page shows apart since only one is given on the phone. */

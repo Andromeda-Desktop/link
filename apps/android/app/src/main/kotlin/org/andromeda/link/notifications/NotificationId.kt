@@ -16,6 +16,7 @@ enum class NotificationId {
     Trash,
     WebcamRequest,
     Webcam,
+    SharingAsk,
     ;
 
     /** Android refuses 0 for a foreground service. */

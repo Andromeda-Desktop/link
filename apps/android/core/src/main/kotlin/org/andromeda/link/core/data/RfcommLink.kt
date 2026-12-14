@@ -1,6 +1,7 @@
 package org.andromeda.link.core.data
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothSocket
@@ -27,9 +28,65 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.thread
+import kotlin.concurrent.withLock
+
+/** Coordinates RFCOMM opens per Bluetooth address: waits while connecting, refuses when a link is live. */
+class LinkGate {
+    private enum class State { CONNECTING, LIVE }
+
+    private val lock = ReentrantLock()
+    private val changed = lock.newCondition()
+    private val states = HashMap<String, State>()
+
+    /**
+     * Waits up to [timeoutNanos] while another open to [address] is connecting, then claims connecting when idle;
+     * returns false when a link already runs there or the wait expires.
+     */
+    fun beginConnect(
+        address: String,
+        timeoutNanos: Long = CONNECT_WAIT_NANOS,
+    ): Boolean =
+        lock.withLock {
+            var remaining = timeoutNanos
+            while (states[address] == State.CONNECTING) {
+                if (remaining <= 0L) return false
+                remaining =
+                    try {
+                        changed.awaitNanos(remaining)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        return false
+                    }
+            }
+            if (states[address] == State.LIVE) {
+                false
+            } else {
+                states[address] = State.CONNECTING
+                true
+            }
+        }
+
+    fun markLive(address: String) =
+        lock.withLock {
+            states[address] = State.LIVE
+            changed.signalAll()
+        }
+
+    fun release(address: String) =
+        lock.withLock {
+            states.remove(address)
+            changed.signalAll()
+        }
+
+    private companion object {
+        val CONNECT_WAIT_NANOS: Long = TimeUnit.SECONDS.toNanos(15)
+    }
+}
 
 /**
  * Reaches a desktop's Link service over RFCOMM or an LE L2CAP channel for the core, which needs a descriptor:
@@ -45,34 +102,68 @@ class RfcommLink(
         if (!allowed()) return NO_PERMISSION.also { Log.i(TAG, "RFCOMM to $address: no BLUETOOTH_CONNECT permission") }
         val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter
         if (adapter == null || !adapter.isEnabled) return BLUETOOTH_OFF.also { Log.i(TAG, "RFCOMM to $address: Bluetooth is off") }
-        // Android's RFCOMM connect to a device and channel that already carry a link disconnects that link.
-        if (!rfcommLive.add(address)) return IN_USE.also { Log.i(TAG, "RFCOMM to $address: a link already runs there") }
         val device = adapter.getRemoteDevice(address)
-        val socket =
+        try {
+            if (!pair && device.bondState != BluetoothDevice.BOND_BONDED) {
+                Log.i(TAG, "RFCOMM to $address: not paired over Bluetooth")
+                return NOT_BONDED
+            }
+        } catch (error: SecurityException) {
+            Log.w(TAG, "RFCOMM to $address: ${error.message}")
+            return NOT_CONNECTED
+        }
+        // Android's RFCOMM connect to a device and channel that already carry a link disconnects that link.
+        if (!rfcommGate.beginConnect(address)) {
+            return IN_USE.also { Log.i(TAG, "RFCOMM to $address: a link already runs there") }
+        }
+        var live = false
+        try {
+            val socket =
+                try {
+                    if (pair) {
+                        if (!bonded(device)) return NOT_BONDED
+                    } else if (device.bondState != BluetoothDevice.BOND_BONDED) {
+                        Log.i(TAG, "RFCOMM to $address: not paired over Bluetooth")
+                        return NOT_BONDED
+                    }
+                    connect(device) ?: return NOT_CONNECTED
+                } catch (error: SecurityException) {
+                    Log.w(TAG, "RFCOMM to $address: ${error.message}")
+                    return NOT_CONNECTED
+                }
+            val (ours, theirs) =
+                try {
+                    ParcelFileDescriptor.createSocketPair()
+                } catch (error: IOException) {
+                    runCatching { socket.close() }
+                    throw error
+                }
+            val writer = ours.dup()
+            val closed = AtomicBoolean(false)
+            val closeAll = {
+                if (closed.compareAndSet(false, true)) {
+                    listOf<Closeable>(socket, ours, writer).forEach { runCatching { it.close() } }
+                    rfcommGate.release(address)
+                }
+            }
+            rfcommGate.markLive(address)
+            live = true
             try {
-                if (pair && !bonded(device)) return NOT_BONDED.also { rfcommLive.remove(address) }
-                connect(device) ?: return NOT_CONNECTED.also { rfcommLive.remove(address) }
-            } catch (error: SecurityException) {
-                Log.w(TAG, "RFCOMM to $address: ${error.message}")
-                rfcommLive.remove(address)
-                return NOT_CONNECTED
+                pump("rfcomm-in", socket.inputStream, FileOutputStream(writer.fileDescriptor)) {
+                    // The core reads end-of-stream only once no end can write, so shut down ours before closing.
+                    runCatching { Os.shutdown(writer.fileDescriptor, OsConstants.SHUT_WR) }
+                    closeAll()
+                }
+                pump("rfcomm-out", FileInputStream(ours.fileDescriptor), socket.outputStream, closeAll)
+                return theirs.detachFd()
+            } catch (error: Throwable) {
+                closeAll()
+                runCatching { theirs.close() }
+                throw error
             }
-        val (ours, theirs) = ParcelFileDescriptor.createSocketPair()
-        val writer = ours.dup()
-        val closed = AtomicBoolean(false)
-        val closeAll = {
-            if (closed.compareAndSet(false, true)) {
-                listOf<Closeable>(socket, ours, writer).forEach { runCatching { it.close() } }
-                rfcommLive.remove(address)
-            }
+        } finally {
+            if (!live) rfcommGate.release(address)
         }
-        pump("rfcomm-in", socket.inputStream, FileOutputStream(writer.fileDescriptor)) {
-            // The core reads end-of-stream only once no end can write, so shut down ours before closing.
-            runCatching { Os.shutdown(writer.fileDescriptor, OsConstants.SHUT_WR) }
-            closeAll()
-        }
-        pump("rfcomm-out", FileInputStream(ours.fileDescriptor), socket.outputStream, closeAll)
-        return theirs.detachFd()
     }
 
     /**
@@ -186,6 +277,7 @@ class RfcommLink(
      * Pairs with [device] unless already paired, and waits for the user to confirm it on both screens: the desktop
      * accepts connections only from devices it is paired with.
      */
+    @SuppressLint("MissingPermission")
     private fun bonded(device: BluetoothDevice): Boolean {
         if (device.bondState == BluetoothDevice.BOND_BONDED) return true
         if (device.bondState == BluetoothDevice.BOND_NONE && !device.createBond()) {
@@ -287,7 +379,7 @@ class RfcommLink(
         /** The desktop's `bluetooth::SERVICE_UUID`. */
         val SERVICE: UUID = UUID.fromString("5c3b1e5a-7d2f-4a8e-9b61-3f0c2d4e8a17")
 
-        /** Addresses with an open RFCOMM link, process-wide since every link shares Android's one connection per device. */
-        val rfcommLive: MutableSet<String> = ConcurrentHashMap.newKeySet()
+        /** Addresses with an open or connecting RFCOMM link, process-wide since every link shares one per device. */
+        val rfcommGate = LinkGate()
     }
 }

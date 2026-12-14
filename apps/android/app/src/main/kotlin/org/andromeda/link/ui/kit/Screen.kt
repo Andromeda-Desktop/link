@@ -174,7 +174,7 @@ private fun ToastHost(
                 Text(shown, LinkTheme.phoneType.body, color = s.label1, align = TextAlign.Center)
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tok.Space.p16.dp)) {
-                    Text(shown, LinkTheme.phoneType.body, color = s.label1, maxLines = 1)
+                    Text(shown, LinkTheme.phoneType.body, Modifier.weight(1f, fill = false), color = s.label1, maxLines = 1)
                     Text(
                         action.label,
                         LinkTheme.phoneType.body.copy(fontWeight = FontWeight.SemiBold),

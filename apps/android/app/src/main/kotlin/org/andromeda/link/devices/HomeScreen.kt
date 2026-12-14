@@ -102,6 +102,7 @@ import org.andromeda.link.media.Artwork
 import org.andromeda.link.media.MediaKeys
 import org.andromeda.link.media.Progress
 import org.andromeda.link.onboarding.Grant
+import org.andromeda.link.presence.BondState
 import org.andromeda.link.ui.kit.BottomFade
 import org.andromeda.link.ui.kit.Capsule
 import org.andromeda.link.ui.kit.CapsuleKind
@@ -121,6 +122,7 @@ import org.andromeda.link.ui.kit.Sheet
 import org.andromeda.link.ui.kit.SwitchRow
 import org.andromeda.link.ui.kit.Symbol
 import org.andromeda.link.ui.kit.Text
+import org.andromeda.link.ui.kit.ToastAction
 import org.andromeda.link.ui.kit.ValueRow
 import org.andromeda.link.ui.text
 import org.andromeda.link.ui.theme.DarkSurface
@@ -153,11 +155,15 @@ fun HomeScreen(
     onViewer: (Desktop) -> Unit,
     onTerminal: (Desktop) -> Unit,
     modifier: Modifier = Modifier,
-    viewModel: HomeViewModel = viewModel { HomeViewModel(container.repository, container.presence, container.mirror, container.clipboard) },
+    viewModel: HomeViewModel =
+        viewModel {
+            HomeViewModel(container.repository, container.presence, container.mirror, container.clipboard, container.bonding)
+        },
     picker: PickerViewModel = viewModel { PickerViewModel(container.files) },
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
+    val bondStates by viewModel.bondStates.collectAsStateWithLifecycle()
     val pick = picker.state.collectAsStateWithLifecycle()
     val pickerActions: PickerActions = picker
     val controls: DeskControls = viewModel
@@ -168,6 +174,15 @@ fun HomeScreen(
     val notificationPermission =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             if (granted) viewModel.notificationsAllowed()
+        }
+    var pendingPairId by rememberSaveable { mutableStateOf<String?>(null) }
+    val askBluetooth =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            viewModel.refreshBond()
+            pendingPairId?.let { id ->
+                pendingPairId = null
+                if (granted) viewModel.pairBluetooth(id)
+            }
         }
     val paired = state.desktops.isNotEmpty()
     // Asked once a desktop is paired, the first moment one can send this phone anything to notify about.
@@ -180,6 +195,7 @@ fun HomeScreen(
     }
     LifecycleResumeEffect(Unit) {
         picker.refresh()
+        viewModel.refreshBond()
         onPauseOrDispose {}
     }
     val toast =
@@ -192,6 +208,36 @@ fun HomeScreen(
             is HomeMessage.Failed -> shown.failure.text(resources)
             null -> null
         }
+    val pairedMessage = message as? HomeMessage.Paired
+    val pairedDesktop = pairedMessage?.let { m -> state.desktops.firstOrNull { it.id == m.desktopId } }
+    val toastAction =
+        if (pairedDesktop != null &&
+            pairedDesktop.bluetoothAddress != null &&
+            pairedDesktop.btPairing &&
+            bondStates[pairedDesktop.id] == BondState.NONE
+        ) {
+            ToastAction(stringResource(R.string.device_bt_pair)) {
+                val id = pairedDesktop.id
+                val missing =
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) !=
+                        PackageManager.PERMISSION_GRANTED
+                if (missing) {
+                    pendingPairId = id
+                    askBluetooth.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                } else {
+                    viewModel.pairBluetooth(id)
+                }
+            }
+        } else {
+            null
+        }
+    LaunchedEffect(pairedMessage, toastAction != null) {
+        if (pairedMessage != null && toastAction != null) {
+            kotlinx.coroutines.delay(PAIRED_ACTION_TOAST_MS)
+            viewModel.messageShown()
+        }
+    }
     val primary = state.primary
     val send = {
         val selected = pick.value.selected
@@ -239,6 +285,7 @@ fun HomeScreen(
             background = if (primary != null) Color.Transparent else LinkTheme.scheme.solidRegular,
             toast = toast,
             onToastEnd = viewModel::messageShown,
+            toastAction = toastAction,
             toastInset = (Tok.Phone.dockInset + Tok.Phone.hit + Tok.Space.p12).dp,
             overlay = {
                 if (primary != null) {
@@ -431,6 +478,7 @@ private fun DeskOverview(
 
 /** The label's top sits this share of the galaxy's radius below its centre. */
 private const val LABEL_DROP = .45f
+private const val PAIRED_ACTION_TOAST_MS = 10_000L
 
 /** Which sheet covers Home; one at a time. */
 private enum class HomeSheet { None, Fixes }

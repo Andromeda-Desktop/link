@@ -14,6 +14,8 @@ import org.andromeda.link.core.domain.DesktopCommand
 import org.andromeda.link.core.domain.Feature
 import org.andromeda.link.core.domain.LinkFailure
 import org.andromeda.link.core.domain.linkFailure
+import org.andromeda.link.presence.BluetoothBonding
+import org.andromeda.link.presence.BondState
 
 const val CAN_CLIPBOARD = "clipboard"
 const val CAN_INPUT = "input"
@@ -33,6 +35,8 @@ data class DeviceState(
     val commands: List<DesktopCommand> = emptyList(),
     /** What the desktop's session can do now; null when it does not say, so nothing is hidden. */
     val capabilities: Set<String>? = null,
+    /** Bluetooth bond state when the desktop offers Bluetooth pairing, else null. */
+    val bondState: BondState? = null,
 ) {
     fun desktopCan(capability: String): Boolean = capabilities?.contains(capability) ?: true
 }
@@ -40,6 +44,7 @@ data class DeviceState(
 /** One desktop: this phone's switches for it, reconnecting, and unpairing. */
 class DeviceViewModel(
     private val repository: LinkRepository,
+    private val bonding: BluetoothBonding,
     private val desktopId: String,
 ) : ViewModel() {
     private val busy = MutableStateFlow(false)
@@ -61,6 +66,8 @@ class DeviceViewModel(
                 commands[desktopId].orEmpty(),
                 capabilities[desktopId],
             )
+        }.combine(bonding.states) { state, bonds ->
+            state.copy(bondState = bonds[desktopId])
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), DeviceState())
 
     /** True once the desktop is unpaired, from here or from the desktop, so the screen leaves. */
@@ -76,6 +83,10 @@ class DeviceViewModel(
 
     /** Dials now instead of waiting for the next redial. */
     fun connect() = act { repository.connect(desktopId) }
+
+    fun pairBluetooth() = act { bonding.pair(desktopId) }
+
+    fun refreshBond() = bonding.refresh()
 
     fun ping() = act { repository.ping(desktopId) }
 

@@ -31,6 +31,7 @@ import org.andromeda.link.core.data.PhoneContacts
 import org.andromeda.link.core.data.PhoneTexts
 import org.andromeda.link.files.MediaAccess
 import org.andromeda.link.files.PhoneFiles
+import org.andromeda.link.files.SharingRequests
 import org.andromeda.link.media.DesktopMedia
 import org.andromeda.link.media.PhoneMedia
 import org.andromeda.link.mic.PhoneMic
@@ -89,8 +90,9 @@ class AppContainer(
     val webcam = PhoneWebcam(application, repository, scope)
     private val mirrorAsk = MirrorAsk(application, repository, scope)
     val calls = Calls(application, repository, scope, mirror::appCall).also { mirror.onCallShown = it::appCallShown }
-    private val bonding = BluetoothBonding(application, repository, scope)
+    val bonding = BluetoothBonding(application, repository, scope)
     val files = PhoneFiles(application)
+    val sharingRequests = SharingRequests(application, repository, ::updateBrowseRoots, scope)
     private val library = MediaLibrary(application) { showTrashPrompt(application, it) }
     private val contacts = PhoneContacts(application) { scope.launch { repository.contactsChanged() } }
     private val texts = PhoneTexts(application) { scope.launch { repository.textsChanged() } }
@@ -119,6 +121,7 @@ class AppContainer(
         mirrorAsk.start()
         calls.start()
         bonding.start()
+        sharingRequests.start()
         // All files access is granted in Settings, so the roots are rechecked whenever the app comes back.
         ProcessLifecycleOwner.get().lifecycle.addObserver(
             LifecycleEventObserver { _, event ->
@@ -148,9 +151,13 @@ class AppContainer(
 
     /** `Storage` needs All files access; `Photos`, the media store by album, needs only the media permissions. */
     fun refreshBrowseRoots() {
+        scope.launch { updateBrowseRoots() }
+    }
+
+    private suspend fun updateBrowseRoots() {
         val roots = if (files.allFiles()) mapOf("Storage" to files.root.absolutePath) else emptyMap()
         val library = library.takeIf { files.mediaAccess() != MediaAccess.None }
-        scope.launch { repository.setBrowseRoots(roots, library) }
+        repository.setBrowseRoots(roots, library)
     }
 }
 

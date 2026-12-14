@@ -25,6 +25,8 @@ import org.andromeda.link.core.domain.RecentClip
 import org.andromeda.link.core.domain.TransferRecord
 import org.andromeda.link.core.domain.linkFailure
 import org.andromeda.link.notifications.NotificationMirror
+import org.andromeda.link.presence.BluetoothBonding
+import org.andromeda.link.presence.BondState
 import org.andromeda.link.presence.Presence
 
 data class HomeState(
@@ -75,6 +77,7 @@ data class NotificationPrefs(
 
 sealed interface HomeMessage {
     data class Paired(
+        val desktopId: String,
         val name: String,
     ) : HomeMessage
 
@@ -144,6 +147,7 @@ class HomeViewModel(
     private val presence: Presence,
     private val mirror: NotificationMirror,
     private val clipboard: ClipboardSync,
+    private val bonding: BluetoothBonding,
 ) : ViewModel(),
     DeskControls {
     private val refreshing = MutableStateFlow(false)
@@ -190,6 +194,8 @@ class HomeViewModel(
 
     /** The one-line message the screen shows, until [messageShown]. */
     val message: StateFlow<HomeMessage?> = _message.asStateFlow()
+
+    val bondStates: StateFlow<Map<String, BondState>> = bonding.states
 
     init {
         viewModelScope.launch { repository.refresh() }
@@ -330,8 +336,16 @@ class HomeViewModel(
     }
 
     fun announce(desktop: Desktop) {
-        _message.value = HomeMessage.Paired(desktop.name)
+        _message.value = HomeMessage.Paired(desktop.id, desktop.name)
     }
+
+    fun pairBluetooth(desktopId: String) =
+        act {
+            _message.update { if (it is HomeMessage.Paired && it.desktopId == desktopId) null else it }
+            bonding.pair(desktopId)
+        }
+
+    fun refreshBond() = bonding.refresh()
 
     fun messageShown() = _message.update { null }
 
