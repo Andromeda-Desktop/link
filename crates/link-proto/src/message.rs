@@ -504,8 +504,8 @@ pub struct SharingAsk {
     pub feature: String,
 }
 
-/// Phone to desktop, once per `sharing-ask`: whether `feature` is now on for this desktop. False when the user
-/// declined, did not answer in time, or the phone does not know the feature.
+/// Phone to desktop, once per answered `sharing-ask`: whether `feature` is now on for this desktop. False when the
+/// user declined or the phone does not know the feature; a question left open gets no answer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SharingAnswer {

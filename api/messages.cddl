@@ -485,8 +485,8 @@ sharing-msg = { type: "sharing", id: uint, body: { allows: [* tstr .size (1..32)
 
 ; Desktop to phone, only when the phone's hello listed "feature:sharing-ask": asks the user on the phone to turn on
 ; a store feature ("browse", ...) for this desktop. The phone answers once with sharing-answer, then sends a sharing
-; when the answer changed what it shares. allowed is false when the user declined, did not answer, or the phone
-; does not know the feature.
+; when the answer changed what it shares. allowed is false when the user declined or the phone does not know the
+; feature. A question the user leaves open gets no answer; the desktop may ask again.
 sharing-ask-msg = { type: "sharing-ask", id: uint, body: { feature: tstr .size (1..32) } }
 sharing-answer-msg = { type: "sharing-answer", id: uint, body: { feature: tstr .size (1..32), allowed: bool } }
 

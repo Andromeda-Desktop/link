@@ -141,6 +141,7 @@ impl ClientActor {
             return;
         }
         let Some(handle) = self.sessions.remove(&id) else { return };
+        self.sharing_asks.retain(|(peer, _)| *peer != id);
         self.relayed.remove(&id);
         self.controlled_by.remove(&id);
         self.status_to.remove(&id);
