@@ -3,7 +3,10 @@ package org.andromeda.link.core.data
 import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCallback
 import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
 import android.bluetooth.BluetoothSocket
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanFilter
@@ -12,9 +15,12 @@ import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.ParcelUuid
 import android.os.SystemClock
+import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import android.util.Log
@@ -31,6 +37,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.thread
 import kotlin.concurrent.withLock
@@ -85,6 +92,78 @@ class LinkGate {
 
     private companion object {
         val CONNECT_WAIT_NANOS: Long = TimeUnit.SECONDS.toNanos(15)
+    }
+}
+
+/**
+ * A GATT connection to the desktop for as long as an L2CAP link to it lives. OEM app freezers (ColorOS's Hans) freeze a
+ * screen-off app even while its L2CAP socket receives data, but never one with a GATT connection; it reconnects when
+ * the GATT link drops while the L2CAP link stays. Both share one LE connection, whose interval it sets: low power while
+ * the link idles, high while data flows, so an idle link wakes the radio least.
+ */
+@SuppressLint("MissingPermission")
+private class GattHold(
+    context: Context,
+    device: BluetoothDevice,
+) : BluetoothGattCallback() {
+    private val closed = AtomicBoolean(false)
+    private val busy = AtomicBoolean(false)
+    private val lastTraffic = AtomicLong(0)
+    private val handler = Handler(Looper.getMainLooper())
+    private val settle = Runnable { settle() }
+    private val gatt: BluetoothGatt? =
+        runCatching { device.connectGatt(context, false, this, BluetoothDevice.TRANSPORT_LE) }
+            .onFailure { Log.w(TAG, "GATT hold to ${device.address}: ${it.message}") }
+            .getOrNull()
+
+    override fun onConnectionStateChange(
+        gatt: BluetoothGatt,
+        status: Int,
+        newState: Int,
+    ) {
+        Log.i(TAG, "GATT hold to ${gatt.device.address}: state $newState status $status")
+        when {
+            newState == BluetoothProfile.STATE_CONNECTED -> prioritize(busy.get())
+            newState == BluetoothProfile.STATE_DISCONNECTED && !closed.get() ->
+                runCatching { gatt.connect() }.onFailure { Log.w(TAG, "GATT hold reconnect: ${it.message}") }
+        }
+    }
+
+    /** Called for each packet either way; raises the connection to high priority on the first after an idle spell. */
+    fun traffic() {
+        lastTraffic.set(SystemClock.elapsedRealtime())
+        if (busy.compareAndSet(false, true)) {
+            prioritize(true)
+            handler.postDelayed(settle, IDLE_MS)
+        }
+    }
+
+    private fun settle() {
+        val idle = SystemClock.elapsedRealtime() - lastTraffic.get()
+        if (idle < IDLE_MS) {
+            handler.postDelayed(settle, IDLE_MS - idle)
+        } else if (busy.compareAndSet(true, false)) {
+            prioritize(false)
+        }
+    }
+
+    private fun prioritize(high: Boolean) {
+        if (closed.get()) return
+        val priority = if (high) BluetoothGatt.CONNECTION_PRIORITY_HIGH else BluetoothGatt.CONNECTION_PRIORITY_LOW_POWER
+        runCatching { gatt?.requestConnectionPriority(priority) }
+            .onFailure { Log.w(TAG, "GATT hold priority: ${it.message}") }
+    }
+
+    fun close() {
+        if (closed.compareAndSet(false, true)) {
+            handler.removeCallbacks(settle)
+            runCatching { gatt?.close() }
+        }
+    }
+
+    private companion object {
+        const val TAG = "RfcommLink"
+        const val IDLE_MS = 5_000L
     }
 }
 
@@ -201,10 +280,18 @@ class RfcommLink(
         }
         val ours = FileDescriptor()
         val theirs = FileDescriptor()
-        Os.socketpair(OsConstants.AF_UNIX, OsConstants.SOCK_SEQPACKET, 0, ours, theirs)
+        try {
+            Os.socketpair(OsConstants.AF_UNIX, OsConstants.SOCK_SEQPACKET, 0, ours, theirs)
+        } catch (error: ErrnoException) {
+            Log.w(TAG, "L2CAP to $address: ${error.message}")
+            runCatching { socket.close() }
+            return NOT_CONNECTED
+        }
+        val hold = GattHold(context, socket.remoteDevice)
         val running = AtomicInteger(2)
         // Shuts both ends at once, so the core and the other pump see the end; closes ours after the last pump.
         val ended = {
+            hold.close()
             runCatching { socket.close() }
             runCatching { Os.shutdown(ours, OsConstants.SHUT_RDWR) }
             if (running.decrementAndGet() == 0) runCatching { Os.close(ours) }
@@ -216,6 +303,7 @@ class RfcommLink(
                 while (true) {
                     val read = input.read(buffer)
                     if (read < 0) break
+                    hold.traffic()
                     Os.write(ours, buffer, 0, read)
                 }
             } catch (_: Exception) {
@@ -231,6 +319,7 @@ class RfcommLink(
                 while (true) {
                     val read = Os.read(ours, buffer, 0, buffer.size)
                     if (read <= 0) break
+                    hold.traffic()
                     output.write(buffer, 0, read)
                 }
             } catch (_: Exception) {
