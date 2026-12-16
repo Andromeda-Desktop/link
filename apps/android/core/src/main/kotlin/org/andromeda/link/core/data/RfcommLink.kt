@@ -98,8 +98,9 @@ class LinkGate {
 /**
  * A GATT connection to the desktop for as long as an L2CAP link to it lives. OEM app freezers (ColorOS's Hans) freeze a
  * screen-off app even while its L2CAP socket receives data, but never one with a GATT connection; it reconnects when
- * the GATT link drops while the L2CAP link stays. Both share one LE connection, whose interval it sets: low power while
- * the link idles, high while data flows, so an idle link wakes the radio least.
+ * the GATT link drops while the L2CAP link stays. Both share one LE connection, whose interval it sets: balanced while
+ * the link idles, high while data flows. Not low power: Linux refuses intervals over its 50 ms default (0x1E), and the
+ * refused link stays at the last high one.
  */
 @SuppressLint("MissingPermission")
 private class GattHold(
@@ -149,7 +150,7 @@ private class GattHold(
 
     private fun prioritize(high: Boolean) {
         if (closed.get()) return
-        val priority = if (high) BluetoothGatt.CONNECTION_PRIORITY_HIGH else BluetoothGatt.CONNECTION_PRIORITY_LOW_POWER
+        val priority = if (high) BluetoothGatt.CONNECTION_PRIORITY_HIGH else BluetoothGatt.CONNECTION_PRIORITY_BALANCED
         runCatching { gatt?.requestConnectionPriority(priority) }
             .onFailure { Log.w(TAG, "GATT hold priority: ${it.message}") }
     }
