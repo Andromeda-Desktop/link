@@ -161,7 +161,10 @@ async fn handle(incoming: quinn::Incoming, server: Arc<PathServer>, context: Arc
             connection.close(code);
             return;
         }
-        Admission::Session => session(&connection, &peer, Some(path), &context).await,
+        Admission::Session => {
+            server.socket.claimable(&quic);
+            session(&connection, &peer, Some(path), &context).await
+        }
         Admission::Pair(attempt) => pairing(&connection, &peer, Some(path), &attempt, &context).await,
     };
     ended(&connection, &peer, result, &context).await;

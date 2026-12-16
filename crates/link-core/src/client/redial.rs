@@ -1,4 +1,4 @@
-use crate::path::{FdLink, LinkKind, StreamLink};
+use crate::path::{FdLink, LinkKind, MessageLink as _, StreamLink};
 
 use super::{
     ClientActor, ClientEvent, CloseCode, DeviceId, Duration, Ended, Error, FIRST_RETRY, Hop, Instant, LinkId,
@@ -56,10 +56,16 @@ impl ClientActor {
         else {
             return;
         };
-        let added = opened.and_then(|fd| match via {
-            Via::Usb => self.phone.add_standby(StreamLink::new(fd, LinkKind::Usb)?, quic),
-            _ => self.phone.add_standby(FdLink::new(fd)?, quic),
-        });
+        let added = match (opened, via) {
+            (Ok(fd), Via::Usb) => StreamLink::new(fd, LinkKind::Usb)
+                .map_err(Error::from)
+                .and_then(|link| self.phone.add_standby(link, quic)),
+            (Ok(fd), _) => match Self::claimed(fd, &quic).await {
+                Ok(link) => self.phone.add_standby(link, quic),
+                Err(error) => Err(error),
+            },
+            (Err(error), _) => Err(error),
+        };
         match (added, via) {
             (Ok(link), Via::Usb) => {
                 let ended = self.phone.socket().link_closed(link);
@@ -78,6 +84,13 @@ impl ClientActor {
             }
             (Err(error), _) => log::info!("{id}: no standby {via:?} link: {error}"),
         }
+    }
+
+    /// A link that carries nothing of `quic` until the session moves onto it: the desktop keeps it only once claimed.
+    async fn claimed(fd: OwnedFd, quic: &quinn::Connection) -> Result<FdLink, Error> {
+        let link = FdLink::new(fd)?;
+        link.send(&crate::path::claim(quic)?).await?;
+        Ok(link)
     }
 
     /// The USB link under `id`'s session ended and its route went back to UDP: a heartbeat shows the desktop the

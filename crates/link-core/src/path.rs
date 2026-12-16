@@ -43,6 +43,11 @@ const LINK_GRACE: Duration = Duration::from_secs(1);
 const INBOUND: usize = 256;
 /// The largest packet a link may deliver; QUIC packets stay far below it.
 const MAX_PACKET: usize = 1 << 16;
+/// Starts a standby claim. A QUIC packet of a claim's length starts the same way with odds of 2^-120.
+const CLAIM_MAGIC: &[u8; 16] = b"\0andromeda-claim";
+/// The TLS exporter label of a claim's proof, which only the two ends of a connection can derive.
+const CLAIM_LABEL: &[u8] = b"andromeda-link standby claim v1";
+type ClaimProof = [u8; 32];
 
 /// What carries a link. Only Bluetooth gets the [`LINK_WINDOW`] cap and counts as "on Bluetooth".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -225,17 +230,101 @@ impl Routes {
     }
 }
 
+/// A live connection a peer may tie a standby link to, and the link it last tied.
+struct Claimable {
+    connection: quinn::Connection,
+    link: Option<LinkId>,
+}
+
 #[derive(Default)]
 struct Shared {
     links: Mutex<Vec<Option<Arc<Slot>>>>,
     routes: Mutex<Routes>,
     next_virtual: AtomicU16,
     next_link: AtomicU16,
+    claims: Mutex<HashMap<ClaimProof, Claimable>>,
+}
+
+/// The first message a phone sends on a standby link it opens beside `connection`, so the desktop keeps the link
+/// though the connection runs elsewhere until it moves there.
+pub fn claim(connection: &quinn::Connection) -> io::Result<Vec<u8>> {
+    let proof = claim_proof(connection)?;
+    Ok([CLAIM_MAGIC.as_slice(), proof.as_slice()].concat())
+}
+
+fn claim_proof(connection: &quinn::Connection) -> io::Result<ClaimProof> {
+    let mut proof = ClaimProof::default();
+    connection
+        .export_keying_material(&mut proof, CLAIM_LABEL, &[])
+        .map_err(|error| io::Error::other(format!("claim proof: {error:?}")))?;
+    Ok(proof)
+}
+
+/// The proof of a message shaped like a claim.
+fn claim_in(packet: &[u8]) -> Option<ClaimProof> {
+    packet.strip_prefix(CLAIM_MAGIC.as_slice())?.try_into().ok()
 }
 
 impl Shared {
     fn slot(&self, id: LinkId) -> Option<Arc<Slot>> {
         lock(&self.links).get(id).cloned().flatten()
+    }
+
+    /// Ties link `id` to the live connection `proof` names, or ends it. The claim crosses an unencrypted link, so a
+    /// copy of it must not displace the link it came on: while a connection's claimed link lives, it keeps the claim.
+    fn claim(self: &Arc<Self>, id: LinkId, proof: &ClaimProof) {
+        let refused = {
+            let mut claims = lock(&self.claims);
+            match claims.get_mut(proof) {
+                None => Some("a claim no live connection proves"),
+                Some(claimable) if claimable.link.is_some_and(|held| self.slot(held).is_some()) => {
+                    Some("a claim another link holds")
+                }
+                Some(claimable) => {
+                    claimable.link = Some(id);
+                    let connection = claimable.connection.clone();
+                    drop(claims);
+                    log::info!("path link {id}: claimed as a standby link");
+                    return self.tie(id, connection);
+                }
+            }
+        };
+        if let Some(why) = refused {
+            self.drop_link(id, &io::Error::other(why));
+        }
+    }
+
+    /// See [`PathSocket::tie`].
+    fn tie(self: &Arc<Self>, id: LinkId, connection: quinn::Connection) {
+        if let Some(slot) = self.slot(id) {
+            slot.tied.store(true, Ordering::Relaxed);
+        }
+        let (shared, link_closed) = (self.clone(), self.link_closed(id));
+        tokio::spawn(async move {
+            tokio::select! {
+                () = link_closed => {
+                    tokio::time::sleep(LINK_GRACE).await;
+                    let remote = canonical(connection.remote_address());
+                    if is_link_address(remote) && !lock(&shared.routes).to.contains_key(&remote) {
+                        connection.close(0u32.into(), b"link closed");
+                    }
+                }
+                _ = connection.closed() => {
+                    // The link carries the connection's own close packet first.
+                    tokio::time::sleep(connection.rtt() * 3).await;
+                    shared.drop_link(id, &io::Error::other("closed"));
+                }
+            }
+        });
+    }
+
+    fn link_closed(&self, id: LinkId) -> impl Future<Output = ()> + Send + 'static {
+        let ended = self.slot(id).map(|slot| slot.ended.subscribe());
+        async move {
+            if let Some(mut ended) = ended {
+                let _ = ended.changed().await;
+            }
+        }
     }
 
     /// Drops a link that closed or failed; its routes fall back to their last UDP address, or end without one.
@@ -406,6 +495,8 @@ impl PathSocket {
         let (inbound, shared, mut ended) = (self.inbound_tx.clone(), self.shared.clone(), ended);
         tokio::spawn(async move {
             let mut buf = vec![0; MAX_PACKET];
+            // Only a link's first message may claim it.
+            let mut first = true;
             loop {
                 let received = tokio::select! {
                     // Closed elsewhere: dropping `link` here and in the writer closes it.
@@ -416,6 +507,12 @@ impl PathSocket {
                     Ok(0) => return shared.drop_link(id, &io::ErrorKind::UnexpectedEof.into()),
                     Ok(len) => {
                         let Some(packet) = buf.get(..len) else { continue };
+                        if std::mem::take(&mut first)
+                            && let Some(proof) = claim_in(packet)
+                        {
+                            shared.claim(id, &proof);
+                            continue;
+                        }
                         if inbound.send((peer, packet.to_vec())).await.is_err() {
                             return;
                         }
@@ -493,36 +590,28 @@ impl PathSocket {
     /// Ties link `id` and `connection`, the one connection it carries: the link ends with the connection, and the
     /// connection with the link while no other route reaches its peer.
     pub fn tie(self: &Arc<Self>, id: LinkId, connection: quinn::Connection) {
-        if let Some(slot) = self.shared.slot(id) {
-            slot.tied.store(true, Ordering::Relaxed);
-        }
-        let (socket, link_closed) = (self.clone(), self.link_closed(id));
+        self.shared.tie(id, connection);
+    }
+
+    /// Lets the peer of `connection`, a server's, keep an accepted link open with a [`claim`] until it ends.
+    pub fn claimable(&self, connection: &quinn::Connection) {
+        let proof = match claim_proof(connection) {
+            Ok(proof) => proof,
+            Err(error) => return log::info!("no standby claims: {error}"),
+        };
+        lock(&self.shared.claims).insert(proof, Claimable { connection: connection.clone(), link: None });
+        let (shared, connection) = (Arc::downgrade(&self.shared), connection.clone());
         tokio::spawn(async move {
-            tokio::select! {
-                () = link_closed => {
-                    tokio::time::sleep(LINK_GRACE).await;
-                    let remote = canonical(connection.remote_address());
-                    if is_link_address(remote) && !lock(&socket.shared.routes).to.contains_key(&remote) {
-                        connection.close(0u32.into(), b"link closed");
-                    }
-                }
-                _ = connection.closed() => {
-                    // The link carries the connection's own close packet first.
-                    tokio::time::sleep(connection.rtt() * 3).await;
-                    socket.close_link(id);
-                }
+            connection.closed().await;
+            if let Some(shared) = shared.upgrade() {
+                lock(&shared.claims).remove(&proof);
             }
         });
     }
 
     /// Resolves once link `id` has ended, at once when it already has.
     pub fn link_closed(&self, id: LinkId) -> impl Future<Output = ()> + Send + 'static {
-        let ended = self.shared.slot(id).map(|slot| slot.ended.subscribe());
-        async move {
-            if let Some(mut ended) = ended {
-                let _ = ended.changed().await;
-            }
-        }
+        self.shared.link_closed(id)
     }
 
     /// Enqueues the whole batch or nothing: a batch cut short would lose its last packets.
@@ -1172,6 +1261,78 @@ mod tests {
         assert!(socket.has_link(id), "the link ended before its peer had time to dial");
         tokio::time::timeout(UNUSED_LINK, socket.link_closed(id)).await?;
         assert!(!socket.has_link(id));
+        Ok(())
+    }
+
+    /// Dials `server` over UDP from a new path socket; the desktop's connection is claimable.
+    #[cfg(unix)]
+    async fn claimable_session()
+    -> std::result::Result<(PathServer, quinn::Connection, Dialed), Box<dyn std::error::Error + Send + Sync>> {
+        let server = PathServer::bind(&Identity::generate()?, "[::1]:0".parse()?)?;
+        let server_addr = server.socket.local_addr()?;
+        let phone = PathSocket::new(std::net::UdpSocket::bind("[::]:0")?)?;
+        let accepted = tokio::spawn(async move {
+            let on_desktop = server.endpoint.accept().await.ok_or("no connection")?.await?;
+            server.socket.claimable(&on_desktop);
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>((server, on_desktop))
+        });
+        let dialed = Dialer::on_path(&Identity::generate()?, phone)?.dial(server_addr, ServerPin::Any).await?;
+        let (server, on_desktop) = accepted.await??;
+        Ok((server, on_desktop, dialed))
+    }
+
+    /// A standby link the phone claims with its live session stays open, though no packet of the session crosses it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_claimed_link_outlives_the_unused_wait() -> Result {
+        let (server, _on_desktop, dialed) = claimable_session().await?;
+        let (phone_end, desk_end) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None)?;
+        let phone_link = FdLink::new(phone_end)?;
+        phone_link.send(&claim(&dialed.connection)?).await?;
+        let id = server.socket.accept_link(FdLink::new(desk_end)?);
+        tokio::time::pause();
+        tokio::time::sleep(UNUSED_LINK + Duration::from_secs(1)).await;
+        assert!(server.socket.has_link(id), "the desktop dropped a claimed standby link");
+        Ok(())
+    }
+
+    /// A claim made with another connection's keys ties nothing, so the link ends like any unused one.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_claim_from_another_connection_ends_with_the_unused_wait() -> Result {
+        let (server, _on_desktop, _dialed) = claimable_session().await?;
+        let (_other_server, _other_desktop, stranger) = claimable_session().await?;
+        let (phone_end, desk_end) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None)?;
+        let phone_link = FdLink::new(phone_end)?;
+        phone_link.send(&claim(&stranger.connection)?).await?;
+        let id = server.socket.accept_link(FdLink::new(desk_end)?);
+        tokio::time::pause();
+        tokio::time::timeout(UNUSED_LINK + Duration::from_secs(1), server.socket.link_closed(id)).await?;
+        Ok(())
+    }
+
+    /// A copy of a claim sent on another link neither keeps that link nor displaces the link the claim came on.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_replayed_claim_leaves_the_first_link_in_place() -> Result {
+        let (server, _on_desktop, dialed) = claimable_session().await?;
+        let claim = claim(&dialed.connection)?;
+        let (phone_end, desk_end) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None)?;
+        let (copy_end, copy_desk_end) =
+            socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None)?;
+        let (phone_link, copy_link) = (FdLink::new(phone_end)?, FdLink::new(copy_end)?);
+        phone_link.send(&claim).await?;
+        let first = server.socket.accept_link(FdLink::new(desk_end)?);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while lock(&server.socket.shared.claims).values().all(|claimable| claimable.link != Some(first)) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        copy_link.send(&claim).await?;
+        let copy = server.socket.accept_link(FdLink::new(copy_desk_end)?);
+        tokio::time::timeout(Duration::from_secs(5), server.socket.link_closed(copy)).await?;
+        assert!(server.socket.has_link(first), "a copied claim displaced the phone's standby link");
         Ok(())
     }
 
