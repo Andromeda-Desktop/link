@@ -169,12 +169,43 @@ private class GattHold(
 }
 
 /**
+ * One [GattHold] per desktop, shared by every L2CAP link to it. ColorOS counts the hold per app and address, so closing
+ * any one of several GATT clients to a desktop ends the app's hold for all of them.
+ */
+private class GattHolds {
+    private val holds = HashMap<String, Pair<GattHold, Int>>()
+
+    @Synchronized
+    fun acquire(
+        context: Context,
+        device: BluetoothDevice,
+    ): GattHold {
+        val (hold, count) = holds[device.address] ?: (GattHold(context, device) to 0)
+        holds[device.address] = hold to count + 1
+        return hold
+    }
+
+    @Synchronized
+    fun release(address: String) {
+        val (hold, count) = holds[address] ?: return
+        if (count > 1) {
+            holds[address] = hold to count - 1
+        } else {
+            holds.remove(address)
+            hold.close()
+        }
+    }
+}
+
+/**
  * Reaches a desktop's Link service over RFCOMM or an LE L2CAP channel for the core, which needs a descriptor:
  * `BluetoothSocket` exposes only streams, so two threads pump it through a socket pair and the core gets the other end.
  */
 class RfcommLink(
     private val context: Context,
 ) : BluetoothLink {
+    private val holds = GattHolds()
+
     override fun open(
         address: String,
         pair: Boolean,
@@ -288,11 +319,12 @@ class RfcommLink(
             runCatching { socket.close() }
             return NOT_CONNECTED
         }
-        val hold = GattHold(context, socket.remoteDevice)
+        val hold = holds.acquire(context, socket.remoteDevice)
+        val released = AtomicBoolean(false)
         val running = AtomicInteger(2)
         // Shuts both ends at once, so the core and the other pump see the end; closes ours after the last pump.
         val ended = {
-            hold.close()
+            if (released.compareAndSet(false, true)) holds.release(socket.remoteDevice.address)
             runCatching { socket.close() }
             runCatching { Os.shutdown(ours, OsConstants.SHUT_RDWR) }
             if (running.decrementAndGet() == 0) runCatching { Os.close(ours) }
