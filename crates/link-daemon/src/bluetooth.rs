@@ -273,18 +273,24 @@ async fn sleep_until(until: Option<Instant>) {
 
 /// How long to wait before looking for the adapter again while it is missing (`bluetoothd` restarting, no adapter).
 #[cfg(target_os = "linux")]
-const ADAPTER_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
+pub(crate) const ADAPTER_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The adapter and a stream that yields when its `Connectable` or `Powered` changes; it ends with `bluetoothd`.
 #[cfg(target_os = "linux")]
-struct Adapter {
+pub(crate) struct Adapter {
     proxy: zbus::Proxy<'static>,
     changes: futures_util::stream::BoxStream<'static, ()>,
 }
 
 #[cfg(target_os = "linux")]
 impl Adapter {
-    async fn watch() -> zbus::Result<Self> {
+    /// Returns once `bluetoothd` leaves the bus.
+    pub(crate) async fn gone(&mut self) {
+        use futures_util::StreamExt as _;
+        while self.changes.next().await.is_some() {}
+    }
+
+    pub(crate) async fn watch() -> zbus::Result<Self> {
         use futures_util::StreamExt as _;
         let bus = zbus::Connection::system().await?;
         let proxy = zbus::Proxy::new_owned(bus, "org.bluez", ADAPTER, "org.bluez.Adapter1").await?;

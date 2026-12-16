@@ -33,8 +33,8 @@ MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
-# AF_NETLINK lists interface addresses for mDNS and the pairing QR code.
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+# AF_NETLINK lists interface addresses for mDNS and the pairing QR code; AF_BLUETOOTH carries Link over L2CAP.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK AF_BLUETOOTH
 CapabilityBoundingSet=
 
 [Install]

@@ -143,7 +143,7 @@ async fn run() -> anyhow::Result<()> {
         async move {
             let bluetooth = bluetooth::Bluetooth::start().await;
             #[cfg(target_os = "linux")]
-            l2cap::start(socket, bluetooth.on_radio()).await;
+            l2cap::start(socket, bluetooth.on_radio());
             if let Some(address) = &bluetooth.address {
                 hub.set_bluetooth(address.clone(), bluetooth.unbonded(), bluetooth.pairing_beacon()).await;
             }
