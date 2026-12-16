@@ -61,6 +61,9 @@ const STATUS_EVERY: Duration = Duration::from_secs(10);
 const CONTROL_EVERY: Duration = Duration::from_millis(150);
 /// How often a session on Bluetooth looks for an IP path to move to.
 const PROBE_EVERY: Duration = Duration::from_secs(30);
+/// How long a session that looked live when its desktop advertised has to answer the heartbeat sent then: the
+/// session's on-demand probe timeout plus the liveness grace, and a second of slack.
+const PROVE_FOR: Duration = Duration::from_secs(5);
 /// Hop counts that pass the phone's own NAT but end before the desktop's; the path's length is unknown.
 const OPEN_TTLS: [u8; 3] = [2, 3, 4];
 
@@ -164,6 +167,9 @@ enum Command {
     },
     SetScreenOn {
         on: bool,
+    },
+    Appeared {
+        address: String,
     },
     Forget {
         id: DeviceId,
@@ -272,6 +278,13 @@ pub struct ClientActor {
     standby: HashMap<DeviceId, (usize, LinkId, Via)>,
     /// Standby links being opened: an L2CAP channel (`Via::Bluetooth`) or a proven USB stream (`Via::Usb`).
     standbys: JoinSet<(DeviceId, usize, Via, Result<OwnedFd, Error>)>,
+    /// Sessions that looked live when their desktop advertised or their USB link ended, by stable id, until the
+    /// heartbeat sent then is due: one that degrades before gives way to a new session, since its desktop may have
+    /// restarted.
+    proving: HashMap<DeviceId, (usize, Instant)>,
+    /// Sessions, by desktop and stable id, whose L2CAP standby is being opened: Android reports one appearance
+    /// several times, and each extra link would only lose its claim.
+    standby_opening: HashSet<(DeviceId, usize)>,
     probes: JoinSet<(DeviceId, Result<Reached, Error>)>,
     /// Ends when a session's USB link ends (the cable came out), with the session's stable id.
     usb_ends: JoinSet<(DeviceId, usize)>,
@@ -359,6 +372,8 @@ pub fn client(phone: Phone, inbox: Inbox) -> (Client, ClientActor, mpsc::Unbound
         next_probe: None,
         standby: HashMap::new(),
         standbys: JoinSet::new(),
+        proving: HashMap::new(),
+        standby_opening: HashSet::new(),
         usb_ends: JoinSet::new(),
         probes: JoinSet::new(),
         probing: HashMap::new(),
@@ -475,6 +490,7 @@ impl ClientActor {
                 self.screen_on = on;
                 self.slot_event(slot::Event::IdleChanged).await;
             }
+            Command::Appeared { address } => self.appeared(&address),
             Command::Forget { id, reply } => drop(reply.send(self.forget(&id))),
             Command::Desktops { reply } => drop(reply.send(self.desktops())),
             Command::SetStatus { status } => {
@@ -862,6 +878,9 @@ impl ClientActor {
                 // A Bluetooth session moves up only through a probe, which proves the IP path first.
                 if !live && let Some(link) = self.standby_for(&from) {
                     self.move_to_standby(from.clone(), link, "the desktop's heartbeat is overdue").await;
+                } else if !live && self.proving_now(&from) {
+                    log::info!("{from}: the desktop advertises but its session is silent; dialling a new one");
+                    self.dial(&from, redial::Start::Any);
                 }
                 if live && let Some(handle) = self.sessions.get(&from) {
                     let items = self.phone.desktops().iter().any(|peer| peer.id == from && peer.has(SHARE_OUTBOX));
@@ -1224,6 +1243,50 @@ mod tests {
         let (tx, _rx) = oneshot::channel();
         actor.session_for(&id, tx);
         assert!(actor.dialing.contains_key(&id), "an explicit connect must not wait for the timer");
+        drop(std::fs::remove_dir_all(dir));
+    }
+
+    /// A desktop seen advertising is dialled at once, whatever backoff its redials reached, unless it paused this
+    /// phone; an address no paired desktop has dials nothing.
+    #[tokio::test(start_paused = true)]
+    #[expect(clippy::expect_used, reason = "a failed step fails the test")]
+    async fn a_desktop_seen_advertising_is_dialled_now() {
+        let dir = std::env::temp_dir().join(format!("link-client-appeared-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let desktop = crate::identity::Identity::generate().expect("desktop key");
+        let id = desktop.device_id();
+        let mut peer = Peer::new(desktop.spki(), "desk".to_owned());
+        peer.bluetooth = Some("AA:BB:CC:DD:EE:0A".to_owned());
+        let mut store = crate::store::Store::default();
+        store.upsert(peer);
+        store.save(&dir.join("store.json")).expect("store");
+        let phone = Phone::new(
+            crate::identity::Identity::generate().expect("phone key"),
+            dir.join("store.json"),
+            "phone".to_owned(),
+            None,
+        )
+        .expect("phone");
+        let (_client, mut actor, _events) = client(phone, Inbox::new(dir.clone(), &dir).expect("inbox"));
+        actor.set_present(true);
+        actor.handle(Command::SetScreenOn { on: false }).await;
+        for _ in 0..8 {
+            actor.retry_due();
+            actor.dialed(id.clone(), Err(Error::Unreachable)).await;
+            let at = actor.retries.get(&id).expect("retry").at;
+            tokio::time::advance(at - Instant::now()).await;
+        }
+        actor.retry_due();
+        actor.dialed(id.clone(), Err(Error::Unreachable)).await;
+        assert!(actor.retries.get(&id).expect("retry").at > Instant::now() + MAX_RETRY);
+        actor.handle(Command::Appeared { address: "aa:bb:cc:dd:ee:0b".to_owned() }).await;
+        assert!(actor.dialing.is_empty(), "another address dialled");
+        actor.handle(Command::Appeared { address: "aa:bb:cc:dd:ee:0a".to_owned() }).await;
+        assert!(actor.dialing.contains_key(&id), "the advertising desktop waited for its backoff");
+        assert!(!actor.retries.contains_key(&id));
+        actor.dialed(id.clone(), Err(Error::Closed(CloseCode::Paused))).await;
+        actor.handle(Command::Appeared { address: "AA:BB:CC:DD:EE:0A".to_owned() }).await;
+        assert!(actor.dialing.is_empty(), "a desktop that paused this phone was dialled");
         drop(std::fs::remove_dir_all(dir));
     }
 

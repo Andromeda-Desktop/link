@@ -41,6 +41,7 @@ import org.andromeda.link.notifications.ShareNotifier
 import org.andromeda.link.notifications.TransferNotifier
 import org.andromeda.link.notifications.showTrashPrompt
 import org.andromeda.link.presence.BluetoothBonding
+import org.andromeda.link.presence.CompanionLink
 import org.andromeda.link.presence.PhoneControl
 import org.andromeda.link.presence.Presence
 import org.andromeda.link.presence.StatusReporter
@@ -91,6 +92,7 @@ class AppContainer(
     private val mirrorAsk = MirrorAsk(application, repository, scope)
     val calls = Calls(application, repository, scope, mirror::appCall).also { mirror.onCallShown = it::appCallShown }
     val bonding = BluetoothBonding(application, repository, scope)
+    val companion = CompanionLink(application, repository, bonding, scope)
     val files = PhoneFiles(application)
     val sharingRequests = SharingRequests(application, repository, ::updateBrowseRoots, scope)
     private val library = MediaLibrary(application) { showTrashPrompt(application, it) }
@@ -121,6 +123,7 @@ class AppContainer(
         mirrorAsk.start()
         calls.start()
         bonding.start()
+        companion.start()
         sharingRequests.start()
         // All files access is granted in Settings, so the roots are rechecked whenever the app comes back.
         ProcessLifecycleOwner.get().lifecycle.addObserver(

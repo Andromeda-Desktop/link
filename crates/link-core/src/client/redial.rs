@@ -2,8 +2,8 @@ use crate::path::{FdLink, LinkKind, MessageLink as _, StreamLink};
 
 use super::{
     ClientActor, ClientEvent, CloseCode, DeviceId, Duration, Ended, Error, FIRST_RETRY, Hop, Instant, LinkId,
-    MAX_IDLE_RETRY, MAX_RETRY, NetworkKind, OPEN_TTLS, OwnedFd, PROBE_EVERY, Peer, Reached, Relay, Retry,
-    SessionHandle, Via, close_code_for, oneshot, punch, reach, slot,
+    LinkState, MAX_IDLE_RETRY, MAX_RETRY, NetworkKind, OPEN_TTLS, OwnedFd, PROBE_EVERY, PROVE_FOR, Peer, Reached,
+    Relay, Retry, SessionHandle, Via, close_code_for, oneshot, punch, reach, slot,
 };
 use crate::phone::Opened;
 
@@ -48,6 +48,9 @@ impl ClientActor {
         via: Via,
         opened: Result<OwnedFd, Error>,
     ) {
+        if via == Via::Bluetooth {
+            self.standby_opening.remove(&(id.clone(), stable_id));
+        }
         let Some(quic) = self
             .sessions
             .get(&id)
@@ -86,6 +89,50 @@ impl ClientActor {
         }
     }
 
+    /// The desktop at Bluetooth `address` advertises within reach. A phone asleep on a session its desktop dropped
+    /// (a restart, a crash, a sleep) learns it only from this: no session dials now, a silent one gives way to a new
+    /// one, and one that looks live proves itself with a heartbeat while its Bluetooth standby opens.
+    pub(super) fn appeared(&mut self, address: &str) {
+        let Some(desktop) = self
+            .phone
+            .desktops()
+            .iter()
+            .find(|peer| peer.bluetooth.as_deref().is_some_and(|known| known.eq_ignore_ascii_case(address)))
+            .cloned()
+        else {
+            return;
+        };
+        let id = desktop.id.clone();
+        if !self.wants(&id) || self.retries.get(&id).is_some_and(|retry| retry.paused) {
+            return;
+        }
+        let Some(handle) = self.sessions.get(&id).filter(|handle| handle.is_live()).cloned() else {
+            log::info!("{id}: the desktop advertises; dialling it now");
+            self.retries.remove(&id);
+            self.dial(&id, Start::Any);
+            return;
+        };
+        if handle.on_bluetooth()
+            || self.standby.get(&id).is_some_and(|&(stable_id, ..)| stable_id == handle.stable_id())
+        {
+            return;
+        }
+        if matches!(handle.link(), LinkState::Degraded { .. }) {
+            log::info!("{id}: the desktop advertises but its session is silent; dialling a new one");
+            self.dial(&id, Start::Any);
+            return;
+        }
+        self.proving.insert(id.clone(), (handle.stable_id(), Instant::now() + PROVE_FOR));
+        handle.wake();
+        self.open_standby(&desktop, &handle);
+    }
+
+    /// Whether `id`'s live session is still proving itself after its desktop advertised.
+    pub(super) fn proving_now(&mut self, id: &DeviceId) -> bool {
+        let Some((stable_id, until)) = self.proving.remove(id) else { return false };
+        Instant::now() < until && self.sessions.get(id).is_some_and(|handle| handle.stable_id() == stable_id)
+    }
+
     /// A link that carries nothing of `quic` until the session moves onto it: the desktop keeps it only once claimed.
     async fn claimed(fd: OwnedFd, quic: &quinn::Connection) -> Result<FdLink, Error> {
         let link = FdLink::new(fd)?;
@@ -101,6 +148,9 @@ impl ClientActor {
         };
         let Some(Hop::Udp(addr)) = handle.path().and_then(crate::path::Route::via) else { return };
         log::info!("{id}: the USB cable is gone; the session is back at {addr}");
+        // The desktop may have gone with the cable (a restart); the phone is awake now, and may sleep through the
+        // idle timeout otherwise.
+        self.proving.insert(id.clone(), (stable_id, Instant::now() + PROVE_FOR));
         handle.wake();
         self.path_changed(&id, Via::LastKnown, Some(addr)).await;
         if let Some(desktop) = self.phone.desktops().iter().find(|peer| peer.id == id).cloned() {

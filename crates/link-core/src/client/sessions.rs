@@ -54,16 +54,8 @@ impl ClientActor {
         self.outbox.live(id.clone(), handle.clone(), desktop.has(SHARE_OUTBOX));
         self.retries.remove(&id);
         self.path_changed(&id, via, addr).await;
-        if !matches!(via, Via::Bluetooth | Via::Relay)
-            && handle.path().is_some()
-            && let Some(open) = self.phone.l2cap_opener(&desktop)
-        {
-            let (id, stable_id) = (id.clone(), handle.stable_id());
-            self.standbys.spawn(async move {
-                let opened =
-                    tokio::task::spawn_blocking(open).await.unwrap_or_else(|join| Err(std::io::Error::other(join)));
-                (id, stable_id, Via::Bluetooth, opened.map_err(Error::from))
-            });
+        if !matches!(via, Via::Bluetooth | Via::Relay) {
+            self.open_standby(&desktop, &handle);
         }
         if let Some(status) = self.status {
             let (handle, status) = (handle.clone(), self.status_message(&id, status));
@@ -76,6 +68,23 @@ impl ClientActor {
         Self::send_sharing(&desktop, &handle).await;
         self.emit(ClientEvent::Connected { desktop, addr, via, resumed });
         handle
+    }
+
+    /// Opens an L2CAP standby link beside `handle`'s IP path, for a desktop that listens on one.
+    pub(super) fn open_standby(&mut self, desktop: &Peer, handle: &SessionHandle) {
+        if handle.path().is_none() {
+            return;
+        }
+        let Some(open) = self.phone.l2cap_opener(desktop) else { return };
+        let (id, stable_id) = (desktop.id.clone(), handle.stable_id());
+        if !self.standby_opening.insert((id.clone(), stable_id)) {
+            return;
+        }
+        self.standbys.spawn(async move {
+            let opened =
+                tokio::task::spawn_blocking(open).await.unwrap_or_else(|join| Err(std::io::Error::other(join)));
+            (id, stable_id, Via::Bluetooth, opened.map_err(Error::from))
+        });
     }
 
     /// What follows a session's move to `via`, whether a new session or the same one on another path.

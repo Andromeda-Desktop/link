@@ -692,6 +692,9 @@ class LinkRepository(
     /** A nearby network nothing uses stays up longer while the screen is on. */
     suspend fun setScreenOn(on: Boolean): Result<Unit> = call { it.setScreenOn(on) }
 
+    /** A paired desktop's Bluetooth LE advertisement appeared; its session redials at once. */
+    suspend fun desktopAppeared(address: String): Result<Unit> = call { it.desktopAppeared(address) }
+
     private suspend fun <T> callAndRefresh(block: suspend (LinkClient) -> T): Result<T> {
         val result = call(block)
         refresh()

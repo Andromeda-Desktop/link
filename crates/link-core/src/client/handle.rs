@@ -28,6 +28,11 @@ impl Client {
         self.commands.send(Command::SetScreenOn { on }).await.map_err(|_| Error::Stopped)
     }
 
+    /// The desktop with this Bluetooth address advertises within reach: a lost or silent session to it redials now.
+    pub async fn desktop_appeared(&self, address: String) -> Result<(), Error> {
+        self.commands.send(Command::Appeared { address }).await.map_err(|_| Error::Stopped)
+    }
+
     /// Queues `share` for the desktop, connecting first if needed; returns once the desktop acknowledged it, or when
     /// it waits in the outbox for the desktop's next session.
     pub async fn share(&self, id: DeviceId, share: Share) -> Result<Sent, Error> {

@@ -18,6 +18,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         pairingLink.value = intent.pairingUri()
         val container = (application as LinkApplication).container
+        container.companion.watch(this)
         setContent {
             LinkTheme {
                 LinkApp(container, pairingLink, onLinkHandle = { pairingLink.value = null })

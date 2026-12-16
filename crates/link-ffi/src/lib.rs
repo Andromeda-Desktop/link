@@ -1195,6 +1195,13 @@ impl LinkClient {
         self.run(async move { client.set_screen_on(on).await }).await
     }
 
+    /// The desktop at this Bluetooth address advertises within reach (Companion Device presence): a lost or silent
+    /// session to it redials now.
+    pub async fn desktop_appeared(&self, address: String) -> Result<(), LinkError> {
+        let client = self.client.clone();
+        self.run(async move { client.desktop_appeared(address).await }).await
+    }
+
     /// Sends text or a link, connecting first if needed, and returns once the desktop acknowledged it.
     pub async fn share(&self, desktop_id: String, kind: ShareKind, text: String) -> Result<ShareSent, LinkError> {
         let (client, id) = (self.client.clone(), parse_id(&desktop_id)?);
