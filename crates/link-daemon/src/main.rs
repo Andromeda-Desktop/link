@@ -57,6 +57,7 @@ use std::sync::Arc;
 use anyhow::Context;
 use link_core::identity::Identity;
 use link_core::inbox::Inbox;
+use link_core::proto::CloseCode;
 use link_core::store::Store;
 use link_core::transfer;
 use link_core::transport::PathServer;
@@ -188,12 +189,18 @@ async fn run() -> anyhow::Result<()> {
     let session = supervisor::run();
     #[cfg(not(windows))]
     let session = std::future::pending::<()>();
-    let stop = async {
-        tokio::select! {
+    let closing = endpoint.clone();
+    let stop = async move {
+        let stopped = tokio::select! {
             () = replaced() => Err(anyhow::anyhow!("an upgrade replaced andromeda-linkd; exiting to run the new one")),
             _ = terminate.recv() => Ok(()),
             _ = tokio::signal::ctrl_c() => Ok(()),
-        }
+        };
+        // Before the listener drops the USB and Bluetooth links a session may run over, so every phone hears the close
+        // and redials the next daemon at once instead of sleeping on a dead session.
+        closing.close(quinn::VarInt::from_u32(CloseCode::Done as u32), b"shutdown");
+        drop(tokio::time::timeout(SHUTDOWN_CLOSE, closing.wait_idle()).await);
+        stopped
     };
     let result = tokio::select! {
         result = hub.run(stop) => result,
@@ -206,7 +213,8 @@ async fn run() -> anyhow::Result<()> {
         () = session => Ok(()),
     };
     endpoint.close(quinn::VarInt::from_u32(0), b"shutdown");
-    endpoint.wait_idle().await;
+    // A connection whose only path was a link dropped above drains only at its idle timeout.
+    drop(tokio::time::timeout(SHUTDOWN_CLOSE, endpoint.wait_idle()).await);
     result
 }
 
@@ -238,6 +246,9 @@ async fn serve_api(
         },
     }
 }
+
+/// How long shutdown waits for every session's close to go out before the links under them drop.
+const SHUTDOWN_CLOSE: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Unassigned at IANA; the ufw profile `Andromeda Link` opens it.
 const DEFAULT_PORT: u16 = 4717;
