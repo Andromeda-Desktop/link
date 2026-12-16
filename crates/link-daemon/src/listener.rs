@@ -76,12 +76,18 @@ impl Listener {
         Self { server, bluetooth: BluetoothState::Starting(bluetooth), context }
     }
 
+    /// Runs until the daemon stops: a closed endpoint only ends accepting, since its sessions' close still has to go
+    /// out over the links this holds.
     pub async fn run(mut self) -> anyhow::Result<()> {
         let mut connections = JoinSet::new();
+        let mut accepting = true;
         loop {
             tokio::select! {
-                incoming = self.server.endpoint.accept() => {
-                    let Some(incoming) = incoming else { return Ok(()) };
+                incoming = self.server.endpoint.accept(), if accepting => {
+                    let Some(incoming) = incoming else {
+                        accepting = false;
+                        continue;
+                    };
                     if connections.len() >= MAX_CONNECTIONS {
                         incoming.refuse();
                     } else if connections.len() >= RETRY_ABOVE && incoming.may_retry() {
@@ -98,6 +104,7 @@ impl Listener {
                         log::error!("connection task: {join}");
                     }
                 }
+                else => std::future::pending::<()>().await,
             }
         }
     }

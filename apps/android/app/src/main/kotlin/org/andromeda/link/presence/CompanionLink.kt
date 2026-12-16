@@ -54,6 +54,9 @@ class CompanionLink(
     private val attempted = mutableSetOf<String>()
     private var asking: String? = null
 
+    /** The desktop whose association dialog is on screen; its result, not the callback, settles the request. */
+    private var shown: String? = null
+
     /** Observes every existing association, and drops the ones whose desktop is no longer paired. */
     fun start() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
@@ -108,7 +111,7 @@ class CompanionLink(
             val address = desktop.bluetoothAddress!!.uppercase()
             attempted += address
             asking = address
-            val callback = Asked()
+            val callback = Asked(address)
             val started =
                 guarded("asking to associate $address") {
                     val builder =
@@ -130,22 +133,27 @@ class CompanionLink(
 
         private fun resumed() = activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
 
-        private fun pending(intentSender: IntentSender) {
+        private fun pending(
+            address: String,
+            intentSender: IntentSender,
+        ) {
             if (!resumed()) {
                 Log.i(TAG, "not showing the association dialog: the app is not in the foreground")
                 asking = null
                 return
             }
-            val shown = guarded("showing the association dialog") { launcher.launch(IntentSenderRequest.Builder(intentSender).build()) }
-            if (shown.isFailure) asking = null
+            val launched = guarded("showing the association dialog") { launcher.launch(IntentSenderRequest.Builder(intentSender).build()) }
+            if (launched.isFailure) asking = null else shown = address
         }
 
-        private inner class Asked : CompanionDeviceManager.Callback() {
+        private inner class Asked(
+            private val address: String,
+        ) : CompanionDeviceManager.Callback() {
             @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-            override fun onAssociationPending(intentSender: IntentSender) = pending(intentSender)
+            override fun onAssociationPending(intentSender: IntentSender) = pending(address, intentSender)
 
             @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
-            override fun onDeviceFound(intentSender: IntentSender) = pending(intentSender)
+            override fun onDeviceFound(intentSender: IntentSender) = pending(address, intentSender)
 
             @RequiresApi(Build.VERSION_CODES.TIRAMISU)
             override fun onAssociationCreated(associationInfo: AssociationInfo) {
@@ -154,7 +162,8 @@ class CompanionLink(
 
             @Suppress("OVERRIDE_DEPRECATION")
             override fun onFailure(error: CharSequence?) {
-                Log.i(TAG, "association with $asking failed: $error")
+                Log.i(TAG, "association with $address failed: $error")
+                if (shown == address) return
                 asking = null
                 ensure()
             }
@@ -163,14 +172,17 @@ class CompanionLink(
 
     @RequiresApi(Build.VERSION_CODES.S)
     private fun ended(resultCode: Int) {
-        val address = asking ?: return
+        val address = shown ?: return
+        shown = null
         asking = null
-        if (resultCode == Activity.RESULT_CANCELED) {
-            Log.i(TAG, "association with $address declined")
-            prefs.edit { putStringSet(KEY_DECLINED, declined() + address) }
-            return
+        when (resultCode) {
+            Activity.RESULT_OK -> manager()?.let(::observeAll)
+            CompanionDeviceManager.RESULT_CANCELED, CompanionDeviceManager.RESULT_USER_REJECTED -> {
+                Log.i(TAG, "association with $address declined")
+                prefs.edit { putStringSet(KEY_DECLINED, declined() + address) }
+            }
+            else -> Log.i(TAG, "association with $address ended: $resultCode")
         }
-        manager()?.let(::observeAll)
     }
 
     @RequiresApi(Build.VERSION_CODES.S)

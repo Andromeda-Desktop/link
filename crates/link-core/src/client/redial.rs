@@ -109,12 +109,12 @@ impl ClientActor {
         let Some(handle) = self.sessions.get(&id).filter(|handle| handle.is_live()).cloned() else {
             log::info!("{id}: the desktop advertises; dialling it now");
             self.retries.remove(&id);
-            self.dial(&id, Start::Any);
+            if let Some(dial) = self.dial(&id, Start::Any) {
+                dial.redial.get_or_insert(FIRST_RETRY);
+            }
             return;
         };
-        if handle.on_bluetooth()
-            || self.standby.get(&id).is_some_and(|&(stable_id, ..)| stable_id == handle.stable_id())
-        {
+        if handle.on_bluetooth() || self.standby_for(&id).is_some() {
             return;
         }
         if matches!(handle.link(), LinkState::Degraded { .. }) {
