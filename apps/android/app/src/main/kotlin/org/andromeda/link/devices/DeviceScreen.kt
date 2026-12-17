@@ -1,7 +1,6 @@
 package org.andromeda.link.devices
 
 import android.Manifest
-import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -39,7 +38,6 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import androidx.core.net.toUri
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.andromeda.link.R
@@ -73,7 +71,6 @@ import org.andromeda.link.ui.theme.Tok
 fun DeviceScreen(
     viewModel: DeviceViewModel,
     files: PhoneFiles,
-    onMediaGrant: () -> Unit,
     onBack: () -> Unit,
     onMirrorApps: () -> Unit,
     onRemote: () -> Unit,
@@ -89,11 +86,6 @@ fun DeviceScreen(
     val context = LocalContext.current
     var allFiles by rememberSaveable { mutableStateOf(PhoneFiles.allFiles(context)) }
     var media by rememberSaveable { mutableStateOf(files.mediaAccess()) }
-    val askMedia =
-        rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-            media = files.mediaAccess()
-            onMediaGrant()
-        }
     val askBluetooth =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             viewModel.refreshBond()
@@ -165,8 +157,7 @@ fun DeviceScreen(
                         controlEnabled,
                         viewModel::setSharing,
                         onMirrorApps,
-                        { context.startActivity(allFilesSettings(context)) },
-                        { askMedia.launch(PhoneFiles.mediaPermissions) },
+                        { context.startActivity(PhoneFiles.allFilesSettings(context)) },
                         { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
                     )
                     Control(desktop, state, onRemote, onPresenter, onViewer, onTerminal, viewModel::ping)
@@ -291,7 +282,6 @@ private fun Grants(
     onShare: (Feature, Boolean) -> Unit,
     onMirrorApps: () -> Unit,
     onAllFiles: () -> Unit,
-    onMedia: () -> Unit,
     onAccessibility: () -> Unit,
 ) {
     val sharing = desktop.sharing
@@ -346,18 +336,13 @@ private fun Grants(
         val rows =
             buildList<@Composable () -> Unit> {
                 add { Toggle(Feature.Browse, R.string.device_open_files, Icons.Folder) }
-                if (sharing.browse && media == MediaAccess.None) {
-                    add {
-                        ValueRow(
-                            stringResource(R.string.device_browse_no_photos, desktop.name),
-                            Modifier.padding(start = SUB_INDENT),
-                        ) { Pill(stringResource(R.string.settings_turn_on), onMedia) }
-                    }
-                }
                 if (sharing.browse && !allFiles) {
                     add {
                         ValueRow(
-                            stringResource(R.string.device_browse_photos_only, desktop.name),
+                            stringResource(
+                                if (media == MediaAccess.None) R.string.device_browse_no_files else R.string.device_browse_photos_only,
+                                desktop.name,
+                            ),
                             Modifier.padding(start = SUB_INDENT),
                         ) { Pill(stringResource(R.string.settings_turn_on), onAllFiles) }
                     }
@@ -457,14 +442,3 @@ private fun Rows(rows: List<@Composable () -> Unit>) {
 
 /** A sub-row starts under its parent's title: the row's symbol and the gap. */
 private val SUB_INDENT = (Tok.Phone.symbol + Tok.Space.p12).dp
-
-/** Android 11+ grants All files access on its own page; Android 10 has only the storage permission in App info. */
-private fun allFilesSettings(context: Context): Intent =
-    Intent(
-        if (Build.VERSION.SDK_INT >= 30) {
-            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION
-        } else {
-            Settings.ACTION_APPLICATION_DETAILS_SETTINGS
-        },
-        "package:${context.packageName}".toUri(),
-    )

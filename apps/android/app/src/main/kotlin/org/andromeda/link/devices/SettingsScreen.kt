@@ -393,7 +393,7 @@ internal fun Grant.title(): Int =
         Grant.Calls -> R.string.settings_grant_calls
         Grant.Bluetooth -> R.string.settings_grant_bluetooth
         Grant.Texts -> R.string.settings_grant_texts
-        Grant.Photos -> R.string.settings_grant_photos
+        Grant.Files -> R.string.settings_grant_files
         Grant.AutoClipboard -> R.string.clipboard_auto_row
     }
 
@@ -404,7 +404,7 @@ private fun Grant.icon(): ImageVector =
         Grant.Battery -> Icons.Battery
         Grant.Calls, Grant.Texts -> Icons.Call
         Grant.Bluetooth -> Icons.Bt
-        Grant.Photos -> Icons.Photo
+        Grant.Files -> Icons.Folder
         Grant.AutoClipboard -> Icons.Clip
     }
 

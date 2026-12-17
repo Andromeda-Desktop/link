@@ -24,16 +24,15 @@ import org.andromeda.link.core.data.LinkRepository
 import org.andromeda.link.core.domain.Feature
 import org.andromeda.link.core.domain.LinkFailure
 import org.andromeda.link.core.domain.linkFailure
-import org.andromeda.link.files.MediaAccess
 import org.andromeda.link.files.PhoneFiles
 import org.andromeda.link.notifications.NotificationMirror
 import org.andromeda.link.ring.Ringer
 
 /** One grant the app asks for, and how it is given: a Settings page, or runtime permissions. */
-enum class Grant { NotificationAccess, DoNotDisturb, PostNotifications, Battery, Calls, Bluetooth, Texts, Photos, AutoClipboard }
+enum class Grant { NotificationAccess, DoNotDisturb, PostNotifications, Battery, Calls, Bluetooth, Texts, Files, AutoClipboard }
 
-/** Grants the setup banner does not ask for: automatic clipboard needs a computer once, and texts and photos are a choice. */
-internal val OPTIONAL = setOf(Grant.Texts, Grant.Photos, Grant.AutoClipboard)
+/** Grants the setup banner does not ask for: automatic clipboard needs a computer once, and texts and files are a choice. */
+internal val OPTIONAL = setOf(Grant.Texts, Grant.Files, Grant.AutoClipboard)
 
 data class OnboardingState(
     val granted: Set<Grant> = emptySet(),
@@ -47,7 +46,7 @@ data class OnboardingState(
     val required: Int get() = Grant.entries.size - OPTIONAL.size
 
     /** Optional grants not given yet that Settings offers; automatic clipboard has its own row there. */
-    val choices: List<Grant> get() = listOf(Grant.Texts, Grant.Photos) - granted
+    val choices: List<Grant> get() = listOf(Grant.Texts, Grant.Files) - granted
 }
 
 /** The permission onboarding: what is granted, rechecked whenever the app returns from Settings or a prompt. */
@@ -69,12 +68,11 @@ class OnboardingViewModel(
             )
         }.stateIn(viewModelScope, SharingStarted.Eagerly, OnboardingState(checked.value))
 
+    /** Rechecks the grants; files just granted turn on browsing for every paired desktop, as the page promises. */
     fun refresh() {
+        val before = checked.value
         checked.value = check()
-    }
-
-    fun onPhotosGranted() {
-        if (files.mediaAccess() != MediaAccess.None) enableBrowseForPaired()
+        if (Grant.Files in checked.value && Grant.Files !in before) enableBrowseForPaired()
     }
 
     fun failureShown() {
@@ -110,7 +108,7 @@ class OnboardingViewModel(
                 }
             Grant.Calls -> CALL_PERMISSIONS
             Grant.Texts -> arrayOf(Manifest.permission.READ_SMS, Manifest.permission.SEND_SMS)
-            Grant.Photos -> PhoneFiles.mediaPermissions
+            Grant.Files -> PhoneFiles.allFilesPermissions
             Grant.Bluetooth ->
                 when {
                     Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
@@ -136,6 +134,7 @@ class OnboardingViewModel(
             // documented way for a companion app to keep it, and the page explains it first.
             Grant.Battery -> Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${application.packageName}"))
             Grant.AutoClipboard -> Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${application.packageName}"))
+            Grant.Files -> PhoneFiles.allFilesSettings(application)
             else -> null
         }?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
@@ -149,7 +148,7 @@ class OnboardingViewModel(
             if (CALL_PERMISSIONS.all(::held)) add(Grant.Calls)
             if (permissions(Grant.Bluetooth).all(::held)) add(Grant.Bluetooth)
             if (permissions(Grant.Texts).all(::held)) add(Grant.Texts)
-            if (files.mediaAccess() != MediaAccess.None) add(Grant.Photos)
+            if (files.allFiles()) add(Grant.Files)
             if (ClipboardWatcher.granted(application)) add(Grant.AutoClipboard)
         }
 

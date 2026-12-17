@@ -4,17 +4,20 @@ import android.Manifest
 import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
+import android.provider.Settings
 import android.util.LruCache
 import android.util.Size
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.andromeda.link.core.data.mimeTypeOf
@@ -47,9 +50,10 @@ class PhoneFiles(
 
     val root: File get() = Environment.getExternalStorageDirectory()
 
-    /** The photo grants MediaLibrary checks; All files access does not count, since the library asks only for these. */
+    /** How much of the photo library MediaStore shows; it shows all of it to an app with All files access. */
     fun mediaAccess(): MediaAccess =
         when {
+            allFiles(context) -> MediaAccess.Full
             granted(
                 if (Build.VERSION.SDK_INT >=
                     33
@@ -169,6 +173,21 @@ class PhoneFiles(
             } else {
                 ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
             }
+
+        /** Android 10 asks for All files access at runtime; later versions grant it only on [allFilesSettings]. */
+        val allFilesPermissions: Array<String> =
+            if (Build.VERSION.SDK_INT >= 30) emptyArray() else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+
+        /** The page that grants All files access: its own page on Android 11+, App info on Android 10. */
+        fun allFilesSettings(context: Context): Intent =
+            Intent(
+                if (Build.VERSION.SDK_INT >= 30) {
+                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION
+                } else {
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS
+                },
+                "package:${context.packageName}".toUri(),
+            )
 
         /** What to ask Android for so Photos and Videos can list the library. */
         val mediaPermissions: Array<String> =

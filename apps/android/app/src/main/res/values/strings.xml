@@ -252,10 +252,11 @@
     <string name="onboarding_bluetooth_p2">It uses no mobile data</string>
     <string name="onboarding_texts_p1">Only for a desktop whose Contacts and texts switch is on</string>
     <string name="onboarding_texts_p2">Link sends a text only when you send it there</string>
-    <string name="onboarding_photos_title">Photos on your desktop</string>
-    <string name="onboarding_photos_body">Optional. Browse and copy this phone\'s photos and videos from your desktop.</string>
-    <string name="onboarding_photos_p1">Only for a paired desktop, over your own connection</string>
-    <string name="onboarding_photos_p2">Allow all photos, or pick the ones Link may see</string>
+    <string name="onboarding_files_title">Files on your desktop</string>
+    <string name="onboarding_files_body">Optional. Open this phone\'s photos, videos, downloads and documents from your desktop\'s Files.</string>
+    <string name="onboarding_files_p1">Only for a paired desktop, over your own connection</string>
+    <string name="onboarding_files_p2">Turn it off for one desktop on its page</string>
+    <string name="onboarding_foot_files">Android opens All files access. Turn on Andromeda Link, then come back.</string>
     <string name="onboarding_foot_notifications">Android opens Notification access. Turn on Andromeda Link, then come back.</string>
     <string name="onboarding_foot_dnd">Android opens Do Not Disturb access. Turn on Andromeda Link, then come back.</string>
     <string name="onboarding_foot_battery">Android asks to let Andromeda Link run in the background. Tap Allow.</string>
@@ -387,7 +388,7 @@
     <string name="device_control_system_hint">Volume, brightness, lock, sleep, Do not disturb</string>
     <string name="device_allowed">Allowed</string>
     <string name="device_not_allowed">Off</string>
-    <string name="device_browse_no_photos">Without Photos access, %1$s cannot see your photos.</string>
+    <string name="device_browse_no_files">Without All files access, %1$s sees no files.</string>
     <string name="device_browse_photos_only">Without All files access, %1$s sees only Photos.</string>
     <string name="device_bt_unpaired">Not paired over Bluetooth. Pair so %1$s reaches this phone without Wi-Fi.</string>
     <string name="device_bt_pair">Pair over Bluetooth</string>
@@ -528,7 +529,7 @@
     <string name="settings_grant_calls">Calls</string>
     <string name="settings_grant_bluetooth">Bluetooth</string>
     <string name="settings_grant_texts">Texts</string>
-    <string name="settings_grant_photos">Photos</string>
+    <string name="settings_grant_files">Files</string>
     <string name="settings_advanced">Advanced</string>
     <string name="log_method">Log access method</string>
     <string name="log_method_hint">How Link sees what you copy</string>

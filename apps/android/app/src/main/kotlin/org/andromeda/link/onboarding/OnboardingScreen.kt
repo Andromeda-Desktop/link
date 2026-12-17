@@ -36,7 +36,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,6 +61,7 @@ import kotlinx.coroutines.launch
 import org.andromeda.link.AppContainer
 import org.andromeda.link.R
 import org.andromeda.link.clipboard.LogAccess
+import org.andromeda.link.files.PhoneFiles
 import org.andromeda.link.ui.kit.Capsule
 import org.andromeda.link.ui.kit.CapsuleKind
 import org.andromeda.link.ui.kit.GroupCard
@@ -145,12 +145,12 @@ private val PAGES =
             R.string.onboarding_foot_ask,
         ),
         Page(
-            Grant.Photos,
-            R.string.onboarding_photos_title,
-            R.string.onboarding_photos_body,
-            Icons.Photo,
-            listOf(R.string.onboarding_photos_p1, R.string.onboarding_photos_p2),
-            R.string.onboarding_foot_ask,
+            Grant.Files,
+            R.string.onboarding_files_title,
+            R.string.onboarding_files_body,
+            Icons.Folder,
+            listOf(R.string.onboarding_files_p1, R.string.onboarding_files_p2),
+            if (PhoneFiles.allFilesPermissions.isEmpty()) R.string.onboarding_foot_files else R.string.onboarding_foot_ask,
         ),
         Page(
             Grant.AutoClipboard,
@@ -191,14 +191,10 @@ fun OnboardingScreen(
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
-    var askedGrant by rememberSaveable { mutableStateOf<Grant?>(null) }
     val request =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-            val grant = askedGrant
-            askedGrant = null
             viewModel.refresh()
             container.refreshBrowseRoots()
-            if (grant == Grant.Photos) viewModel.onPhotosGranted()
         }
     val last = pager.currentPage == PAGES.lastIndex
     // The scroll runs in the screen's scope: an effect keyed on currentPage would cancel it halfway, where currentPage
@@ -281,7 +277,6 @@ fun OnboardingScreen(
                                 {
                                     val permissions = viewModel.permissions(page.grant)
                                     if (permissions.isNotEmpty()) {
-                                        askedGrant = page.grant
                                         request.launch(permissions)
                                     } else {
                                         viewModel.settings(page.grant, mirrorSettings)?.let(context::startActivity)

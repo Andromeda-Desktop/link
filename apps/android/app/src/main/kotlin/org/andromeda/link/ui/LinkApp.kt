@@ -249,7 +249,6 @@ fun LinkApp(
                             DeviceScreen(
                                 viewModel(key = "device-$id") { DeviceViewModel(container.repository, container.bonding, id) },
                                 files = container.files,
-                                onMediaGrant = container::refreshBrowseRoots,
                                 onBack = { screen = returnScreen },
                                 onMirrorApps = { screen = Screen.MirrorApps },
                                 onRemote = {
