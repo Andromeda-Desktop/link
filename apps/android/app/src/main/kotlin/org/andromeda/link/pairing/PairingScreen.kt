@@ -63,6 +63,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import org.andromeda.link.AppContainer
@@ -75,6 +76,7 @@ import org.andromeda.link.ui.kit.Icons
 import org.andromeda.link.ui.kit.Screen
 import org.andromeda.link.ui.kit.Symbol
 import org.andromeda.link.ui.kit.Text
+import org.andromeda.link.ui.rememberGrantRequest
 import org.andromeda.link.ui.text
 import org.andromeda.link.ui.theme.LinkTheme
 import org.andromeda.link.ui.theme.Tok
@@ -136,6 +138,11 @@ private fun ColumnScope.Scan(
         rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
             granted = it[Manifest.permission.CAMERA] ?: granted
         }
+    val askFromTap = rememberGrantRequest { granted = it[Manifest.permission.CAMERA] ?: granted }
+    LifecycleResumeEffect(Unit) {
+        granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        onPauseOrDispose {}
+    }
     LaunchedEffect(Unit) {
         val missing = wanted.filter { ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED }
         if (missing.isNotEmpty()) ask.launch(missing.toTypedArray())
@@ -152,7 +159,7 @@ private fun ColumnScope.Scan(
                     }
                 !granted ->
                     FinderCard(Icons.Qr, null, stringResource(R.string.scan_camera_needed)) {
-                        Capsule(stringResource(R.string.scan_camera_allow), { ask.launch(wanted) }, kind = CapsuleKind.Primary)
+                        Capsule(stringResource(R.string.scan_camera_allow), { askFromTap(wanted) }, kind = CapsuleKind.Primary)
                     }
                 else -> {
                     QrScanner(onPairingUri, Modifier.fillMaxSize())

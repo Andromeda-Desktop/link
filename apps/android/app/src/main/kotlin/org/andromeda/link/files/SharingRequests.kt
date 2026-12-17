@@ -102,8 +102,8 @@ class SharingRequests(
             NotificationCompat
                 .Builder(context, Channels.TRANSFERS)
                 .setSmallIcon(R.drawable.ic_stat_link)
-                .setContentTitle(context.getString(R.string.sharing_ask_photos_title, name))
-                .setContentText(context.getString(R.string.sharing_ask_photos_body, name))
+                .setContentTitle(context.getString(R.string.sharing_ask_files_title, name))
+                .setContentText(context.getString(R.string.sharing_ask_files_body, name))
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setCategory(NotificationCompat.CATEGORY_CALL)
                 .setContentIntent(open)

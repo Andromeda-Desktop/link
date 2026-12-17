@@ -19,19 +19,37 @@ import org.andromeda.link.ui.kit.CapsuleKind
 import org.andromeda.link.ui.kit.Sheet
 import org.andromeda.link.ui.theme.LinkTheme
 
-/** Prompts the user to turn on Files (`browse`) for a desktop, asking media permissions first when missing. */
+/** Prompts the user to turn on Files (`browse`) for a desktop, asking for All files access first when missing. */
 class SharingAskActivity : ComponentActivity() {
     private val container get() = (application as LinkApplication).container
     private val requests get() = container.sharingRequests
     private var answered = false
+    private var inSettings = false
 
-    private val askMedia =
+    private val askFiles =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-            finishWith(container.files.mediaAccess() != MediaAccess.None)
+            finishWith(canOpen())
         }
+
+    /** Photos alone still give the desktop something to open, so declining All files access keeps them. */
+    private fun canOpen() = container.files.mediaAccess() != MediaAccess.None
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_IN_SETTINGS, inSettings)
+    }
+
+    override fun onRestart() {
+        super.onRestart()
+        if (inSettings) finishWith(canOpen())
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState?.getBoolean(STATE_IN_SETTINGS) == true) {
+            finishWith(canOpen())
+            return
+        }
         val desktopId = intent.getStringExtra(SharingRequests.EXTRA_DESKTOP)
         if (desktopId == null) {
             finish()
@@ -48,8 +66,8 @@ class SharingAskActivity : ComponentActivity() {
                     Sheet(
                         open = true,
                         onDismiss = { finish() },
-                        title = stringResource(R.string.sharing_ask_photos_title, name),
-                        subtitle = stringResource(R.string.sharing_ask_photos_body, name),
+                        title = stringResource(R.string.sharing_ask_files_title, name),
+                        subtitle = stringResource(R.string.sharing_ask_files_body, name),
                     ) {
                         Capsule(
                             stringResource(R.string.sharing_ask_allow),
@@ -71,10 +89,14 @@ class SharingAskActivity : ComponentActivity() {
     }
 
     private fun allow() {
-        if (container.files.mediaAccess() != MediaAccess.None) {
-            finishWith(true)
-        } else {
-            askMedia.launch(PhoneFiles.mediaPermissions)
+        val permissions = PhoneFiles.allFilesPermissions
+        when {
+            container.files.allFiles() -> finishWith(true)
+            permissions.isNotEmpty() -> askFiles.launch(permissions)
+            else -> {
+                inSettings = true
+                startActivity(PhoneFiles.allFilesSettings(this))
+            }
         }
     }
 
@@ -87,6 +109,7 @@ class SharingAskActivity : ComponentActivity() {
 
     companion object {
         private const val EXTRA_ASKED = "asked"
+        private const val STATE_IN_SETTINGS = "in_settings"
 
         fun intent(
             context: Context,

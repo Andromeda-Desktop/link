@@ -1,12 +1,11 @@
 package org.andromeda.link.devices
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -62,6 +62,7 @@ import org.andromeda.link.ui.kit.SwitchRow
 import org.andromeda.link.ui.kit.Symbol
 import org.andromeda.link.ui.kit.Text
 import org.andromeda.link.ui.kit.ValueRow
+import org.andromeda.link.ui.rememberGrantRequest
 import org.andromeda.link.ui.text
 import org.andromeda.link.ui.theme.LinkTheme
 import org.andromeda.link.ui.theme.Tok
@@ -86,12 +87,15 @@ fun DeviceScreen(
     val context = LocalContext.current
     var allFiles by rememberSaveable { mutableStateOf(PhoneFiles.allFiles(context)) }
     var media by rememberSaveable { mutableStateOf(files.mediaAccess()) }
+    var textsMissing by remember { mutableStateOf(missing(context, TEXT_PERMISSIONS)) }
     val askBluetooth =
-        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        rememberGrantRequest { granted ->
             viewModel.refreshBond()
-            if (granted) viewModel.pairBluetooth()
+            if (granted[Manifest.permission.BLUETOOTH_CONNECT] == true) viewModel.pairBluetooth()
         }
+    val askTexts = rememberGrantRequest { textsMissing = missing(context, TEXT_PERMISSIONS) }
     LifecycleResumeEffect(Unit) {
+        textsMissing = missing(context, TEXT_PERMISSIONS)
         controlEnabled = ScreenInput.enabled || LogAccess.helperPossible()
         allFiles = PhoneFiles.allFiles(context)
         media = files.mediaAccess()
@@ -144,7 +148,7 @@ fun DeviceScreen(
                                 ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) !=
                                 PackageManager.PERMISSION_GRANTED
                         if (missing) {
-                            askBluetooth.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                            askBluetooth(arrayOf(Manifest.permission.BLUETOOTH_CONNECT))
                         } else {
                             viewModel.pairBluetooth()
                         }
@@ -154,10 +158,12 @@ fun DeviceScreen(
                         state,
                         allFiles,
                         media,
+                        textsMissing.isNotEmpty(),
                         controlEnabled,
                         viewModel::setSharing,
                         onMirrorApps,
                         { context.startActivity(PhoneFiles.allFilesSettings(context)) },
+                        { askTexts(textsMissing.toTypedArray()) },
                         { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
                     )
                     Control(desktop, state, onRemote, onPresenter, onViewer, onTerminal, viewModel::ping)
@@ -278,10 +284,12 @@ private fun Grants(
     state: DeviceState,
     allFiles: Boolean,
     media: MediaAccess,
+    textsMissing: Boolean,
     controlEnabled: Boolean,
     onShare: (Feature, Boolean) -> Unit,
     onMirrorApps: () -> Unit,
     onAllFiles: () -> Unit,
+    onTexts: () -> Unit,
     onAccessibility: () -> Unit,
 ) {
     val sharing = desktop.sharing
@@ -320,16 +328,24 @@ private fun Grants(
     }
     SectionTitle(stringResource(R.string.device_this_phone))
     GroupCard {
-        Rows(
-            listOf(
-                { Toggle(Feature.Ring, R.string.feature_ring, Icons.Bell) },
-                { Toggle(Feature.Calls, R.string.feature_calls, Icons.Call) },
-                { Toggle(Feature.Messages, R.string.feature_messages, Icons.Msg) },
-                { Toggle(Feature.Speaker, R.string.feature_speaker, Icons.Vol) },
-                { Toggle(Feature.Mic, R.string.feature_mic, Icons.Mic) },
-                { Toggle(Feature.Webcam, R.string.feature_webcam, Icons.Video) },
-            ),
-        )
+        val rows =
+            buildList<@Composable () -> Unit> {
+                add { Toggle(Feature.Ring, R.string.feature_ring, Icons.Bell) }
+                add { Toggle(Feature.Calls, R.string.feature_calls, Icons.Call) }
+                add { Toggle(Feature.Messages, R.string.feature_messages, Icons.Msg) }
+                if (sharing.messages && textsMissing) {
+                    add {
+                        ValueRow(
+                            stringResource(R.string.device_messages_missing, desktop.name),
+                            Modifier.padding(start = SUB_INDENT),
+                        ) { Pill(stringResource(R.string.settings_turn_on), onTexts) }
+                    }
+                }
+                add { Toggle(Feature.Speaker, R.string.feature_speaker, Icons.Vol) }
+                add { Toggle(Feature.Mic, R.string.feature_mic, Icons.Mic) }
+                add { Toggle(Feature.Webcam, R.string.feature_webcam, Icons.Video) }
+            }
+        Rows(rows)
     }
     SectionTitle(stringResource(R.string.device_can_open, desktop.name))
     GroupCard {
@@ -442,3 +458,12 @@ private fun Rows(rows: List<@Composable () -> Unit>) {
 
 /** A sub-row starts under its parent's title: the row's symbol and the gap. */
 private val SUB_INDENT = (Tok.Phone.symbol + Tok.Space.p12).dp
+
+/** What Contacts and texts reads and sends with: names from contacts, and the texts themselves. */
+private val TEXT_PERMISSIONS =
+    listOf(Manifest.permission.READ_CONTACTS, Manifest.permission.READ_SMS, Manifest.permission.SEND_SMS)
+
+private fun missing(
+    context: Context,
+    permissions: List<String>,
+): List<String> = permissions.filter { ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED }

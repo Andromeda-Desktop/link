@@ -5,8 +5,6 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -72,6 +70,7 @@ import org.andromeda.link.ui.kit.Separator
 import org.andromeda.link.ui.kit.Symbol
 import org.andromeda.link.ui.kit.Text
 import org.andromeda.link.ui.kit.ValueRow
+import org.andromeda.link.ui.rememberGrantRequest
 import org.andromeda.link.ui.text
 import org.andromeda.link.ui.theme.LinkTheme
 import org.andromeda.link.ui.theme.Tok
@@ -192,7 +191,7 @@ fun OnboardingScreen(
         onDispose { lifecycle.removeObserver(observer) }
     }
     val request =
-        rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        rememberGrantRequest {
             viewModel.refresh()
             container.refreshBrowseRoots()
         }
@@ -277,7 +276,7 @@ fun OnboardingScreen(
                                 {
                                     val permissions = viewModel.permissions(page.grant)
                                     if (permissions.isNotEmpty()) {
-                                        request.launch(permissions)
+                                        request(permissions)
                                     } else {
                                         viewModel.settings(page.grant, mirrorSettings)?.let(context::startActivity)
                                     }

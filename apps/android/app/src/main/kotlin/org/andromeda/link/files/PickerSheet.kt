@@ -1,14 +1,8 @@
 package org.andromeda.link.files
 
-import android.content.Intent
-import android.net.Uri
-import android.os.Build
-import android.provider.Settings
 import android.text.format.DateUtils
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -75,6 +69,7 @@ import org.andromeda.link.ui.kit.Pill
 import org.andromeda.link.ui.kit.Segmented
 import org.andromeda.link.ui.kit.Symbol
 import org.andromeda.link.ui.kit.Text
+import org.andromeda.link.ui.rememberGrantRequest
 import org.andromeda.link.ui.theme.LinkTheme
 import org.andromeda.link.ui.theme.Tok
 import org.andromeda.link.ui.theme.elevation
@@ -176,14 +171,14 @@ private fun MediaGrid(
     items: List<PhoneItem>,
     icon: ImageVector,
 ) {
-    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { viewModel.refresh() }
+    val ask = rememberGrantRequest { viewModel.refresh() }
     if (state.access == MediaAccess.None) {
         Notice(
             icon,
             stringResource(R.string.picker_media_title),
             stringResource(R.string.picker_media_hint),
             stringResource(R.string.picker_media_allow),
-        ) { ask.launch(PhoneFiles.mediaPermissions) }
+        ) { ask(PhoneFiles.mediaPermissions) }
         return
     }
     Column {
@@ -199,7 +194,7 @@ private fun MediaGrid(
                     Modifier.weight(1f),
                     color = LinkTheme.scheme.label2,
                 )
-                Pill(stringResource(R.string.picker_partial_more), { ask.launch(PhoneFiles.mediaPermissions) })
+                Pill(stringResource(R.string.picker_partial_more), { ask(PhoneFiles.mediaPermissions) })
             }
         }
         if (items.isEmpty()) {
@@ -224,7 +219,7 @@ private fun FileList(
     state: PickerState,
 ) {
     val context = LocalContext.current
-    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { viewModel.refresh() }
+    val ask = rememberGrantRequest { viewModel.refresh() }
     if (!state.allFiles) {
         Notice(
             Icons.Folder,
@@ -232,13 +227,8 @@ private fun FileList(
             stringResource(R.string.picker_files_hint),
             stringResource(R.string.picker_files_allow),
         ) {
-            if (Build.VERSION.SDK_INT >= 30) {
-                context.startActivity(
-                    Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${context.packageName}")),
-                )
-            } else {
-                ask.launch(PhoneFiles.mediaPermissions)
-            }
+            val permissions = PhoneFiles.allFilesPermissions
+            if (permissions.isEmpty()) context.startActivity(PhoneFiles.allFilesSettings(context)) else ask(permissions)
         }
         return
     }

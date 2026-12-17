@@ -124,6 +124,7 @@ import org.andromeda.link.ui.kit.Symbol
 import org.andromeda.link.ui.kit.Text
 import org.andromeda.link.ui.kit.ToastAction
 import org.andromeda.link.ui.kit.ValueRow
+import org.andromeda.link.ui.rememberGrantRequest
 import org.andromeda.link.ui.text
 import org.andromeda.link.ui.theme.DarkSurface
 import org.andromeda.link.ui.theme.LinkTheme
@@ -177,11 +178,11 @@ fun HomeScreen(
         }
     var pendingPairId by rememberSaveable { mutableStateOf<String?>(null) }
     val askBluetooth =
-        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        rememberGrantRequest { granted ->
             viewModel.refreshBond()
             pendingPairId?.let { id ->
                 pendingPairId = null
-                if (granted) viewModel.pairBluetooth(id)
+                if (granted[Manifest.permission.BLUETOOTH_CONNECT] == true) viewModel.pairBluetooth(id)
             }
         }
     val paired = state.desktops.isNotEmpty()
@@ -224,7 +225,7 @@ fun HomeScreen(
                         PackageManager.PERMISSION_GRANTED
                 if (missing) {
                     pendingPairId = id
-                    askBluetooth.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                    askBluetooth(arrayOf(Manifest.permission.BLUETOOTH_CONNECT))
                 } else {
                     viewModel.pairBluetooth(id)
                 }
