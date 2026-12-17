@@ -244,6 +244,8 @@ namespace linkapp {
     [[nodiscard]] std::unique_ptr<Node> createItem() override;
     void bindItem(Renderer& renderer, Node& item, std::size_t index, float width, bool hovered) override;
     void onActivate(std::size_t index) override;
+    // Rows point into the client's activity: the owner calls this on every client change, before a click can land.
+    void refresh() const;
 
   private:
     using Item = std::variant<const TransferEntry*, const ClipEntry*, const StreamKind*>;
@@ -255,7 +257,9 @@ namespace linkapp {
     const float& m_scale;
     Section m_section;
     Hooks m_hooks;
-    mutable std::vector<Item> m_rows; // refreshed by itemCount
+    mutable std::vector<Item> m_rows; // refreshed by itemCount and refresh
+    // Each index's click as last bound: the list's slots show the last layout until it relayouts after a change.
+    mutable std::vector<std::function<void()>> m_shownActivations;
     mutable Phone m_phone;            // the shown phone, for its stream rows
   };
 
@@ -267,6 +271,7 @@ namespace linkapp {
 
   protected:
     AppWindow& createWindow() override;
+    void windowClosed(AppWindow& window) override;
     // "page" with a page name ("messages") shows that page.
     void action(const std::string& name, const std::vector<std::string>& parameter, const std::string& activationToken) override;
 
@@ -278,6 +283,10 @@ namespace linkapp {
     [[nodiscard]] const PhonePlayer* player() const;
     // The column right of the sidebar: Home's sky and sheet, or a page's sky band over its sheet.
     [[nodiscard]] std::unique_ptr<Node> content(Renderer& renderer, float width, float height);
+    // Nulls every pointer into the last build's scene tree.
+    void forgetSceneNodes();
+    // Drops what the closed window's scene, surface and renderer held; the window object itself is still alive.
+    void releaseWindow();
     // The shown page's own content, inside the sheet.
     [[nodiscard]] std::unique_ptr<Node> pageBody(Renderer& renderer, float width, float height);
     std::unique_ptr<Node> waiting(Renderer& renderer, float width, float height);

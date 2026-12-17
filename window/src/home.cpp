@@ -202,11 +202,8 @@ namespace linkapp {
   }
 
   std::unique_ptr<Node> LinkApp::content(Renderer& renderer, float width, float height) {
-    // The live card's nodes die with the old tree; only the new build may hand them to the tick.
-    m_liveView = {};
-    m_mirrorImage = nullptr;
-    m_mirrorStat = nullptr;
-    m_mirrorArea = nullptr;
+    // Every node pointer of the last build dies with the old tree, whichever page this build shows.
+    forgetSceneNodes();
     auto column = skyColumn(renderer, width, height);
     syncLiveTick();
     return column;

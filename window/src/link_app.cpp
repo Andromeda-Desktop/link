@@ -567,6 +567,12 @@ namespace linkapp {
   }
 
   std::size_t TransferAdapter::itemCount() const {
+    refresh();
+    m_shownActivations.resize(m_rows.size());
+    return m_rows.size();
+  }
+
+  void TransferAdapter::refresh() const {
     const Activity& activity = m_client.activity();
     m_rows.clear();
     for (std::size_t i = 0; i < activity.rowCount(); ++i) {
@@ -586,7 +592,6 @@ namespace linkapp {
         }
       }
     }
-    return m_rows.size();
   }
 
   std::uint64_t TransferAdapter::itemKey(std::size_t index) const {
@@ -610,6 +615,7 @@ namespace linkapp {
     auto& holder = static_cast<Flex&>(item);
     while (!holder.children().empty()) holder.removeChild(holder.children().back().get());
     holder.addChild(build(index, hovered));
+    m_shownActivations[index] = activation(index);
   }
 
   namespace {
@@ -750,7 +756,7 @@ namespace linkapp {
   }
 
   void TransferAdapter::onActivate(std::size_t index) {
-    if (const auto run = activation(index)) run();
+    if (index < m_shownActivations.size() && m_shownActivations[index]) m_shownActivations[index]();
   }
 
   // A transfer's name: its one file, or the count of its files.
@@ -769,13 +775,47 @@ namespace linkapp {
   }
 
   LinkApp::~LinkApp() {
-    if (m_dropSurface != nullptr && m_window != nullptr && m_dropSurface == m_window->surface()) {
-      loop().display().clearDropTarget(*m_dropSurface);
+    if (m_window != nullptr) {
+      if (m_dropSurface != nullptr && m_dropSurface == m_window->surface()) loop().display().clearDropTarget(*m_dropSurface);
+      retireMirrorFrame(true); // its renderer goes with the surface
+      // The scene goes first: the sky's layer in it reads the sky, and the sky cancels on the window's animations.
+      m_window->close();
+      releaseWindow();
     }
     // The viewer's image holds a texture of m_viewCache: the windows go before it.
     destroyWindows();
     loop().removeSource(&m_viewCache);
     if (m_client) m_client->closePhoto();
+  }
+
+  void LinkApp::windowClosed(AppWindow& window) {
+    if (&window == m_window) releaseWindow();
+  }
+
+  void LinkApp::releaseWindow() {
+    forgetSceneNodes();
+    m_searchInput = nullptr;
+    m_dropSurface = nullptr;
+    m_renderer = nullptr;
+    m_mirrorTexture = {};
+    m_mirrorHold.reset();
+    for (RetiredFrame& frame : m_mirrorRetired) {
+      if (frame.fence >= 0) ::close(frame.fence);
+    }
+    m_mirrorRetired.clear();
+    m_sky.reset();
+    m_window = nullptr;
+  }
+
+  void LinkApp::forgetSceneNodes() {
+    m_liveView = {};
+    m_mirrorImage = nullptr;
+    m_mirrorStat = nullptr;
+    m_mirrorArea = nullptr;
+    m_photoGrid = nullptr;
+    m_feedList = {};
+    m_conversationList = nullptr;
+    m_pageSearchInput = nullptr;
   }
 
   LinkApp::DropCue LinkApp::dropCueHere() const {
@@ -973,6 +1013,7 @@ namespace linkapp {
                       .shortcut = KeyChord{.sym = XKB_KEY_Escape, .modifiers = 0},
                       .enabled = [this] { return dismissable(); }, .run = [this] { dismiss(); }});
       m_client->setOnChanged([this] {
+        for (const auto& transfers : m_transfers) transfers->refresh();
         if (m_window == nullptr) return;
         m_commands.listed(m_client->desktopSettings().commands);
         if (m_client->mirror().kind != Mirror::Kind::Showing && m_mirrorTexture.valid()) retireMirrorFrame(true);
@@ -1441,9 +1482,6 @@ namespace linkapp {
   std::string LinkApp::pageTitle(Page page) { return i18n::tr(kPages[static_cast<std::size_t>(page)].title); }
 
   std::unique_ptr<Node> LinkApp::pageBody(Renderer& renderer, float width, float height) {
-    m_photoGrid = nullptr;
-    m_feedList = {};
-    m_conversationList = nullptr;
     m_renderer = &renderer;
     const float s = m_scale = m_window->uiScale();
     if (m_client == nullptr) return emptyState("plug-connected-x", i18n::tr("link.errors.no-bus-title"), i18n::tr("link.errors.no-bus-body"), s);
