@@ -1,0 +1,30 @@
+# Jobs pull these GHCR copies of the Docker Hub images, so a Docker Hub outage cannot fail a release; a failed copy
+# keeps the previous one.
+name: mirror-images
+
+on:
+  schedule:
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [.github/workflows/mirror-images.yml]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          failed=0
+          for image in ubuntu:26.04 debian:testing archlinux:latest; do
+            docker buildx imagetools create --tag "ghcr.io/andromeda-desktop/link-ci/$image" "docker.io/library/$image" \
+              || { echo "::error::copying $image failed"; failed=1; }
+          done
+          exit "$failed"

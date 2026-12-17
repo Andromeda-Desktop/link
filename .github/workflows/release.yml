@@ -76,7 +76,7 @@ jobs:
 
   arch:
     runs-on: ubuntu-24.04
-    container: archlinux:latest
+    container: ghcr.io/andromeda-desktop/link-ci/archlinux:latest
     steps:
       - run: >
           pacman -Syu --noconfirm --needed base-devel git cargo protobuf clang lld dbus fuse3 libpipewire
@@ -101,10 +101,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { distro: ubuntu, image: "ubuntu:26.04", link: deb }
-          - { distro: debian, image: "debian:testing", link: deb }
+          - { distro: ubuntu, image: "ghcr.io/andromeda-desktop/link-ci/ubuntu:26.04", link: deb }
+          - { distro: debian, image: "ghcr.io/andromeda-desktop/link-ci/debian:testing", link: deb }
           - { distro: fedora, image: "registry.fedoraproject.org/fedora:43", link: rpm }
-          - { distro: arch, image: "archlinux:latest", link: arch }
+          - { distro: arch, image: "ghcr.io/andromeda-desktop/link-ci/archlinux:latest", link: arch }
     runs-on: ubuntu-24.04
     container: { image: "${{ matrix.image }}", options: --cap-add SYS_NICE }
     steps:

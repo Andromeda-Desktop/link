@@ -18,10 +18,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { distro: ubuntu, image: "ubuntu:26.04", git: "apt-get update -qq && apt-get install -y -qq git" }
-          - { distro: debian, image: "debian:testing", git: "apt-get update -qq && apt-get install -y -qq git" }
+          - { distro: ubuntu, image: "ghcr.io/andromeda-desktop/link-ci/ubuntu:26.04", git: "apt-get update -qq && apt-get install -y -qq git" }
+          - { distro: debian, image: "ghcr.io/andromeda-desktop/link-ci/debian:testing", git: "apt-get update -qq && apt-get install -y -qq git" }
           - { distro: fedora, image: "registry.fedoraproject.org/fedora:43", git: "dnf install -y -q git" }
-          - { distro: arch, image: "archlinux:latest", git: "pacman -Sy --noconfirm git" }
+          - { distro: arch, image: "ghcr.io/andromeda-desktop/link-ci/archlinux:latest", git: "pacman -Sy --noconfirm git" }
     runs-on: ubuntu-24.04
     container: ${{ matrix.image }}
     steps:
@@ -63,10 +63,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { distro: ubuntu, image: "ubuntu:26.04" }
-          - { distro: debian, image: "debian:testing" }
+          - { distro: ubuntu, image: "ghcr.io/andromeda-desktop/link-ci/ubuntu:26.04" }
+          - { distro: debian, image: "ghcr.io/andromeda-desktop/link-ci/debian:testing" }
           - { distro: fedora, image: "registry.fedoraproject.org/fedora:43" }
-          - { distro: arch, image: "archlinux:latest" }
+          - { distro: arch, image: "ghcr.io/andromeda-desktop/link-ci/archlinux:latest" }
     runs-on: ubuntu-24.04
     container: ${{ matrix.image }}
     steps:
