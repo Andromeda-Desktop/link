@@ -888,7 +888,7 @@ impl Link {
 
     /// Device id to `last_seen` (x, unix seconds), `transport` (s: wifi, bluetooth, or empty when not connected),
     /// `link` (s: live, reconnecting, or empty without a session), `connected` (b: link is live), `storage_free` and `storage_total` (t, bytes; absent when unknown), `battery` (i, percent;
-    /// absent when not connected).
+    /// absent when not connected), `remote_control` (b: a phone is controlling this desktop, its screen streaming to it).
     #[zbus(property)]
     fn device_info(&self) -> HashMap<String, HashMap<String, zbus::Variant<'static>>> {
         self.snapshots.borrow().info.iter().map(|info| (info.id.clone(), info_fields(info))).collect()
@@ -1145,7 +1145,7 @@ impl Link {
     #[zbus(signal)]
     async fn remote_control_requested(emitter: &SignalEmitter<'_>, device_id: &str, source: i32) -> zbus::Result<()>;
 
-    /// The phone ended remote control, or left.
+    /// The phone ended remote control, or left, or `StopRemoteControl` ended it; `link-session` then stops its capture.
     #[zbus(signal)]
     async fn remote_control_stopped(emitter: &SignalEmitter<'_>, device_id: &str) -> zbus::Result<()>;
 
@@ -1180,7 +1180,8 @@ impl Link {
         self.hub.serve_remote(id, stream).await.map_err(fdo::Error::Failed)
     }
 
-    /// Called by `link-session`: ends a phone's remote control, telling it why.
+    /// Called by `link-session` or the desktop shell: ends a phone's remote control, telling it why. While remote
+    /// control runs, it emits `RemoteControlStopped`, which ends `link-session`'s screen capture.
     async fn stop_remote_control(&self, device_id: String, reason: String) -> fdo::Result<()> {
         let id = DeviceId::parse(&device_id).map_err(|_| fdo::Error::InvalidArgs("not a device id".to_owned()))?;
         self.hub.stop_remote(id, reason).await;
@@ -1441,6 +1442,7 @@ fn info_fields(info: &crate::hub::DeviceInfo) -> HashMap<String, zbus::Variant<'
         ("mic".to_owned(), info.mic.into()),
         ("sound".to_owned(), info.sound.into()),
         ("camera".to_owned(), info.camera.into()),
+        ("remote_control".to_owned(), info.remote_control.into()),
     ]);
     if let Some((free, total)) = info.storage {
         fields.insert("storage_free".to_owned(), free.into());

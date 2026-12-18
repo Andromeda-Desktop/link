@@ -115,6 +115,8 @@ pub struct DeviceInfo {
     pub sound: &'static str,
     /// The phone's cameras as a webcam: the same values as `mic`, with the webcam switch.
     pub camera: &'static str,
+    /// The phone is controlling this desktop: a remote control stream is running for it.
+    pub remote_control: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -906,6 +908,7 @@ impl Hub {
                     for id in self.remotes.stop_all() {
                         self.tell_remote_stop(&id, "the desktop stopped sharing its screen").await;
                     }
+                    self.publish();
                 }
             }
             Command::Ping { id, message, reply } => drop(reply.send(self.ping(&id, message).await)),
@@ -1161,6 +1164,7 @@ impl Hub {
             Message::RemoteStop(stop) => {
                 log::info!("{from}: the phone ended remote control: {:?}", stop.reason);
                 self.remotes.stop(&from);
+                self.publish();
                 self.emit(Event::RemoteStopped { id: from }).await;
             }
             Message::SystemResult(result) => {
@@ -1873,6 +1877,7 @@ impl Hub {
                     mic: self.capture_state(&peer.id, Capture::Mic),
                     camera: self.capture_state(&peer.id, Capture::Camera(Facing::Back)),
                     sound: self.capture_state(&peer.id, Capture::Sound),
+                    remote_control: self.remotes.running(&peer.id),
                 }
             })
             .collect();

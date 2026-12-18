@@ -348,6 +348,8 @@
          connected to a phone that plays OpenSpeaker streams with its speaker switch on. mic (s) is ready (connected, the
          phone has a microphone and its switch is on), asking (StartMic waits for the phone), on, or empty. sound (s) has the
          same values for StartPhoneSound, with the screen switch; camera (s) for StartCamera, with the webcam switch.
+         remote_control (b) is true while the phone controls this desktop, its screen streaming to it; StopRemoteControl
+         ends it.
          PropertiesChanged reports
          each change. -->
     <property name="DeviceInfo" type="a{sa{sv}}" access="read"/>
@@ -564,7 +566,7 @@
       <arg name="device_id" type="s"/>
       <arg name="source" type="i"/>
     </signal>
-    <!-- The phone ended remote control, or left. -->
+    <!-- The phone ended remote control, or left, or StopRemoteControl ended it; the session then stops its capture. -->
     <signal name="RemoteControlStopped">
       <arg name="device_id" type="s"/>
     </signal>
@@ -579,7 +581,8 @@
       <arg name="sources" type="a(ss)" direction="in"/>
       <arg name="current" type="u" direction="in"/>
     </method>
-    <!-- Called by the session: ends a phone's remote control and tells it why. -->
+    <!-- Called by the session or the desktop shell: ends a phone's remote control and tells it why. While remote
+         control runs, it emits RemoteControlStopped, which ends the session's screen capture. -->
     <method name="StopRemoteControl">
       <arg name="device_id" type="s" direction="in"/>
       <arg name="reason" type="s" direction="in"/>
