@@ -250,8 +250,8 @@ object Tok {
                 onSliderFill = Color(0xEBFFFFFF),
                 sliderTrack = Color(0x1AFFFFFF),
                 sliderEdge = Color(0x00000000),
-                glassCard = Color(0x0FFFFFFF),
-                glassCardEdge = Color(0x00000000),
+                glassCard = Color(0x1FFFFFFF),
+                glassCardEdge = Color(0x14FFFFFF),
                 scrim = Color(0x66000000),
                 shadow = Color(0xFF000000),
                 window = Color(0xFF1E1E22),
@@ -301,13 +301,13 @@ object Tok {
             )
         val e2 =
             ElevationToken(
-                keyY = 9.0f,
-                keyBlur = 24.0f,
-                keyLight = 0.1f,
+                keyY = 6.0f,
+                keyBlur = 32.0f,
+                keyLight = 0.07f,
                 keyDark = 0.15f,
                 contactY = 1.0f,
                 contactBlur = 6.0f,
-                contactLight = 0.05f,
+                contactLight = 0.03f,
                 contactDark = 0.1f,
             )
         val e3 =
@@ -411,6 +411,11 @@ object Tok {
                 stiffness = 3947.8f,
                 damping = 1.0f,
             )
+        val adapt =
+            SpringToken(
+                stiffness = 246.7f,
+                damping = 1.0f,
+            )
     }
 
     object Motion {
@@ -420,6 +425,9 @@ object Tok {
         val overviewPieceScale = 0.86f
         val staggerMs = 8
         val staggerMax = 6
+        val chromeBarDelayMs = 60
+        val chromeDockDelayMs = 120
+        val decorationScale = 0.95f
         val faceScale = 0.92f
         val pourXShare = 0.15f
         val pourYShare = 0.2f
