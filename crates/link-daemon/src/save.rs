@@ -67,13 +67,15 @@ pub fn mark_origin(path: &Path, url: &str, _name: &str) {
     }
 }
 
-/// Deletes the staging files an earlier run left in `dir` when it died.
+/// Deletes the staging files an earlier run left in `dir` when it died; this run's own files stay, so it may run
+/// beside transfers.
 pub fn sweep(dir: &Path) {
     let Ok(entries) = fs::read_dir(dir) else { return };
+    let own = format!("{STAGE_PREFIX}{}-", std::process::id());
     for entry in entries.filter_map(Result::ok) {
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if name.starts_with(STAGE_PREFIX) && name.ends_with(STAGE_SUFFIX) {
+        if name.starts_with(STAGE_PREFIX) && name.ends_with(STAGE_SUFFIX) && !name.starts_with(&own) {
             drop(fs::remove_file(entry.path()));
         }
     }
@@ -271,10 +273,16 @@ mod tests {
         for name in [".link-save-1-0.part", "photo.jpg", ".link-save-notes.txt"] {
             fs::write(dir.join(name), b"x").expect("file");
         }
+        let receiving = Staged::create(&dir).expect("staged");
         sweep(&dir);
-        let mut left: Vec<_> = fs::read_dir(&dir).expect("dir").filter_map(Result::ok).map(|e| e.file_name()).collect();
-        left.sort();
+        let left = fs::read_dir(&dir).expect("dir").filter_map(Result::ok).count();
+        assert!(receiving.temp.exists(), "a transfer of this run lost its staging file");
+        drop(receiving);
+        let mut left_after: Vec<_> =
+            fs::read_dir(&dir).expect("dir").filter_map(Result::ok).map(|e| e.file_name()).collect();
+        left_after.sort();
         drop(fs::remove_dir_all(&dir));
-        assert_eq!(left, [".link-save-notes.txt", "photo.jpg"]);
+        assert_eq!(left, 3);
+        assert_eq!(left_after, [".link-save-notes.txt", "photo.jpg"]);
     }
 }
