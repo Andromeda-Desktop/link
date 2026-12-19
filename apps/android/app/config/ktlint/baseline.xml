@@ -99,7 +99,7 @@
         <error line="23" column="5" source="compose:modifier-missing-check" />
     </file>
     <file name="src/main/kotlin/org/andromeda/link/notifications/NotificationMirror.kt">
-        <error line="88" column="17" source="standard:backing-property-naming" />
+        <error line="89" column="17" source="standard:backing-property-naming" />
     </file>
     <file name="src/main/kotlin/org/andromeda/link/onboarding/OnboardingScreen.kt">
         <error line="100" column="5" source="standard:function-naming" />

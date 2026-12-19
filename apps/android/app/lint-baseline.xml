@@ -79,28 +79,6 @@
     </issue>
 
     <issue
-        id="NewApi"
-        message="Call requires API level 31 (current min is 29): `android.service.notification.NotificationListenerService.Ranking#getLockscreenVisibilityOverride`"
-        errorLine1="        val override = ranking?.lockscreenVisibilityOverride ?: NotificationListenerService.Ranking.VISIBILITY_NO_OVERRIDE"
-        errorLine2="                                ~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/kotlin/org/andromeda/link/notifications/NotificationMirror.kt"
-            line="231"
-            column="33"/>
-    </issue>
-
-    <issue
-        id="NewApi"
-        message="Call requires API level 30 (current min is 29): `android.app.Notification.MessagingStyle.Message#getMessagesFromBundleArray`"
-        errorLine1="            .getMessagesFromBundleArray(bundles)"
-        errorLine2="             ~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/kotlin/org/andromeda/link/notifications/NotificationMirror.kt"
-            line="243"
-            column="14"/>
-    </issue>
-
-    <issue
         id="StartActivityAndCollapseDeprecated"
         message="TileService#startActivityAndCollapse(Intent) is deprecated. Use TileService#startActivityAndCollapse(PendingIntent) instead."
         errorLine1="            startActivityAndCollapse(intent)"
