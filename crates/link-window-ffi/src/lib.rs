@@ -356,8 +356,29 @@ async fn run(mut commands: mpsc::UnboundedReceiver<Call>, poster: Poster) {
     }
 }
 
-/// Loads andromeda-linkd and link-session as launchd agents through the bundle's install-agents.sh, when they are
-/// missing or name another copy of the app: launchd then keeps them running, as systemd does on Linux.
+/// Runs linkd for `--daemon` and link-session for `--session` as the first argument, with the arguments after it, and
+/// returns the process's exit code; returns -1 for any other first argument, which leaves the process to the window.
+#[cfg(target_os = "macos")]
+#[unsafe(no_mangle)]
+pub extern "C" fn link_agent_main() -> std::ffi::c_int {
+    let mut args = std::env::args().skip(1);
+    let result = match args.next().as_deref() {
+        Some("--daemon") => link_daemon::main(args),
+        Some("--session") => link_session::main(args),
+        _ => return -1,
+    };
+    match result {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("Error: {error:?}");
+            1
+        }
+    }
+}
+
+/// Loads linkd and link-session as launchd agents through the bundle's install-agents.sh, which (re)loads each agent
+/// whose installed plist differs from this app's: launchd then keeps them running, as systemd does on Linux, and an app
+/// moved, or updated by any means, restarts them on its own binary.
 #[cfg(target_os = "macos")]
 fn install_agents() -> std::io::Result<()> {
     // The window is Andromeda Link.app/Contents/MacOS/andromeda-link-app.
@@ -367,12 +388,6 @@ fn install_agents() -> std::io::Result<()> {
     // Gatekeeper runs a downloaded app from a random read-only copy until the user moves it; agents there break.
     if app.to_string_lossy().contains("/AppTranslocation/") {
         return Err(std::io::Error::other("move Andromeda Link to Applications, then open it again"));
-    }
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from).ok_or(std::io::ErrorKind::NotFound)?;
-    let installed = std::fs::read_to_string(home.join("Library/LaunchAgents/org.andromeda.link-session.plist"));
-    let helper = format!("{}/Contents/Library/LoginItems/Andromeda Link Helper.app/", app.display());
-    if installed.is_ok_and(|plist| plist.contains(&helper)) {
-        return Ok(());
     }
     let status = std::process::Command::new(contents.join("Resources/install-agents.sh")).arg(app).status()?;
     if status.success() { Ok(()) } else { Err(std::io::Error::other(format!("install-agents.sh: {status}"))) }

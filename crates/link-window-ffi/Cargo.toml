@@ -17,6 +17,11 @@ log.workspace = true
 tokio.workspace = true
 zbus.workspace = true
 
+# On macOS the window's executable also runs linkd and link-session, so macOS grants all three as Andromeda Link.
+[target.'cfg(target_os = "macos")'.dependencies]
+link-daemon = { path = "../link-daemon" }
+link-session = { path = "../link-session" }
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 
