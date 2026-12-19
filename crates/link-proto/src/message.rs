@@ -60,6 +60,10 @@ pub const WIFI_DIRECT_JOIN: &str = "feature:wifi-direct-join";
 /// A desktop's hello carries this when it takes a group's `mhz` in `wifi-direct`; older desktops refuse the field.
 pub const GROUP_CHANNEL: &str = "feature:group-channel";
 
+/// A phone's hello carries this while it pairs, so a desktop that still knows the phone (the phone forgot it) pairs it
+/// again in its open window instead of opening a session; older desktops skip the entry.
+pub const PAIRING: &str = "feature:pairing";
+
 /// A desktop's hello carries this among its `addresses` when it takes `bt-pairing`; older desktops close a session on
 /// the unknown type, and phones skip entries that are not socket addresses.
 pub const BT_PAIRING: &str = "feature:bt-pairing";

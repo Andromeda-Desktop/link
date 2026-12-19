@@ -67,6 +67,11 @@ impl HubHandle {
         self.request(|reply| Command::Admit { spki, reply }).await.unwrap_or(Admission::Reject(CloseCode::Busy))
     }
 
+    /// Admits a known phone whose hello asks to pair again; an open window takes it as a new pairing.
+    pub async fn readmit(&self, spki: Spki) -> Admission {
+        self.request(|reply| Command::Readmit { spki, reply }).await.unwrap_or(Admission::Reject(CloseCode::Busy))
+    }
+
     pub async fn paired(&self, spki: Spki, name: String, window: u64) {
         self.tell(Command::Paired { spki, name, window }).await;
     }
