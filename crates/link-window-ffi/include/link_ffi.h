@@ -47,6 +47,12 @@ void link_close(LinkConn* conn);
 void link_call(LinkConn* conn, uint64_t token, const char* iface, const char* member, const char* signature,
                const uint8_t* body, size_t len, const int* fds, size_t nfds, uint32_t timeout_ms, uint32_t flags);
 
+#ifdef __APPLE__
+// Runs linkd for --daemon and link-session for --session as the first argument and returns the exit code; -1 for any
+// other argument, which leaves the process to the window.
+int link_agent_main(void);
+#endif
+
 #ifdef __cplusplus
 }
 #endif

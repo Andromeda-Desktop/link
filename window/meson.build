@@ -37,7 +37,17 @@ _ffi_lib = custom_target('link_window_ffi',
   command: [files('cargo_ffi.sh'), '@OUTPUT@', get_option('cargo_target')],
   build_always_stale: true,
 )
-_ffi_native = _darwin ? ['-liconv', '-framework', 'CoreFoundation'] : ['-lpthread', '-ldl', '-lm']
+# On macOS the library also holds linkd and link-session (link_agent_main): `cargo rustc -p link-window-ffi --crate-type
+# staticlib -- --print native-static-libs` lists what they link.
+_ffi_native = ['-lpthread', '-ldl', '-lm']
+if _darwin
+  _ffi_native = ['-liconv', '-lobjc']
+  foreach framework : ['AppKit', 'ApplicationServices', 'CoreAudio', 'CoreFoundation', 'CoreGraphics', 'CoreMedia',
+                       'CoreWLAN', 'Foundation', 'IOBluetooth', 'IOKit', 'ScreenCaptureKit', 'UserNotifications',
+                       'VideoToolbox']
+    _ffi_native += ['-framework', framework]
+  endforeach
+endif
 _ffi = declare_dependency(link_with: _ffi_lib, link_args: _ffi_native,
   compile_args: ['-I' + meson.current_source_dir() / '../crates/link-window-ffi/include'])
 

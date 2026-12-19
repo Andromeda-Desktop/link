@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds "Andromeda Link.app" for arm64 macOS into OUT_DIR, on a Mac or cross on Linux: the static libdesk of the
-# pinned desktop commit (dist/window/libdesk-commit), the window, andromeda-linkd, link-session in its helper bundle,
+# pinned desktop commit (dist/window/libdesk-commit), the window (whose executable also runs linkd and link-session),
 # the now-playing dylib and the desktop's andromeda-app-updater, with every non-system dylib inside and an ad-hoc signature. VERSION: at most 3 numbers.
 #   dist/macos/build.sh DESKTOP_DIR OUT_DIR [VERSION]
 # The desktop's tools/macos/deps.py fetches the Homebrew bottles (on Linux also the Darwin SDK from xtool).
@@ -40,7 +40,7 @@ meson compile -C "$build/window"
 # by leaf name here.
 [ "$(uname)" != Darwin ] || DYLD_LIBRARY_PATH=$deps/lib meson test -C "$build/window" --no-rebuild --print-errorlogs
 cargo build -q --release --locked --target aarch64-apple-darwin --manifest-path "$link/Cargo.toml" \
-  -p link-daemon -p link-session -p link-nowplaying
+  -p link-nowplaying
 # The desktop's self-update helper: the app runs it to check, stage and swap its release.
 cargo build -q --release --locked --target aarch64-apple-darwin --manifest-path "$desktop/system/Cargo.toml" \
   -p andromeda-app-updater
@@ -48,38 +48,32 @@ bin=$build/cargo/aarch64-apple-darwin/release
 
 app="$out/Andromeda Link.app"
 contents=$app/Contents
-helper="$contents/Library/LoginItems/Andromeda Link Helper.app/Contents"
 rm -rf "$app"
-mkdir -p "$contents/MacOS" "$contents/Frameworks" "$contents/Resources/LaunchAgents" "$contents/Resources/translations/link" \
-  "$helper/MacOS" "$helper/Resources"
-cp "$build/window/andromeda-link-app" "$bin/andromeda-linkd" "$bin/andromeda-app-updater" "$contents/MacOS/"
+mkdir -p "$contents/MacOS" "$contents/Frameworks" "$contents/Resources/LaunchAgents" "$contents/Resources/translations/link"
+cp "$build/window/andromeda-link-app" "$bin/andromeda-app-updater" "$contents/MacOS/"
 # linkd hands it to Apple's perl, whose identity MediaRemote still serves (crates/link-nowplaying).
 cp "$bin/liblink_nowplaying.dylib" "$contents/Frameworks/"
-# link-session runs from its own bundle, so Accessibility and notifications name it "Andromeda Link Helper".
-cp "$bin/andromeda-link-session" "$helper/MacOS/"
-sed "s/@VERSION@/$version/" "$link/dist/macos/Helper-Info.plist" > "$helper/Info.plist"
 sed "s/@VERSION@/$version/" "$link/dist/macos/Info.plist" > "$contents/Info.plist"
-cp "$link/dist/macos/AppIcon.icns" "$helper/Resources/"
 cp "$link/dist/macos/AppIcon.icns" "$link/dist/macos/install-agents.sh" "$contents/Resources/"
-cp "$link/dist/macos"/org.andromeda.*.plist "$contents/Resources/LaunchAgents/"
+# The agents' plists carry the version, so install-agents.sh restarts them after any update.
+for plist in "$link/dist/macos"/org.andromeda.*.plist; do
+  sed "s/@VERSION@/$version/" "$plist" > "$contents/Resources/LaunchAgents/$(basename "$plist")"
+done
 cp -R "$(PKG_CONFIG_LIBDIR=$build/libdesk/lib/pkgconfig pkg-config --variable=assetsdir andromeda-desk)" "$contents/Resources/assets"
 cp "$link/window/translations/en.json" "$contents/Resources/translations/link/"
 
-"$desktop/tools/macos/bundle-libdesk.sh" "$app" "" "$contents/MacOS/andromeda-link-app" "$contents/MacOS/andromeda-linkd" \
-  "$helper/MacOS/andromeda-link-session"
+"$desktop/tools/macos/bundle-libdesk.sh" "$app" "" "$contents/MacOS/andromeda-link-app"
 llvm-strip -S "$contents/MacOS/andromeda-link-app"
 # Install-name changes broke the old signatures; a Mac has codesign, Linux rcodesign. A release signs with
 # MACOS_SIGN_IDENTITY: macOS then knows each update by that certificate and keeps its Accessibility grant, which an
 # ad-hoc signature (known by its hash) loses on every update.
 if [ -n "${MACOS_SIGN_IDENTITY:-}" ]; then
   codesign --force --deep --sign "$MACOS_SIGN_IDENTITY" "$app"
-  for bundle in "$app" "${helper%/Contents}"; do
-    requirement=$(codesign -d -r- "$bundle" 2>&1)
-    case $requirement in
-      *"designated => identifier"*" and certificate "*) ;;
-      *) echo "build.sh: $bundle has no certificate requirement: $requirement" >&2; exit 1 ;;
-    esac
-  done
+  requirement=$(codesign -d -r- "$app" 2>&1)
+  case $requirement in
+    *"designated => identifier"*" and certificate "*) ;;
+    *) echo "build.sh: $app has no certificate requirement: $requirement" >&2; exit 1 ;;
+  esac
 elif command -v rcodesign > /dev/null; then
   rcodesign sign "$app" > /dev/null
 else

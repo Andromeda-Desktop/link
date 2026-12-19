@@ -8,8 +8,14 @@
 	<string>org.andromeda.linkd</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/Applications/Andromeda Link.app/Contents/MacOS/andromeda-linkd</string>
+		<string>/Applications/Andromeda Link.app/Contents/MacOS/andromeda-link-app</string>
+		<string>--daemon</string>
 	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>ANDROMEDA_LINK_VERSION</key>
+		<string>@VERSION@</string>
+	</dict>
 	<key>LimitLoadToSessionType</key>
 	<string>Aqua</string>
 	<key>RunAtLoad</key>

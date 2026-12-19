@@ -8,8 +8,14 @@
 	<string>org.andromeda.link-session</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/Applications/Andromeda Link.app/Contents/Library/LoginItems/Andromeda Link Helper.app/Contents/MacOS/andromeda-link-session</string>
+		<string>/Applications/Andromeda Link.app/Contents/MacOS/andromeda-link-app</string>
+		<string>--session</string>
 	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>ANDROMEDA_LINK_VERSION</key>
+		<string>@VERSION@</string>
+	</dict>
 	<key>LimitLoadToSessionType</key>
 	<string>Aqua</string>
 	<key>RunAtLoad</key>
