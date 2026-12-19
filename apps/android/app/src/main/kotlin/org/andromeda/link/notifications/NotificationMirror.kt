@@ -21,6 +21,7 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.NotificationListenerService.RankingMap
 import android.service.notification.StatusBarNotification
 import android.util.Log
+import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.edit
 import kotlinx.coroutines.CoroutineScope
@@ -281,7 +282,11 @@ class NotificationMirror(
         ranking: NotificationListenerService.Ranking?,
     ): Notification? {
         if (fullWhileLocked || !keyguard.isKeyguardLocked) return notification
-        val override = ranking?.lockscreenVisibilityOverride ?: NotificationListenerService.Ranking.VISIBILITY_NO_OVERRIDE
+        val override =
+            ranking
+                ?.takeIf { Build.VERSION.SDK_INT >= Build.VERSION_CODES.S }
+                ?.lockscreenVisibilityOverride
+                ?: NotificationListenerService.Ranking.VISIBILITY_NO_OVERRIDE
         val visibility = if (override == NotificationListenerService.Ranking.VISIBILITY_NO_OVERRIDE) notification.visibility else override
         if (visibility == Notification.VISIBILITY_SECRET) return null
         if (visibility != Notification.VISIBILITY_PRIVATE) return notification
@@ -289,17 +294,16 @@ class NotificationMirror(
     }
 
     /** A conversation's latest messages, one `Sender: text` line each, as the shade shows them. */
-    @Suppress("DEPRECATION")
-    private fun messages(notification: Notification): String {
-        val bundles = notification.extras.getParcelableArray(Notification.EXTRA_MESSAGES) ?: return ""
-        return Notification.MessagingStyle.Message
-            .getMessagesFromBundleArray(bundles)
+    private fun messages(notification: Notification): String =
+        NotificationCompat.MessagingStyle
+            .extractMessagingStyleFromNotification(notification)
+            ?.messages
+            .orEmpty()
             .takeLast(MESSAGES_SHOWN)
             .joinToString("\n") { message ->
-                val sender = message.senderPerson?.name ?: context.getString(R.string.mirror_you)
+                val sender = message.person?.name ?: context.getString(R.string.mirror_you)
                 "$sender: ${message.text}"
             }
-    }
 
     /** Each action keeps its index as its id, so a command finds it again in the live notification. */
     private fun buttons(notification: Notification): List<NotificationButton> =
