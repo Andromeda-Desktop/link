@@ -76,7 +76,7 @@ if [ -n "${MACOS_SIGN_IDENTITY:-}" ]; then
   for bundle in "$app" "${helper%/Contents}"; do
     requirement=$(codesign -d -r- "$bundle" 2>&1)
     case $requirement in
-      *"certificate leaf"*) ;;
+      *"designated => identifier"*" and certificate "*) ;;
       *) echo "build.sh: $bundle has no certificate requirement: $requirement" >&2; exit 1 ;;
     esac
   done
