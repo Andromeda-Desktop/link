@@ -169,10 +169,7 @@ async fn pump(conn: u64, session: &SessionHandle, mut queue: mpsc::Receiver<Vec<
 
     let ended = |e: &dyn std::fmt::Display| Failure::Ended(e.to_string());
     let path = socket_path().map_err(Failure::Unavailable)?;
-    let socket = timeout(STEP_TIMEOUT, tokio::net::UnixStream::connect(&path))
-        .await
-        .map_err(|_| Failure::Unavailable(std::io::ErrorKind::TimedOut.into()))?
-        .map_err(Failure::Unavailable)?;
+    let socket = connect(&path).await.map_err(Failure::Unavailable)?;
     let (mut reader, mut writer) = socket.into_split();
     let mut stream =
         timeout(STEP_TIMEOUT, session.connection().open_uni()).await.map_err(|e| ended(&e))?.map_err(|e| ended(&e))?;
@@ -198,15 +195,95 @@ async fn pump(conn: u64, session: &SessionHandle, mut queue: mpsc::Receiver<Vec<
     }
 }
 
+/// Connects to ptyd. Linux starts it from its systemd socket; on macOS this starts the Terminal app's own ptyd, as the
+/// Terminal window does, so the phone reaches Terminal with no window open.
+#[cfg(unix)]
+async fn connect(path: &std::path::Path) -> std::io::Result<tokio::net::UnixStream> {
+    use link_core::control::STEP_TIMEOUT;
+    use tokio::net::UnixStream;
+    use tokio::time::timeout;
+
+    let first = timeout(STEP_TIMEOUT, UnixStream::connect(path)).await.map_err(|_| std::io::ErrorKind::TimedOut)?;
+    #[cfg(target_os = "macos")]
+    if first.is_err() && start_ptyd(path) {
+        for _ in 0..50 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            if let Ok(socket) = UnixStream::connect(path).await {
+                return Ok(socket);
+            }
+        }
+    }
+    first
+}
+
+/// Starts the installed Terminal app's ptyd on `path`, in its own process group so it outlives a Link restart with its
+/// sessions; it exits by itself 30 s after its last client.
+#[cfg(target_os = "macos")]
+fn start_ptyd(path: &std::path::Path) -> bool {
+    use std::os::unix::process::CommandExt;
+
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let roots = [Some(std::path::PathBuf::from("/Applications")), home.map(|home| home.join("Applications"))];
+    let Some(dir) = roots
+        .into_iter()
+        .flatten()
+        .map(|root| root.join("Andromeda Terminal.app/Contents/MacOS"))
+        .find(|dir| dir.join("andromeda-ptyd").is_file())
+    else {
+        log::info!("ptyd: Andromeda Terminal is not installed");
+        return false;
+    };
+    let started = std::process::Command::new(dir.join("andromeda-ptyd"))
+        .arg("--socket")
+        .arg(path)
+        .arg("--launch")
+        .arg(dir.join("andromeda-terminal"))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0)
+        .spawn();
+    match started {
+        Ok(mut child) => {
+            std::thread::spawn(move || drop(child.wait()));
+            true
+        }
+        Err(e) => {
+            log::warn!("ptyd: starting {}: {e}", dir.display());
+            false
+        }
+    }
+}
+
 /// ptyd's socket, as PROTOCOL.md names it.
 #[cfg(unix)]
 fn socket_path() -> std::io::Result<std::path::PathBuf> {
     if let Some(path) = std::env::var_os("ANDROMEDA_PTYD_SOCKET") {
         return Ok(path.into());
     }
+    Ok(runtime_dir()?.join("andromeda/ptyd-1.sock"))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn runtime_dir() -> std::io::Result<std::path::PathBuf> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR")
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "XDG_RUNTIME_DIR is not set"))?;
-    Ok(std::path::Path::new(&runtime).join("andromeda/ptyd-1.sock"))
+    Ok(runtime.into())
+}
+
+/// The per-user temporary folder, where the Terminal app keeps its sockets (libdesk `sys::userRuntimeDir`).
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code, reason = "FFI: confstr into a buffer this function owns")]
+fn runtime_dir() -> std::io::Result<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut dir = [0u8; libc::PATH_MAX as usize];
+    // SAFETY: confstr writes at most `dir.len()` bytes, NUL included, into `dir`.
+    let n = unsafe { libc::confstr(libc::_CS_DARWIN_USER_TEMP_DIR, dir.as_mut_ptr().cast(), dir.len()) };
+    if n == 0 || n > dir.len() {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(std::path::PathBuf::from(std::ffi::OsStr::from_bytes(&dir[..n - 1])))
 }
 
 #[cfg(test)]
