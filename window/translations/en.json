@@ -424,6 +424,8 @@
     "hotspot-hint": "For files and mirroring when Wi-Fi Direct fails",
     "input": "Control this computer",
     "input-blocked-hint": "The desktop session cannot take input from the phone",
+    "input-blocked-hint-macos": "In Privacy & Security, allow Andromeda Link under System & App Protection Override or Accessibility",
+    "input-blocked-open": "Open Settings",
     "input-blocked-title": "Touchpad and keyboard do not work in this session",
     "input-hint": "Touchpad and keyboard",
     "terminal": "Use the terminal",

@@ -3,6 +3,7 @@
 #include "link_ui.h"
 
 #include "app/app_window.h"
+#include "core/sys/sys.h"
 #include "i18n/i18n.h"
 #include "ui/builders.h"
 #include "ui/controls/flex.h"
@@ -379,7 +380,16 @@ namespace linkapp {
     grant(*may, "device-mobile", "link.settings.screen", "", phone.screen, "screen");
     grant(*may, "access-point", "link.settings.hotspot", "link.settings.hotspot-hint", phone.nearby, "nearby");
     if (phone.inputBlocked) {
+#ifdef __APPLE__
+      // macOS lists apps for this grant under Accessibility, or since 27.3 under System & App Protection Override.
+      auto openSettings = pill(i18n::tr("link.settings.input-blocked-open"), std::nullopt, false, s, [] {
+        (void)sys::spawnDetached("/usr/bin/open", {"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"});
+      });
+      settingRow(*may, "alert-triangle", i18n::tr("link.settings.input-blocked-title"), i18n::tr("link.settings.input-blocked-hint-macos"),
+                 std::move(openSettings), s);
+#else
       settingRow(*may, "alert-triangle", i18n::tr("link.settings.input-blocked-title"), i18n::tr("link.settings.input-blocked-hint"), nullptr, s);
+#endif
     }
     grant(*may, "hand-click", "link.settings.input", "link.settings.input-hint", phone.input, "input");
     grant(*may, "prompt", "link.settings.terminal", "link.settings.terminal-hint", phone.terminal, "terminal");
