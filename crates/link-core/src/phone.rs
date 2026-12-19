@@ -9,9 +9,9 @@ use std::sync::atomic::{AtomicU16, Ordering};
 
 use link_proto::message::{
     BT_PAIRING, CALLS, CAMERA, CAPABILITIES, CLIP_CLOCK, CLIP_ITEMS, CONTROL, FEATURE, FS_STAT, FS_WRITE, HEARTBEAT,
-    HEARTBEAT_ON_DEMAND, Hello, Hotspot, LATE_HASH, MESSAGES, MIC, MIRROR_CODECS, MIRROR_LAG, Message, PHONE_TOGGLES,
-    PHOTOS_PAGE, PHOTOS_RECENT, PairMethod, SHARE_OUTBOX, SHARING_ASK, SOUND, SPEAKER, SYSTEM, SYSTEM_CONTROL,
-    TEXTS_MMS, USB, WEBCAM, bluetooth_address, public_address, relay_entry,
+    HEARTBEAT_ON_DEMAND, Hello, Hotspot, LATE_HASH, MESSAGES, MIC, MIRROR_CODECS, MIRROR_LAG, Message, PAIRING,
+    PHONE_TOGGLES, PHOTOS_PAGE, PHOTOS_RECENT, PairMethod, SHARE_OUTBOX, SHARING_ASK, SOUND, SPEAKER, SYSTEM,
+    SYSTEM_CONTROL, TEXTS_MMS, USB, WEBCAM, bluetooth_address, public_address, relay_entry,
 };
 use link_proto::pairing::Secret;
 use link_proto::{CloseCode, VERSION};
@@ -235,7 +235,9 @@ impl Phone {
             }
         };
         let mut control = Control::open(&connection, self.tap.clone()).await?;
-        let hello = control.hello_as_client(self.hello()).await?;
+        let mut own = self.hello();
+        own.addresses.push(PAIRING.to_owned());
+        let hello = control.hello_as_client(own).await?;
         pair_as_client(&connection, &server, &mut control, &secret, method, self.identity.spki()).await?;
         let desktop = self.remember(&server, &hello, addr)?;
         Ok(Session { connection, control, desktop, addr, via, resumed: false, route, relay: None })

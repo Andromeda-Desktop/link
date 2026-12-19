@@ -13,8 +13,8 @@ use link_core::proto::message::Hello;
 use link_core::proto::message::{
     BLUETOOTH_SCHEME, BT_PAIRING, CALL_APP, CALLS, CAPABILITIES, CLIP_CLOCK, CLIP_ITEMS, CONTROL, GROUP_CHANNEL,
     HEARTBEAT, HEARTBEAT_ON_DEMAND, LATE_HASH, MESSAGES, MIRROR_STREAMS, NOTIFICATION_REPLIES, NOTIFICATION_SYNC,
-    PRESENTING, PUBLIC_SCHEME, RELAY_SCHEME, SCREEN_SHAPE, SHARE_OUTBOX, SHARING, STATUS_SIGNAL, STATUS_STORAGE,
-    STATUS_TOGGLES, SYSTEM, SYSTEM_CONTROL, TERMINAL, TEXTS_MMS, WIFI_DIRECT_JOIN,
+    PAIRING, PRESENTING, PUBLIC_SCHEME, RELAY_SCHEME, SCREEN_SHAPE, SHARE_OUTBOX, SHARING, STATUS_SIGNAL,
+    STATUS_STORAGE, STATUS_TOGGLES, SYSTEM, SYSTEM_CONTROL, TERMINAL, TEXTS_MMS, WIFI_DIRECT_JOIN,
 };
 use link_core::proto::session::Role;
 use link_core::proto::{CloseCode, VERSION};
@@ -202,13 +202,25 @@ async fn pairing(
         Ok::<_, Error>((control, hello))
     };
     // A peer that idles or sends garbage before its code guess must not use up the window (any LAN host can connect).
-    let (mut control, hello) = match greeting.await {
+    let (control, hello) = match greeting.await {
         Ok(greeted) => greeted,
         Err(error) => {
             context.hub.release_window(attempt.window).await;
             return Err(error);
         }
     };
+    pair_and_serve(connection, peer, path, control, hello, attempt, context).await
+}
+
+async fn pair_and_serve(
+    connection: &Connection,
+    peer: &Spki,
+    path: Option<Route>,
+    mut control: Control,
+    hello: Hello,
+    attempt: &Attempt,
+    context: &Context,
+) -> Result<(), Error> {
     match pair_as_server(connection, &mut control, &attempt.secrets, &context.own, peer).await {
         Ok(()) => {
             context.hub.paired(peer.clone(), hello.name.clone(), attempt.window).await;
@@ -224,6 +236,17 @@ async fn pairing(
 async fn session(connection: &Connection, peer: &Spki, path: Option<Route>, context: &Context) -> Result<(), Error> {
     let mut control = Control::accept(connection, None).await?;
     let hello = control.hello_as_server(context.hello()).await?;
+    if hello.addresses.iter().any(|address| address == PAIRING) {
+        return match context.hub.readmit(peer.clone()).await {
+            Admission::Pair(attempt) => pair_and_serve(connection, peer, path, control, hello, &attempt, context).await,
+            Admission::Reject(code) => {
+                log::info!("{}: asks to pair again: {}", peer.device_id(), code.reason());
+                connection.close(code);
+                Ok(())
+            }
+            Admission::Session => serve(connection, peer, path, control, hello, context).await,
+        };
+    }
     serve(connection, peer, path, control, hello, context).await
 }
 

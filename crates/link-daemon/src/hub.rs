@@ -325,6 +325,10 @@ enum Command {
         spki: Spki,
         reply: oneshot::Sender<Admission>,
     },
+    Readmit {
+        spki: Spki,
+        reply: oneshot::Sender<Admission>,
+    },
     Paired {
         spki: Spki,
         name: String,
@@ -873,6 +877,7 @@ impl Hub {
             }
             Command::SetPaused { id, paused, reply } => drop(reply.send(self.set_paused(&id, paused))),
             Command::Admit { spki, reply } => drop(reply.send(self.admit(&spki))),
+            Command::Readmit { spki, reply } => drop(reply.send(self.readmit(&spki))),
             Command::Paired { spki, name, window } => self.paired(&spki, name, window).await,
             Command::PairingFailed { reason, window } => {
                 if self.close_window_if(window) {

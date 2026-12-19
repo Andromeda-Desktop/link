@@ -1,6 +1,6 @@
 use super::{
-    Admission, Arc, Attempt, CloseCode, Event, Hub, Instant, PairingUri, Peer, Secret, Secrets, Spki, WINDOW, Window,
-    generate_secrets, net, watch,
+    Admission, Arc, Attempt, CloseCode, DeviceId, Event, Hub, Instant, PairingUri, Peer, Secret, Secrets, Spki, WINDOW,
+    Window, generate_secrets, net, watch,
 };
 
 impl Hub {
@@ -91,6 +91,19 @@ impl Hub {
         if self.store.peer(&id).is_some() {
             return Admission::Session;
         }
+        self.take_window(&id)
+    }
+
+    /// A known phone that forgot this desktop and pairs again: the open window admits it as a new pairing.
+    pub(super) fn readmit(&mut self, spki: &Spki) -> Admission {
+        let id = spki.device_id();
+        if self.store.peer(&id).is_some_and(|peer| peer.paused) {
+            return Admission::Reject(CloseCode::Paused);
+        }
+        self.take_window(&id)
+    }
+
+    fn take_window(&mut self, id: &DeviceId) -> Admission {
         match &mut self.window {
             Some(window) if window.taken => Admission::Reject(CloseCode::Busy),
             Some(window) => {

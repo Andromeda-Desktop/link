@@ -38,6 +38,8 @@ pair-spake = {
 }
 
 pair-confirm-msg = { type: "pair-confirm", id: uint, body: { mac: bstr .size 32 } }
+; A phone's hello lists "feature:pairing" while it pairs: a desktop that still knows the phone's key (the phone forgot
+; the desktop) pairs it again in its open window instead of opening a session, and closes otherwise.
 
 unpair-msg = { type: "unpair", id: uint, body: {} }
 
