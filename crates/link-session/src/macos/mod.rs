@@ -17,7 +17,7 @@ use crate::{
 #[expect(clippy::too_many_lines, reason = "one select arm per event source")]
 pub async fn run() -> anyhow::Result<()> {
     // There is no session bus: the daemon's socket, which closes when the daemon stops; launchd then restarts this.
-    let daemon = link_api::connect().await.context("connecting to andromeda-linkd")?;
+    let daemon = crate::connect_daemon().await?;
     let link = link::Link::connect(&daemon).await?;
     let mut posted = link.proxy.receive_notification_posted().await?;
     let mut removed = link.proxy.receive_notification_removed().await?;
@@ -64,7 +64,9 @@ pub async fn run() -> anyhow::Result<()> {
     // A process keeps the Accessibility and Screen Recording answers it started with, so a new process checks them;
     // when one was given since, this one exits and launchd starts it again with it.
     let mut permission_check = tokio::time::interval(std::time::Duration::from_secs(2));
-    let had = permission_bits(input.is_some(), screen);
+    // The permissions themselves, not the features built on them: screen also needs input, and a granted Screen
+    // Recording without Accessibility must not count as newly given on every check.
+    let had = permission_bits(input.is_some(), screen::granted());
     // The phone clip the pasteboard holds, as (device id, clip id).
     let mut remote: Option<(String, u64)> = None;
     log::info!("running");

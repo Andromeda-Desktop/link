@@ -4,6 +4,9 @@
 name: window
 on:
   workflow_call:
+    secrets:
+      MACOS_SIGN_P12: { required: false }
+      MACOS_SIGN_PASSWORD: { required: false }
   workflow_dispatch:
   push:
     branches: [main, window, "ci/**"]
@@ -125,6 +128,27 @@ jobs:
           git -C /tmp/stb-src checkout -q 31c1ad37456438565541f4919958214b6e762fb4
           mkdir -p /tmp/stb && cp /tmp/stb-src/*.h /tmp/stb/
       - run: DARWIN_SDK=$(xcrun --show-sdk-path) STB_INCLUDE=/tmp/stb desktop/tools/macos/deps.py
+      # Andromeda's own code-signing certificate, in a keychain of this job only; without the secret (a fork) the app
+      # stays ad-hoc signed.
+      - name: Signing keychain
+        env:
+          P12: ${{ secrets.MACOS_SIGN_P12 }}
+          PASSWORD: ${{ secrets.MACOS_SIGN_PASSWORD }}
+        run: |
+          [ -n "$P12" ] || { echo "no signing certificate: ad-hoc signature"; exit 0; }
+          keychain=$RUNNER_TEMP/sign.keychain-db
+          pass=$(openssl rand -hex 16)
+          echo "$P12" | base64 --decode > "$RUNNER_TEMP/sign.p12"
+          security create-keychain -p "$pass" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$pass" "$keychain"
+          security import "$RUNNER_TEMP/sign.p12" -k "$keychain" -P "$PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/sign.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pass" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          identity=$(security find-certificate -a -c "Andromeda Desktop Code Signing" -Z "$keychain" | awk '/SHA-1/ {print $NF; exit}')
+          [ -n "$identity" ] || { echo "::error::the certificate is not in the keychain"; exit 1; }
+          echo "MACOS_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
       # A bundle version is at most three numbers: a push build is 0.0.<commit count>.
       - run: |
           if [ "$GITHUB_REF_TYPE" = tag ]; then v=${GITHUB_REF_NAME#v}; else v="0.0.$(git rev-list --count HEAD)"; fi
