@@ -68,8 +68,19 @@ cp "$link/window/translations/en.json" "$contents/Resources/translations/link/"
 "$desktop/tools/macos/bundle-libdesk.sh" "$app" "" "$contents/MacOS/andromeda-link-app" "$contents/MacOS/andromeda-linkd" \
   "$helper/MacOS/andromeda-link-session"
 llvm-strip -S "$contents/MacOS/andromeda-link-app"
-# Install-name changes broke the old signatures; a Mac has codesign, Linux rcodesign.
-if command -v rcodesign > /dev/null; then
+# Install-name changes broke the old signatures; a Mac has codesign, Linux rcodesign. A release signs with
+# MACOS_SIGN_IDENTITY: macOS then knows each update by that certificate and keeps its Accessibility grant, which an
+# ad-hoc signature (known by its hash) loses on every update.
+if [ -n "${MACOS_SIGN_IDENTITY:-}" ]; then
+  codesign --force --deep --sign "$MACOS_SIGN_IDENTITY" "$app"
+  for bundle in "$app" "${helper%/Contents}"; do
+    requirement=$(codesign -d -r- "$bundle" 2>&1)
+    case $requirement in
+      *"certificate leaf"*) ;;
+      *) echo "build.sh: $bundle has no certificate requirement: $requirement" >&2; exit 1 ;;
+    esac
+  done
+elif command -v rcodesign > /dev/null; then
   rcodesign sign "$app" > /dev/null
 else
   codesign --force --deep --sign - "$app"

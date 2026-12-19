@@ -21,7 +21,7 @@ pub async fn run() -> anyhow::Result<()> {
     // SAFETY: once, before any COM call on this thread; never uninitialized, so COM lives as long as the process.
     unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok().context("initializing COM")?;
     // The daemon's named pipe, which closes when the daemon stops.
-    let daemon = link_api::connect().await.context("connecting to andromeda-linkd")?;
+    let daemon = crate::connect_daemon().await?;
     let link = link::Link::connect(&daemon).await?;
     let mut system_commands = link.proxy.receive_system_command().await?;
     let mut remote_input = link.proxy.receive_remote_input().await?;

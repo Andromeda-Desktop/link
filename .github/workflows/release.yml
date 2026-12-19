@@ -92,6 +92,9 @@ jobs:
 
   window:
     uses: ./.github/workflows/window.yml
+    secrets:
+      MACOS_SIGN_P12: ${{ secrets.MACOS_SIGN_P12 }}
+      MACOS_SIGN_PASSWORD: ${{ secrets.MACOS_SIGN_PASSWORD }}
 
   # A clean container per distro installs Link and its window from this run's packages and its own repos only, and
   # the window shows a pairing QR code that decodes. Sway on Arch carries the file capability cap_sys_nice.

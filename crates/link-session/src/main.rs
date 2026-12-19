@@ -48,6 +48,23 @@ use tokio::signal::unix::{SignalKind, signal};
 #[cfg(target_os = "linux")]
 use crate::notify::{Notifications, Posted};
 
+/// The daemon's socket or pipe, waited for: at login the service manager starts this and the daemon together.
+#[cfg(any(target_os = "macos", windows))]
+async fn connect_daemon() -> anyhow::Result<zbus::Connection> {
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+    let started = std::time::Instant::now();
+    loop {
+        match link_api::connect().await {
+            Ok(connection) => return Ok(connection),
+            Err(error) if started.elapsed() >= WAIT => {
+                return Err(anyhow::Error::new(error).context("connecting to andromeda-linkd"));
+            }
+            Err(error) => log::debug!("andromeda-linkd not up yet: {error}"),
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+}
+
 /// The backend a connect attempt found, if any; a failure is logged and skipped.
 fn attempt<T>(name: &str, result: anyhow::Result<Option<T>>) -> Option<T> {
     match result {
