@@ -182,6 +182,8 @@ pub fn permissions() -> i32 {
 /// The permissions a new process of this program has; none when it cannot run.
 async fn fresh_permissions() -> i32 {
     let Ok(program) = std::env::current_exe() else { return 0 };
-    let status = tokio::process::Command::new(program).arg(PERMISSIONS_FLAG).status().await;
+    // This process's own arguments come first: in the Link app's executable they pick the session.
+    let status =
+        tokio::process::Command::new(program).args(std::env::args().skip(1)).arg(PERMISSIONS_FLAG).status().await;
     status.ok().and_then(|status| status.code()).unwrap_or(0)
 }
