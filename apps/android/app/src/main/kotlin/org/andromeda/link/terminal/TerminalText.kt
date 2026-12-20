@@ -151,7 +151,10 @@ fun title(session: TermSession): String =
         ?.title
         ?.takeIf { it.isNotBlank() }
         ?: session.program.takeIf { it.isNotBlank() }
-        ?: session.cwd.substringAfterLast('/').ifEmpty { session.cwd }
+        ?: folderName(session.cwd).orEmpty()
+
+/** The last part of a folder path, "/" for the root; null when the path is unknown. */
+fun folderName(cwd: String): String? = cwd.trimEnd('/').substringAfterLast('/').ifEmpty { if (cwd.startsWith('/')) "/" else null }
 
 /** Bytes a key chip types; Ctrl applies to the next typed letter only. */
 enum class TermKey(

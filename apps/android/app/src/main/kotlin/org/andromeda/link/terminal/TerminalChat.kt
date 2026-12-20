@@ -8,21 +8,16 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
@@ -67,42 +62,24 @@ fun ChatStream(
     val rows = remember(items) { chatRows(items) }
     val open = remember { mutableStateMapOf<String, Boolean>() }
     val toggle = { key: String -> open[key] = open[key] != true }
-    val list = rememberLazyListState()
-    val last = items.lastOrNull()
-    // The stream follows new items only while the user reads the bottom.
-    LaunchedEffect(items.size, last) {
-        if (rows.isNotEmpty() && (!list.canScrollForward || list.firstVisibleItemIndex >= rows.size - 2)) {
-            list.scrollToItem(rows.size)
-        }
-    }
-    // The header is item 0.
-    LaunchedEffect(hit) { hit?.let { list.animateScrollToItem(it.row + 1) } }
-    LazyColumn(
-        modifier,
-        state = list,
-        contentPadding = PaddingValues(horizontal = Tok.Space.p16.dp, vertical = Tok.Space.p8.dp),
-        verticalArrangement = Arrangement.spacedBy(Tok.Space.p8.dp),
-    ) {
-        item(key = "header") { header() }
-        itemsIndexed(rows, key = { _, row -> row.key }) { i, row ->
-            val current = hit?.takeIf { it.row == i }?.at
-            when (row) {
-                is ChatRow.Steps ->
-                    if (row.steps.size == 1) {
-                        StepRow(row.steps[0], open[stepKey(row.steps[0])] == true) { toggle(stepKey(row.steps[0])) }
-                    } else {
-                        StepGroup(row, { open[it] == true }, toggle)
-                    }
-                is ChatRow.One ->
-                    when (val body = row.item.body) {
-                        is TermChatBody.User -> UserBubble(body.text, find, current)
-                        is TermChatBody.Text ->
-                            Found(body.text, LinkTheme.phoneType.title3.copy(fontWeight = null), find, current = current)
-                        is TermChatBody.Tool -> StepRow(row.item, open[stepKey(row.item)] == true) { toggle(stepKey(row.item)) }
-                        is TermChatBody.Ask -> AskCard(body, agent, desktopName) { onAnswer(row.item.n, it) }
-                        TermChatBody.TurnEnd -> Separator(Modifier.padding(vertical = Tok.Space.p4.dp))
-                    }
-            }
+    BottomStream(rows.size, { rows[it].key }, items.lastOrNull(), hit?.row, modifier, Tok.Space.p8.dp, header) { i ->
+        val row = rows[i]
+        val rowHit = hit?.takeIf { it.row == i }
+        when (row) {
+            is ChatRow.Steps ->
+                if (row.steps.size == 1) {
+                    StepRow(row.steps[0], open[stepKey(row.steps[0])] == true) { toggle(stepKey(row.steps[0])) }
+                } else {
+                    StepGroup(row, { open[it] == true }, toggle)
+                }
+            is ChatRow.One ->
+                when (val body = row.item.body) {
+                    is TermChatBody.User -> UserBubble(body.text, find, rowHit?.at)
+                    is TermChatBody.Text -> Markdown(body.text, find, rowHit?.part, rowHit?.at)
+                    is TermChatBody.Tool -> StepRow(row.item, open[stepKey(row.item)] == true) { toggle(stepKey(row.item)) }
+                    is TermChatBody.Ask -> AskCard(body, agent, desktopName) { onAnswer(row.item.n, it) }
+                    TermChatBody.TurnEnd -> Separator(Modifier.padding(vertical = Tok.Space.p4.dp))
+                }
         }
     }
 }
@@ -135,7 +112,7 @@ fun chatTexts(items: List<TermChatItem>): List<List<String>> =
             is ChatRow.One ->
                 when (val body = row.item.body) {
                     is TermChatBody.User -> listOf(body.text)
-                    is TermChatBody.Text -> listOf(body.text)
+                    is TermChatBody.Text -> markdownTexts(body.text)
                     is TermChatBody.Tool, is TermChatBody.Ask, TermChatBody.TurnEnd -> emptyList()
                 }
         }
@@ -292,7 +269,7 @@ private fun StepRow(
                 t.mono,
                 Modifier
                     .fillMaxWidth()
-                    .background(s.view, RoundedCornerShape(Tok.Radius.r20.dp))
+                    .background(s.fill1, RoundedCornerShape(Tok.Radius.r20.dp))
                     .padding(Tok.Space.p16.dp),
                 color = s.label2,
             )
@@ -339,7 +316,7 @@ private fun AskCard(
                     t.mono,
                     Modifier
                         .fillMaxWidth()
-                        .background(s.view, RoundedCornerShape(Tok.Radius.r20.dp))
+                        .background(s.fill1, RoundedCornerShape(Tok.Radius.r20.dp))
                         .padding(Tok.Space.p16.dp),
                 )
                 ask.choices.forEachIndexed { i, choice ->

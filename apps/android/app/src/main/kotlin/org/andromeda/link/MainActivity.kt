@@ -1,8 +1,10 @@
 package org.andromeda.link
 
 import android.content.Intent
+import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -15,7 +17,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        // No scrim under 3-button navigation: pages run to the bottom edge and float their bottom controls above it.
+        enableEdgeToEdge(navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT))
+        window.isNavigationBarContrastEnforced = false
         pairingLink.value = intent.pairingUri()
         val container = (application as LinkApplication).container
         container.companion.watch(this)

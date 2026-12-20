@@ -479,6 +479,9 @@
     <string name="term_offline">%1$s is offline</string>
     <string name="term_empty_title">No sessions in %1$s</string>
     <string name="term_empty_body">Start a shell or an agent here. It opens on %1$s too, in this workspace.</string>
+    <string name="term_jump_latest">Jump to latest</string>
+    <string name="term_empty_title_none">No sessions yet</string>
+    <string name="term_empty_body_none">Start a shell or an agent here. It opens on %1$s too.</string>
     <string name="term_view_failed">This session cannot be shown</string>
     <string name="term_workspace">Workspace</string>
     <string name="term_start">Start</string>
@@ -636,5 +639,4 @@
         <item quantity="other">%d things need your OK</item>
     </plurals>
     <string name="home_fixes_body">Link works without them, but these parts stop.</string>
-    <string name="home_pair_desktop">Pair with a desktop</string>
 </resources>
