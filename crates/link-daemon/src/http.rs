@@ -1,5 +1,5 @@
-//! Just enough HTTP/1.1 for LocalSend: one request per connection, heads parsed by `httparse`, bodies by
-//! Content-Length or chunked. Everything read here is untrusted and bounded.
+//! Just enough HTTP/1.1 for LocalSend and the stream server: one request per connection, heads parsed by `httparse`,
+//! bodies by Content-Length or chunked. Everything read here is untrusted and bounded.
 
 use std::collections::HashMap;
 
@@ -16,7 +16,23 @@ pub struct Head {
     pub path: String,
     pub query: HashMap<String, String>,
     pub status: u16,
+    /// Names in lower case, in the order they came.
+    headers: Vec<(String, String)>,
     body: Framing,
+}
+
+impl Head {
+    /// The first header called `name` (lower case).
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str())
+    }
+}
+
+fn collect_headers(headers: &[httparse::Header<'_>]) -> Vec<(String, String)> {
+    headers
+        .iter()
+        .map(|header| (header.name.to_ascii_lowercase(), String::from_utf8_lossy(header.value).trim().to_owned()))
+        .collect()
 }
 
 #[derive(Clone, Copy)]
@@ -76,6 +92,7 @@ pub async fn read_request<S: AsyncRead + Unpin>(stream: &mut BufReader<S>) -> an
         path: path.to_owned(),
         query: parse_query(query),
         status: 0,
+        headers: collect_headers(request.headers),
         body: framing(request.headers, false)?,
     };
     let body = Body::new(head.body);
@@ -94,6 +111,7 @@ pub async fn read_response<S: AsyncRead + Unpin>(stream: &mut BufReader<S>) -> a
         path: String::new(),
         query: HashMap::new(),
         status: response.code.context("no status")?,
+        headers: collect_headers(response.headers),
         body: framing(response.headers, true)?,
     };
     let body = Body::new(head.body);
@@ -262,14 +280,17 @@ pub async fn write_request<S: AsyncWrite + Unpin>(
     Ok(())
 }
 
-fn reason(status: u16) -> &'static str {
+pub fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
         204 => "No Content",
+        206 => "Partial Content",
         400 => "Bad Request",
         403 => "Forbidden",
         404 => "Not Found",
+        405 => "Method Not Allowed",
         409 => "Conflict",
+        416 => "Range Not Satisfiable",
         422 => "Unprocessable Entity",
         429 => "Too Many Requests",
         _ => "Internal Server Error",

@@ -10,9 +10,9 @@ use tokio::io::{AsyncRead, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 
-use super::http::{self, Body};
 use super::wire::{Announcement, Info, PrepareUpload};
 use super::{Answer, LocalSendHandle, Received};
+use crate::http::{self, Body};
 
 /// How long a peer may take to finish its TLS handshake, its request head, a JSON body, or the next upload chunk.
 const STEP_TIMEOUT: Duration = Duration::from_secs(10);
