@@ -22,9 +22,9 @@ namespace linkapp {
     constexpr float kTwoPi = 2.0F * std::numbers::pi_v<float>;
 
     // The band's left scrim (pages.html .band::after) at `strength`; s = UI scale.
-    GalaxyScrim bandScrim(bool light, float strength, float s) {
-      const Color edge = rgbaHex(light ? Tokens::componentLinkBandScrimLight : Tokens::componentLinkBandScrimDark);
-      const Color mid = rgbaHex(light ? Tokens::componentLinkBandScrimLightMid : Tokens::componentLinkBandScrimDarkMid);
+    GalaxyScrim bandScrim(float strength, float s) {
+      const Color edge = rgbaHex(Tokens::componentLinkBandScrimDark);
+      const Color mid = rgbaHex(Tokens::componentLinkBandScrimDarkMid);
       return {.color = {edge.r, edge.g, edge.b}, .edge = edge.a, .mid = mid.a, .midX = Tokens::componentLinkBandScrimMid * s,
               .endX = Tokens::componentLinkBandScrimEnd * s, .strength = strength};
     }
@@ -170,6 +170,8 @@ namespace linkapp {
     startPoints(shape);
     auto layer = std::make_unique<Layer>(*this);
     layer->setSize(width, height);
+    // The sky is night in both schemes, so all on it (identity, cards, window buttons) takes the dark tone.
+    layer->setPaletteTone(PaletteTone::Dark);
     m_layer = layer.get();
 
     auto galaxy = std::make_unique<GalaxyNode>();
@@ -178,7 +180,6 @@ namespace linkapp {
     // A galaxy of another shape stays off until this one is built.
     galaxy->setPoints(m_pointsShape == shape ? m_points : nullptr);
     galaxy->setDim(look.dim);
-    galaxy->setLightSky(look.light ? std::optional(GalaxyLightSky{}) : std::nullopt);
     galaxy->setCamera(camera());
     galaxy->setLife({.angle = m_angle, .glow = 1.0F});
     m_galaxy = static_cast<GalaxyNode*>(layer->addChild(std::move(galaxy)));
@@ -228,7 +229,7 @@ namespace linkapp {
 
     m_anchors = std::move(anchors);
     m_leaders.clear();
-    const Color core = rgbaHex(look.light ? Tokens::componentLinkCoreLightSky : Tokens::componentLinkCore);
+    const Color core = rgbaHex(Tokens::componentLinkCore);
     for (std::size_t i = 0; i < m_anchors.size(); ++i) {
       Leader leader;
       Color c = core;
@@ -339,7 +340,7 @@ namespace linkapp {
     m_galaxy->setCamera(camera());
     // Only Hero and Band morph: the scrim fades in toward Band and out toward Hero.
     const float scrim = m_look.mode == SkyMode::Band ? e : m_morph ? 1.0F - e : 0.0F;
-    m_galaxy->setScrim(bandScrim(m_look.light, scrim, m_scale));
+    m_galaxy->setScrim(bandScrim(scrim, m_scale));
     if (m_layer->front != nullptr) m_layer->front->setOpacity(e);
     if (m_follower != nullptr) m_follower->setTranslation(m_follower->translationX(), m_followerY + height - m_height);
     placeLeaders();

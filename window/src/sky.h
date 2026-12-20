@@ -27,7 +27,6 @@ namespace linkapp {
   struct SkyLook {
     SkyMode mode = SkyMode::Hero;
     float dim = 1.0F;     // the galaxy's own light, 0..1
-    bool light = false;   // the Aurora sky of the light theme
     bool cool = false;    // battery under 15 %: the core glows red
     bool forming = false; // Pair: a young galaxy, few stars and knots
     std::optional<GalaxyCamera> camera; // a Full page's fixed camera; none: the Hero camera with the user's turn

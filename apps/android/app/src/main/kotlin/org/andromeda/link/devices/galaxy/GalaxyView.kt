@@ -79,7 +79,6 @@ class GalaxyView(
     /** The desktop whose galaxy is [points]; every other desktop draws its own galaxy from [shapes] once it is built. */
     private var homeId: String? = null
     private var shapes: Map<String, GalaxyPoints> = emptyMap()
-    private var light = false
     private var vw = 1
     private var vh = 1
     private var pending = false
@@ -244,12 +243,6 @@ class GalaxyView(
 
     /** [id]'s galaxy: the home one for the home desktop (or before the shapes arrive), null while it is being built. */
     private fun shapeOf(id: String?): GalaxyPoints? = if (id == null || homeId == null || id == homeId) points else shapes[id]
-
-    fun setLight(on: Boolean) {
-        if (light == on) return
-        light = on
-        requestRender()
-    }
 
     // ---- gestures (main thread) ----
 
@@ -731,7 +724,6 @@ class GalaxyView(
         val m: FloatArray
         val e: DoubleArray
         val dist: Double
-        val homeDist: Double
         val w: Int
         val h: Int
         val p: GalaxyPoints
@@ -763,7 +755,6 @@ class GalaxyView(
             os = otherFrames(m)
             e = eye()
             dist = cam.dist
-            homeDist = homeCam().dist
             w = vw
             h = vh
         }
@@ -775,8 +766,7 @@ class GalaxyView(
         val egl = egl ?: return
         val scene = scene ?: return
         val t0 = SystemClock.elapsedRealtimeNanos()
-        val dl = if (light) ((ln(dist / (homeDist * DUSK_FROM)) / ln(1 / DUSK_FROM)).coerceIn(0.0, 1.0)) else 0.0
-        scene.draw(p, Frame(m, mc, mainA, e, o, dist, origin, os, live), w, h, density, light, dl.toFloat())
+        scene.draw(p, Frame(m, mc, mainA, e, o, dist, origin, os, live), w, h, density)
         val timed = motion && bench != null
         // The bench waits for the GPU before the swap; after it, the time would include the wait for a free buffer.
         if (timed) {
@@ -1040,8 +1030,6 @@ class GalaxyView(
             w: Int,
             h: Int,
             dpr: Float,
-            light: Boolean,
-            dl: Float,
         ) {
             gpu.keys.retainAll { k -> frame.live.any { it === k }.also { live -> if (!live) gpu[k]?.release() } }
             // Upload every held set now, not on the first overview frame.
@@ -1066,8 +1054,6 @@ class GalaxyView(
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, soft.tex[0])
             GLES20.glUniform1i(loc(tone, "y"), 0)
             GLES20.glUniform1f(loc(tone, "hs"), 1f / store)
-            GLES20.glUniform1f(loc(tone, "lt"), if (light) 1f else 0f)
-            GLES20.glUniform1f(loc(tone, "dl"), dl)
             fullScreen(tone)
 
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
@@ -1236,9 +1222,6 @@ class GalaxyView(
         const val BENCH_IN = 5.5
         const val BENCH_OUT = 7.0
 
-        /** Light mode: the dusk sky shows down to this share of the home distance; nearer, it fades to plain space. */
-        const val DUSK_FROM = .15
-
         /** The zoom copy's scale, the distance (x its home distance) where it is seeded, and the fade range of the big one. */
         const val LS = 1.0 / 256
         const val SEED_AT = 40.0
@@ -1356,12 +1339,10 @@ void main(){vec3 w=E+mod(p*S-(E-O)+S*.5,S)-S*.5;vec4 q=M*vec4(w,1.);gl_Position=
  if(q.w<=0.)a=0.;gl_PointSize=z;v=vec4(c.rgb*hs,a);h=1.;}"""
         const val TVS = "attribute vec2 q;varying vec2 t;void main(){t=q*.5+.5;gl_Position=vec4(q,0.,1.);}"
 
-        // Dark: space, tone-mapped 1-exp. Light: dusk sky (deep blue top, dusk blue toward the sheet), galaxy screen-blended;
-        // zoomed in (dl to 0) it fades to the same plain space as dark.
+        // Space, tone-mapped 1-exp.
         const val TFS =
-            """precision mediump float;uniform sampler2D y;uniform float lt,dl,hs;varying vec2 t;
+            """precision mediump float;uniform sampler2D y;uniform float hs;varying vec2 t;
 void main(){vec3 h=texture2D(y,t).rgb*hs*1.5;vec3 c=1.-exp(-h);float l=dot(c,vec3(.3,.59,.11));c=max(mix(vec3(l),c,1.5),0.);
- if(lt>.5){vec3 day=mix(vec3(.2,.24,.48),vec3(.04,.05,.15),smoothstep(.2,1.,t.y));day=1.-(1.-day)*(1.-c);c=mix(c,day,dl);}
  gl_FragColor=vec4(pow(c,vec3(.9)),1.);}"""
         const val BFS = "precision mediump float;uniform sampler2D x;varying vec2 t;void main(){gl_FragColor=texture2D(x,t);}"
     }

@@ -198,7 +198,7 @@ namespace linkapp {
                       : presence.kind == Presence::Kind::Away      ? 0.3F
                                                                    : 1.0F;
     const int battery = presence.phone.battery;
-    return {.mode = mode, .dim = dim, .light = isResolvedLightTheme(), .cool = battery >= 0 && battery < kCoolBattery};
+    return {.mode = mode, .dim = dim, .cool = battery >= 0 && battery < kCoolBattery};
   }
 
   std::unique_ptr<Node> LinkApp::content(Renderer& renderer, float width, float height) {
@@ -267,11 +267,7 @@ namespace linkapp {
     return column;
   }
 
-  ColorSpec LinkApp::skyFill() const {
-    if (!isResolvedLightTheme()) return fixedColorSpec(rgbaHex(Tokens::componentLinkSky));
-    const auto bottom = GalaxyLightSky{}.bottom;
-    return fixedColorSpec(rgba(bottom[0], bottom[1], bottom[2]));
-  }
+  ColorSpec LinkApp::skyFill() const { return fixedColorSpec(rgbaHex(Tokens::componentLinkSky)); }
 
   std::unique_ptr<Flex> LinkApp::sheetPlane(float width, float height, bool grab) {
     const float s = m_scale;
