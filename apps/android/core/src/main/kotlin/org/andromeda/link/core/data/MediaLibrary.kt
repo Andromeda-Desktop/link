@@ -48,7 +48,7 @@ class MediaLibrary(
         val collection = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL)
         return context.contentResolver
             .query(collection, arrayOf(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME), "($type=? OR $type=?)", args, null)
-            ?.use { cursor -> buildSet { while (cursor.moveToNext()) add(cursor.getString(0) ?: "Other") } }
+            ?.use { cursor -> buildSet { while (cursor.moveToNext()) add(cursor.getString(0) ?: OTHER) } }
             .orEmpty()
             .sorted()
     }
@@ -117,7 +117,7 @@ class MediaLibrary(
                             val path = cursor.getString(2) ?: continue
                             val item = LibraryItem(name, path, cursor.getLong(3).toULong(), cursor.getLong(4).toULong())
                             val length = if (cursor.getInt(5) == video) (cursor.getLong(6) / 1000).toUInt() else null
-                            add(RecentPhoto(cursor.getString(0) ?: "Other", item, length))
+                            add(RecentPhoto(cursor.getString(0) ?: OTHER, item, length))
                         }
                     }
                 } ?: return null
@@ -242,7 +242,14 @@ class MediaLibrary(
     private fun query(album: String?): List<Row> {
         val type = MediaStore.Files.FileColumns.MEDIA_TYPE
         val bucket = MediaStore.MediaColumns.BUCKET_DISPLAY_NAME
-        val selection = "($type=? OR $type=?)" + if (album != null) " AND $bucket=?" else ""
+        // Items without a bucket are listed in OTHER, so its lookup also takes them.
+        val selection =
+            "($type=? OR $type=?)" +
+                when (album) {
+                    null -> ""
+                    OTHER -> " AND ($bucket=? OR $bucket IS NULL)"
+                    else -> " AND $bucket=?"
+                }
         val args =
             listOfNotNull(
                 MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE
@@ -268,13 +275,16 @@ class MediaLibrary(
                         val name = cursor.getString(1) ?: continue
                         val path = cursor.getString(2) ?: continue
                         val item = LibraryItem(name, path, cursor.getLong(3).toULong(), cursor.getLong(4).toULong())
-                        add(Row(cursor.getString(0) ?: "Other", item))
+                        add(Row(cursor.getString(0) ?: OTHER, item))
                     }
                 }
             }.orEmpty()
     }
 
     private companion object {
+        /** The album of images and videos Android files under no bucket. */
+        const val OTHER = "Other"
+
         /** Under the desktop's 60 s wait for a delete in Photos (link-daemon browse.rs DELETE_TIMEOUT). */
         const val CONSENT_MS = 55_000L
         const val POLL_MS = 500L
