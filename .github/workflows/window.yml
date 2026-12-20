@@ -46,7 +46,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with: { toolchain: stable }
       - run: git config --global --add safe.directory "$PWD" && echo "PIN=$(cat dist/window/libdesk-commit)" >> "$GITHUB_ENV"
+      # checkout logs in itself; the token URL above is only for cargo.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env: { GIT_CONFIG_COUNT: "0" }
         with: { repository: Andromeda-Desktop/desktop, ref: "${{ env.PIN }}", path: desktop }
       - run: dist/window/build.sh desktop stage
       - run: "! ldd stage/usr/lib/andromeda-link/andromeda-link-app | grep 'not found'"
@@ -118,7 +120,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with: { toolchain: stable, targets: aarch64-apple-darwin }
       - run: echo "PIN=$(cat dist/window/libdesk-commit)" >> "$GITHUB_ENV"
+      # checkout logs in itself; the token URL above is only for cargo.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env: { GIT_CONFIG_COUNT: "0" }
         with: { repository: Andromeda-Desktop/desktop, ref: "${{ env.PIN }}", path: desktop }
       # As the desktop's check-macos.yml: the scripts call GNU sed and realpath and the LLVM Mach-O tools by their
       # Linux names; compiling stays with Apple clang. stb is the Arch package's commit.
