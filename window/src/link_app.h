@@ -326,6 +326,8 @@ namespace linkapp {
     // The photo `delta` steps from the shown one in the grid's order (search hits while searching); none at the ends.
     [[nodiscard]] std::optional<std::string> photoStep(int delta) const;
     void copyPhoto();
+    // Streams the shown video into the Player: asks the daemon for its local URL, then opens it there.
+    void playVideo(const std::string& phonePath);
     [[nodiscard]] std::unique_ptr<Node> files(float width, float height);
     [[nodiscard]] std::unique_ptr<Node> mirror(float width, float height);
     // Shows a decoded frame: a dmabuf frame is imported without a copy, an RGBA frame is uploaded into the one
@@ -450,6 +452,7 @@ namespace linkapp {
     std::size_t m_searchCaret = 0;    // the search field's caret, for the field the next build makes
     std::map<std::string, std::string> m_viewSaved; // phone path to its saved copy, from the viewer's Save
     std::pair<int, int> m_viewImage;  // the shown photo's decoded size, 0 until it decodes
+    std::string m_viewNotice;         // why the shown video did not play, in the viewer bar's second line
     AsyncTextureCache m_viewCache;    // decodes off the UI thread: the viewer's full-size photo, the live card's art
     std::unique_ptr<desk::FileChooser> m_chooser;
     Page m_page = Page::Home;

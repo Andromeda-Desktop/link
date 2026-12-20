@@ -1927,6 +1927,7 @@ namespace linkapp {
   void LinkApp::viewPhoto(std::optional<std::string> path) {
     m_viewing = std::move(path);
     m_viewImage = {};
+    m_viewNotice.clear();
     const auto& items = m_client->photos().items();
     const auto it = m_viewing ? std::ranges::find(items, *m_viewing, &Photo::path) : items.end();
     const Presence::Kind kind = m_client->presence().kind;
@@ -1947,6 +1948,19 @@ namespace linkapp {
       }
     }
     if (m_window != nullptr) m_window->requestRebuild();
+  }
+
+  void LinkApp::playVideo(const std::string& phonePath) {
+    m_viewNotice.clear();
+    m_client->streamUrl(phonePath, [this, phonePath](const std::string& url, const std::string& error) {
+      if (!url.empty()) {
+        DeskApp::openWith("dev.andromeda.Player", url);
+        return;
+      }
+      if (m_viewing != phonePath) return;
+      m_viewNotice = error;
+      if (m_window != nullptr) m_window->requestRebuild();
+    });
   }
 
   void LinkApp::copyPhoto() {
@@ -1979,7 +1993,10 @@ namespace linkapp {
     const float barH = Tokens::sizeControlXl * s;
     const float pad = Tokens::spaceP24 * s;
     const float boxW = std::max(1.0F, width - 2.0F * pad);
-    const float boxH = std::max(1.0F, height - Tokens::componentWindowCaption * s - barH - 3.0F * pad);
+    const float playH = photo.videoS ? Tokens::sizeControlXl * s + Tokens::spaceP16 * s : 0.0F;
+    const float boxH = std::max(1.0F, height - Tokens::componentWindowCaption * s - barH - 3.0F * pad - playH);
+    const Presence::Kind phone = m_client->presence().kind;
+    const bool phoneLive = phone == Presence::Kind::Connected || phone == Presence::Kind::Locked;
     if (failed) {
       stage->addChild(emptyState("photo-off", i18n::tr("link.photos.load-failed-title"), i18n::tr("link.photos.load-failed-body"), s,
                                  ui::button({.text = i18n::tr("link.common.try-again"), .variant = ButtonVariant::Secondary,
@@ -1990,6 +2007,11 @@ namespace linkapp {
       // The grid's thumbnail scaled up until the full image decodes.
       const std::vector<std::uint8_t>* png = m_client->thumbnail(photo.path);
       if (png != nullptr) (void)image->setSourceBytes(renderer, png->data(), png->size());
+      if (photo.videoS) {
+        stage->addChild(ui::button({.text = i18n::tr("link.photos.play"), .glyph = std::string("media-play"),
+                                    .controlHeight = Tokens::sizeControlXl * s, .enabled = phoneLive,
+                                    .variant = ButtonVariant::Primary, .onClick = [this, path = photo.path] { playVideo(path); }}));
+      }
       if (ready) {
         const int side = static_cast<int>(std::max(boxW, boxH));
         if (!image->setSourceFileAsync(renderer, m_viewCache, file->local, side) && png == nullptr) image->clear(renderer);
@@ -2022,7 +2044,8 @@ namespace linkapp {
     if (ready) info += " · " + byteSize(file->size);
     if (ready && m_viewImage.first > 0) info += std::format(" · {} × {}", groupedCount(static_cast<std::uint64_t>(m_viewImage.first)),
                                                             groupedCount(static_cast<std::uint64_t>(m_viewImage.second)));
-    names->addChild(text(info, Tokens::typeFootnote, ColorRole::Label2, s));
+    names->addChild(m_viewNotice.empty() ? text(info, Tokens::typeFootnote, ColorRole::Label2, s)
+                                         : text(m_viewNotice, Tokens::typeFootnote, ColorRole::DangerText, s));
     bar->addChild(std::move(names));
     bar->addChild(ui::separator({.orientation = SeparatorOrientation::VerticalRule, .height = Tokens::sizeControlS * s}));
     if (!photo.videoS) key("copy", "desk.edit.copy", ready, [this] { copyPhoto(); });

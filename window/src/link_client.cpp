@@ -1523,6 +1523,22 @@ namespace linkapp {
         });
   }
 
+  void LinkClient::streamUrl(const std::string& phonePath, std::function<void(const std::string&, const std::string&)> done) {
+    const std::string name = phonePath.substr(phonePath.find_last_of('/') + 1);
+    m_proxy->callMethodAsync("StreamUrl")
+        .onInterface(kInterface)
+        .withArguments(m_photos.device(), phonePath)
+        .uponReplyInvoke([name, done = std::move(done)](std::optional<bus::Error> error, std::string url) {
+          if (!error) {
+            done(url, std::string());
+            return;
+          }
+          kLog.warn("StreamUrl: {}", error->getMessage());
+          done(std::string(), error->getName().ends_with(".NotConnected") ? i18n::tr("link.client.not-connected")
+                                                                           : fileError(*error, name, false));
+        });
+  }
+
   void LinkClient::takePhoto() {
     const std::string device = presence().phone.id;
     if (device.empty() || m_takingPhoto) return;
