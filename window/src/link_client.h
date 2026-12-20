@@ -182,6 +182,9 @@ namespace linkapp {
     [[nodiscard]] const std::optional<PhotoFile>& photoFile() const { return m_photoFile; }
     // SavePhoto into the downloads folder; done gets the saved path, empty on failure.
     void savePhoto(const std::string& phonePath, std::function<void(const std::string&)> done);
+    // StreamUrl for a file of the shown phone: done gets the local http URL a player reads it from, or an empty URL and
+    // the reason as one line for the user.
+    void streamUrl(const std::string& phonePath, std::function<void(const std::string& url, const std::string& error)> done);
     // TakePhoto on the shown phone; the Photos page reloads with the new photo. Cancel only stops waiting here.
     void takePhoto();
     void cancelTakePhoto();
