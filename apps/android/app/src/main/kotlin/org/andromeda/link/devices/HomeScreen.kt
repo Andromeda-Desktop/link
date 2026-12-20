@@ -50,10 +50,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -271,7 +268,7 @@ fun HomeScreen(
     val scroll = { if (list.firstVisibleItemIndex == 0) list.firstVisibleItemScrollOffset.toFloat() else heroPx }
     val view = LocalView.current
     val dark = LinkTheme.dark
-    // The status bar sits on the night or dusk sky in both themes.
+    // The status bar sits on the night sky in both themes.
     DisposableEffect(dark, primary != null) {
         val window = (view.context as? Activity)?.window
         val insets = window?.let { WindowCompat.getInsetsController(it, view) }
@@ -356,7 +353,6 @@ fun HomeScreen(
                             primary,
                             state.refreshing,
                             missing.size,
-                            scrim = dark,
                             scroll = scroll,
                             onOpen = {
                                 if (state.desktops.size > 1) {
@@ -493,7 +489,6 @@ private fun Hero(
     desktop: Desktop,
     refreshing: Boolean,
     fixes: Int,
-    scrim: Boolean,
     scroll: () -> Float,
     onOpen: () -> Unit,
     onFixes: () -> Unit,
@@ -504,16 +499,13 @@ private fun Hero(
     val s = LinkTheme.scheme
     val t = LinkTheme.phoneType
     Box(modifier.fillMaxWidth()) {
-        // Night only: the dusk sky is already dark behind the name.
-        if (scrim) {
-            Box(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .fillMaxHeight(HERO_SCRIM)
-                    .background(Brush.verticalGradient(listOf(Color.Transparent, s.scrim))),
-            )
-        }
+        Box(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .fillMaxHeight(HERO_SCRIM)
+                .background(Brush.verticalGradient(listOf(Color.Transparent, s.scrim))),
+        )
         Row(Modifier.align(Alignment.TopEnd).padding(end = Tok.Space.p8.dp)) {
             IconKey(Icons.Clock, stringResource(R.string.activity_title), onActivity)
             IconKey(Icons.Gear, stringResource(R.string.settings_title), onSettings)
@@ -552,32 +544,20 @@ private const val ART_DIM = 0.75f
 /** The dark scrim under the name covers this share of the hero, from its foot. */
 private const val HERO_SCRIM = 0.45f
 
-/** Peak alpha of the sheet's shadow over the light sky. */
-private const val SHEET_SHADOW = 0.25f
 private const val QUARTER_TURN = 90f
 
 /**
  * The sheet's rounded top edge with its grab bar; the sheet scrolls over the galaxy. Its top is a step lighter and fades
- * into the sheet; over the light sky a soft shadow rises above it.
+ * into the sheet.
  */
 @Composable
 private fun SheetTop() {
     val s = LinkTheme.scheme
     val r = Tok.Phone.sheetRadius.dp
-    val dark = LinkTheme.dark
-    val shadow = Tok.Phone.sheetLift.dp
     Box(
         Modifier
             .fillMaxWidth()
-            .drawBehind {
-                if (dark) return@drawBehind
-                val lift = shadow.toPx()
-                drawRect(
-                    Brush.verticalGradient(listOf(Color.Transparent, s.shadow.copy(alpha = SHEET_SHADOW)), startY = -lift, endY = r.toPx()),
-                    topLeft = Offset(0f, -lift),
-                    size = Size(size.width, lift + r.toPx()),
-                )
-            }.clip(RoundedCornerShape(topStart = r, topEnd = r))
+            .clip(RoundedCornerShape(topStart = r, topEnd = r))
             .background(Brush.verticalGradient(listOf(s.solidThick, s.solidRegular)))
             .padding(top = Tok.Space.p12.dp, bottom = Tok.Space.p12.dp),
         contentAlignment = Alignment.Center,

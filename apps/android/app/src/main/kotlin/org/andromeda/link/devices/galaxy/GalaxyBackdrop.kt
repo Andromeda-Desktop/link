@@ -24,7 +24,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.edit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.andromeda.link.ui.theme.LinkTheme
 
 /** Joins the backdrop's view to the gesture area over it, which sits in the scrolling list. */
 class GalaxyControl {
@@ -98,11 +97,9 @@ fun GalaxyBackdrop(
 ) {
     val context = LocalContext.current
     val tier = remember { galaxyTier(context) }
-    val light = !LinkTheme.dark
     AndroidView(
         factory = { GalaxyView(it).also { v -> control.view = v } },
         modifier = modifier.graphicsLayer { translationY = -scroll() * share },
-        update = { it.setLight(light) },
         onRelease = { if (control.view === it) control.view = null },
     )
     LaunchedEffect(tier) {
