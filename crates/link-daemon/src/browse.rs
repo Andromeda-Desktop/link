@@ -1,9 +1,11 @@
 //! The desktop side of browsing a phone: requests to it, paired with its answers by `req`. A listing follows the
 //! phone's cursors to the end; a read gathers its `fs-data` frames; a write or delete takes one `fs-entries`.
+//! At most [`MAX_IN_FLIGHT`] requests per phone are out at once; the rest wait their turn in order.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
+use link_core::browse::MAX_IN_FLIGHT;
 use link_core::identity::DeviceId;
 use link_core::proto::message::{
     FsDelete, FsEntry, FsList, FsRead, FsRefusal, FsStat, FsThumb, FsWrite, MAX_FS_READ, Message, PhotosPage,
@@ -129,7 +131,10 @@ struct Pending {
     pick: Option<String>,
     gathered: Gathered,
     reply: Reply,
-    deadline: Instant,
+    /// The message that asks the phone for this request's current page, kept to ask again after `busy`.
+    ask: Message,
+    /// When the phone must have answered; `None` while the request waits its turn.
+    deadline: Option<Instant>,
 }
 
 enum Gathered {
@@ -138,15 +143,26 @@ enum Gathered {
     Photos { count: usize, photos: Vec<RecentPhoto>, total: Option<u32> },
 }
 
+/// A message the hub sends to `device` for request `req`; when the send fails it calls [`Browsing::fail`].
+pub struct Outgoing {
+    pub req: u64,
+    pub device: DeviceId,
+    pub message: Message,
+}
+
 #[derive(Default)]
 pub struct Browsing {
     next: u64,
     pending: HashMap<u64, Pending>,
+    /// Requests waiting for a free slot on their phone, oldest first.
+    waiting: VecDeque<u64>,
+    /// Messages to send, taken by [`Browsing::take_outgoing`].
+    outgoing: Vec<Outgoing>,
 }
 
 impl Browsing {
-    /// Registers `request` and returns the message that asks the phone.
-    pub fn start(&mut self, device: DeviceId, request: Request, reply: Reply) -> (u64, Message) {
+    /// Registers `request`; its message joins the outgoing ones once its phone has a free slot.
+    pub fn start(&mut self, device: DeviceId, request: Request, reply: Reply) {
         self.next += 1;
         let req = self.next;
         let mut pick = None;
@@ -193,29 +209,72 @@ impl Browsing {
                 (String::new(), Gathered::Data { data: Vec::new(), want: MAX_FS_READ as usize }, message)
             }
         };
-        let wait = if matches!(message, Message::FsDelete(_)) { DELETE_TIMEOUT } else { ANSWER_TIMEOUT };
-        let deadline = Instant::now() + wait;
-        self.pending.insert(req, Pending { device, path, pick, gathered, reply, deadline });
-        (req, message)
+        self.pending.insert(req, Pending { device, path, pick, gathered, reply, ask: message, deadline: None });
+        self.waiting.push_back(req);
+        self.pump();
+    }
+
+    /// The messages to send now, in order.
+    pub fn take_outgoing(&mut self) -> Vec<Outgoing> {
+        std::mem::take(&mut self.outgoing)
     }
 
     pub fn fail(&mut self, req: u64, failure: Failure) {
         if let Some(pending) = self.pending.remove(&req) {
+            self.waiting.retain(|waiting| *waiting != req);
             drop(pending.reply.send(Err(failure)));
+        }
+        self.pump();
+    }
+
+    fn in_flight(&self, device: &DeviceId) -> usize {
+        self.pending.values().filter(|pending| pending.deadline.is_some() && pending.device == *device).count()
+    }
+
+    /// Sends each waiting request whose phone has a free slot.
+    fn pump(&mut self) {
+        let mut index = 0;
+        while let Some(&req) = self.waiting.get(index) {
+            let Some(device) = self.pending.get(&req).map(|pending| pending.device.clone()) else {
+                self.waiting.remove(index);
+                continue;
+            };
+            if self.in_flight(&device) >= MAX_IN_FLIGHT {
+                index += 1;
+                continue;
+            }
+            self.waiting.remove(index);
+            if let Some(pending) = self.pending.get_mut(&req) {
+                let wait = if matches!(pending.ask, Message::FsDelete(_)) { DELETE_TIMEOUT } else { ANSWER_TIMEOUT };
+                pending.deadline = Some(Instant::now() + wait);
+                self.outgoing.push(Outgoing { req, device, message: pending.ask.clone() });
+            }
         }
     }
 
-    /// Takes one answer from `from`; returns the request for the next page of a listing, if there is one.
-    pub fn on_answer(&mut self, from: &DeviceId, answer: Message) -> Option<Message> {
+    /// Takes one answer from `from`; the next page of a listing, or a request that may go now, joins the outgoing ones.
+    pub fn on_answer(&mut self, from: &DeviceId, answer: Message) {
         let req = match &answer {
             Message::FsEntries(page) => page.req,
             Message::FsData(data) => data.req,
             Message::PhotosList(list) => list.req,
             Message::FsError(error) => error.req,
-            _ => return None,
+            _ => return,
         };
-        let pending = self.pending.get_mut(&req).filter(|pending| pending.device == *from)?;
-        pending.deadline = Instant::now() + ANSWER_TIMEOUT;
+        if !self.pending.get(&req).is_some_and(|pending| pending.device == *from && pending.deadline.is_some()) {
+            return;
+        }
+        // The phone counts a request until it has cleaned up after it, so `busy` can follow a free slot: ask again
+        // once another request of this phone is answered.
+        let busy = matches!(&answer, Message::FsError(error) if error.reason == FsRefusal::Busy);
+        let others = self.in_flight(from) > 1;
+        let Some(pending) = self.pending.get_mut(&req) else { return };
+        if busy && others {
+            pending.deadline = None;
+            self.waiting.push_front(req);
+            return;
+        }
+        pending.deadline = Some(Instant::now() + ANSWER_TIMEOUT);
         let step = match (answer, &mut pending.gathered) {
             (Message::FsError(error), _) => Step::Fail(Failure::Refused(error.reason)),
             (Message::FsEntries(page), Gathered::Entries(entries)) => {
@@ -244,12 +303,16 @@ impl Browsing {
             _ => Step::Fail(Failure::Malformed),
         };
         match step {
-            Step::Next(list) => return Some(Message::FsList(list)),
+            Step::Next(list) => {
+                if let Some(pending) = self.pending.get_mut(&req) {
+                    pending.ask = Message::FsList(list);
+                    self.outgoing.push(Outgoing { req, device: from.clone(), message: pending.ask.clone() });
+                }
+            }
             Step::Done => self.finish(req),
             Step::Fail(failure) => self.fail(req, failure),
             Step::Wait => {}
         }
-        None
     }
 
     fn finish(&mut self, req: u64) {
@@ -268,16 +331,21 @@ impl Browsing {
             }
         };
         drop(pending.reply.send(answer));
+        self.pump();
     }
 
     pub fn deadline(&self) -> Option<Instant> {
-        self.pending.values().map(|pending| pending.deadline).min()
+        self.pending.values().filter_map(|pending| pending.deadline).min()
     }
 
     pub fn expire(&mut self) {
         let now = Instant::now();
-        let late: Vec<u64> =
-            self.pending.iter().filter(|(_, pending)| pending.deadline <= now).map(|(req, _)| *req).collect();
+        let late: Vec<u64> = self
+            .pending
+            .iter()
+            .filter(|(_, pending)| pending.deadline.is_some_and(|deadline| deadline <= now))
+            .map(|(req, _)| *req)
+            .collect();
         for req in late {
             self.fail(req, Failure::TimedOut);
         }
@@ -289,6 +357,7 @@ impl Browsing {
         for req in gone {
             self.fail(req, Failure::NotConnected);
         }
+        self.outgoing.retain(|outgoing| outgoing.device != *device);
     }
 }
 
@@ -311,10 +380,48 @@ mod tests {
         };
         let (reply, answer) = oneshot::channel();
         let mut browsing = Browsing::default();
-        let (req, _) = browsing.start(from.clone(), Request::Recent { count: 2, page: None }, reply);
+        browsing.start(from.clone(), Request::Recent { count: 2, page: None }, reply);
+        let [Outgoing { req, .. }] = <[Outgoing; 1]>::try_from(browsing.take_outgoing()).ok().expect("one ask");
         let list = PhotosList { req, photos: vec![photo(1), photo(5), photo(3), photo(4)], total: None };
-        assert!(browsing.on_answer(&from, Message::PhotosList(list)).is_none());
+        browsing.on_answer(&from, Message::PhotosList(list));
+        assert!(browsing.take_outgoing().is_empty());
         let Ok(Answer::Photos { photos, .. }) = answer.blocking_recv().expect("answered") else { panic!("no photos") };
         assert_eq!(photos.iter().map(|photo| photo.added).collect::<Vec<_>>(), [5, 4]);
+    }
+
+    #[test]
+    #[expect(clippy::expect_used, reason = "a failed step fails the test")]
+    fn a_phone_gets_at_most_its_limit_and_busy_asks_again_after_the_next_answer() {
+        let from = Identity::generate().expect("key").spki().device_id();
+        let thumb = |n: usize| Request::Thumb { path: format!("/Photos/A/{n}.jpg"), px: 256 };
+        let data =
+            |req: u64| Message::FsData(link_core::proto::message::FsData { req, offset: 0, data: vec![1], last: true });
+        let mut browsing = Browsing::default();
+        let mut answers = Vec::new();
+        for n in 0..MAX_IN_FLIGHT + 2 {
+            let (reply, answer) = oneshot::channel();
+            browsing.start(from.clone(), thumb(n), reply);
+            answers.push(answer);
+        }
+        let sent: Vec<u64> = browsing.take_outgoing().iter().map(|outgoing| outgoing.req).collect();
+        assert_eq!(sent.len(), MAX_IN_FLIGHT);
+
+        browsing.on_answer(&from, data(sent[0]));
+        let [ninth] = <[Outgoing; 1]>::try_from(browsing.take_outgoing()).ok().expect("the ninth goes");
+        let busy = link_core::proto::message::FsError { req: ninth.req, reason: FsRefusal::Busy };
+        browsing.on_answer(&from, Message::FsError(busy));
+        assert!(browsing.take_outgoing().is_empty());
+
+        browsing.on_answer(&from, data(sent[1]));
+        let again: Vec<u64> = browsing.take_outgoing().iter().map(|outgoing| outgoing.req).collect();
+        assert_eq!(again.first(), Some(&ninth.req), "the busy one asks again first");
+        assert_eq!(again.len(), 2);
+        for req in sent[2..].iter().chain(&again).copied() {
+            browsing.on_answer(&from, data(req));
+        }
+        assert!(browsing.take_outgoing().is_empty());
+        for answer in answers {
+            assert!(matches!(answer.blocking_recv().expect("answered"), Ok(Answer::Data(_))));
+        }
     }
 }
