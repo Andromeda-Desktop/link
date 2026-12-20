@@ -12,6 +12,15 @@ on:
 permissions:
   contents: read
 
+# Cargo fetches the desktop repo (andromeda-ptyd-proto) with git and this run's token: GitHub answers anonymous fetches
+# from shared runners with 403 under load.
+env:
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+  CARGO_NET_RETRY: "10"
+  GIT_CONFIG_COUNT: "1"
+  GIT_CONFIG_KEY_0: url.https://x-access-token:${{ github.token }}@github.com/Andromeda-Desktop/desktop.insteadOf
+  GIT_CONFIG_VALUE_0: https://github.com/Andromeda-Desktop/desktop
+
 jobs:
   cross-check:
     runs-on: ubuntu-24.04
