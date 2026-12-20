@@ -7,6 +7,7 @@
 #include "render/core/async_texture_cache.h"
 #include "render/core/texture_manager.h"
 #include "link_client.h"
+#include "platform/drop_target.h"
 #include "sky.h"
 #include "ui/controls/scroll_view.h"
 #include "ui/controls/virtual_grid_view.h"
@@ -362,7 +363,8 @@ namespace linkapp {
     void refreshSearch();
     void confirmDelete(const FileEntry& entry);
     void registerDropTarget();
-    void dropped(const std::string& uris);
+    // True when the drop started a send or a copy.
+    bool dropped(const std::string& uris, const DropReceipt& receipt);
     // Where a drop over the window goes: None while nothing is dragged over it.
     enum class DropCue : std::uint8_t { None, Send, CopyIn };
     [[nodiscard]] DropCue dropCueHere() const;
