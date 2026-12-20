@@ -1,6 +1,6 @@
 //! The Link service on macOS through `IOBluetooth`: the same SDP record as with `BlueZ`, and each incoming RFCOMM
 //! channel pumped through a socket pair whose other end goes to the listener, like Android's `RfcommLink`.
-//! `IOBluetooth` calls back on the run loop of the thread that registered, so the service runs on a thread of its own.
+//! `IOBluetooth` calls back on the main run loop, so the service runs on the main thread and the daemon beside it.
 
 #![allow(unsafe_code, reason = "FFI to IOBluetooth and CoreFoundation")]
 
@@ -9,13 +9,14 @@ use std::ffi::c_void;
 use std::io::{Read as _, Write as _};
 use std::os::fd::{AsRawFd as _, OwnedFd};
 use std::os::unix::net::UnixStream;
+use std::sync::OnceLock;
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{AnyThread as _, DefinedClass as _, Message, define_class, msg_send, sel};
 use objc2_core_foundation::{
-    CFFileDescriptor, CFFileDescriptorContext, CFOptionFlags, CFRetained, CFRunLoop, kCFFileDescriptorReadCallBack,
-    kCFRunLoopDefaultMode,
+    CFFileDescriptor, CFFileDescriptorContext, CFOptionFlags, CFRetained, CFRunLoop, CFRunLoopSource,
+    CFRunLoopSourceContext, kCFFileDescriptorReadCallBack, kCFRunLoopDefaultMode,
 };
 use objc2_foundation::{NSArray, NSData, NSDictionary, NSNumber, NSString};
 use objc2_io_bluetooth::{
@@ -28,26 +29,102 @@ use super::{CHANNEL, SERVICE_UUID};
 
 /// Publishes the service and returns the adapter's address, formatted as `BlueZ` does.
 pub async fn register(incoming: mpsc::Sender<OwnedFd>) -> Result<String, String> {
+    let main = MAIN.get().ok_or("the daemon does not run the main run loop")?;
     let (ready, address) = oneshot::channel();
-    std::thread::Builder::new()
-        .name("bluetooth".to_owned())
-        .spawn(move || serve(incoming, ready))
-        .map_err(|error| error.to_string())?;
-    address.await.map_err(|_| "the Bluetooth thread ended".to_owned())?
+    main.send(Job::Publish(incoming, ready));
+    address.await.map_err(|_| "the main run loop ended".to_owned())?
 }
 
-fn serve(incoming: mpsc::Sender<OwnedFd>, ready: oneshot::Sender<Result<String, String>>) {
-    let service = match publish(incoming) {
-        Ok(service) => service,
-        Err(error) => {
-            drop(ready.send(Err(error)));
-            return;
-        }
+/// Runs `daemon` on a thread of its own while this thread, the main one, runs the main run loop for `IOBluetooth`;
+/// returns the daemon's result once it ends.
+pub fn with_main_run_loop<T: Send + 'static>(daemon: impl FnOnce() -> T + Send + 'static) -> std::io::Result<T> {
+    let (jobs, queue) = std::sync::mpsc::channel();
+    QUEUE.with(|cell| *cell.borrow_mut() = Some(queue));
+    let mut context = CFRunLoopSourceContext {
+        version: 0,
+        info: std::ptr::null_mut(),
+        retain: None,
+        release: None,
+        copyDescription: None,
+        equal: None,
+        hash: None,
+        schedule: None,
+        cancel: None,
+        perform: Some(perform_jobs),
     };
-    drop(ready.send(Ok(service.address.clone())));
+    // SAFETY: a version 0 context whose callbacks take no info; CoreFoundation copies it.
+    let source = unsafe { CFRunLoopSource::new(None, 0, &raw mut context) }
+        .ok_or_else(|| std::io::Error::other("creating the main run loop's job source failed"))?;
+    let run_loop = CFRunLoop::current().ok_or_else(|| std::io::Error::other("no run loop on the main thread"))?;
+    // SAFETY: CoreFoundation's constant mode name.
+    run_loop.add_source(Some(&source), unsafe { kCFRunLoopDefaultMode });
+    let main = MAIN.get_or_init(|| MainRunLoop { jobs, source, run_loop });
+    let worker = std::thread::Builder::new().name("linkd".to_owned()).spawn(move || {
+        let result = daemon();
+        main.send(Job::Stop);
+        result
+    })?;
     CFRunLoop::run();
-    log::warn!("Bluetooth: the run loop stopped; no more connections arrive");
-    drop(service);
+    SERVICES.with(|services| services.borrow_mut().clear());
+    worker.join().map_err(|_| std::io::Error::other("the daemon thread panicked"))
+}
+
+/// Work the daemon hands the main thread.
+enum Job {
+    Publish(mpsc::Sender<OwnedFd>, oneshot::Sender<Result<String, String>>),
+    Stop,
+}
+
+/// The main thread's run loop and the source that wakes it for queued jobs.
+struct MainRunLoop {
+    jobs: std::sync::mpsc::Sender<Job>,
+    source: CFRetained<CFRunLoopSource>,
+    run_loop: CFRetained<CFRunLoop>,
+}
+
+// SAFETY: only `send` is used off the main thread, and CFRunLoopSourceSignal and CFRunLoopWakeUp are thread-safe.
+unsafe impl Send for MainRunLoop {}
+// SAFETY: as above.
+unsafe impl Sync for MainRunLoop {}
+
+impl MainRunLoop {
+    fn send(&self, job: Job) {
+        if self.jobs.send(job).is_ok() {
+            self.source.signal();
+            self.run_loop.wake_up();
+        }
+    }
+}
+
+static MAIN: OnceLock<MainRunLoop> = OnceLock::new();
+
+thread_local! {
+    /// The main thread's end of the job queue.
+    static QUEUE: RefCell<Option<std::sync::mpsc::Receiver<Job>>> = const { RefCell::new(None) };
+    /// The published services, kept on the main thread while it runs.
+    static SERVICES: RefCell<Vec<Service>> = const { RefCell::new(Vec::new()) };
+}
+
+unsafe extern "C-unwind" fn perform_jobs(_info: *mut c_void) {
+    let jobs: Vec<Job> =
+        QUEUE.with(|cell| cell.borrow().as_ref().map(|queue| queue.try_iter().collect()).unwrap_or_default());
+    for job in jobs {
+        match job {
+            Job::Publish(incoming, ready) => {
+                let published = publish(incoming).map(|service| {
+                    let address = service.address.clone();
+                    SERVICES.with(|services| services.borrow_mut().push(service));
+                    address
+                });
+                drop(ready.send(published));
+            }
+            Job::Stop => {
+                if let Some(run_loop) = CFRunLoop::current() {
+                    run_loop.stop();
+                }
+            }
+        }
+    }
 }
 
 /// What keeps the service published and listening.

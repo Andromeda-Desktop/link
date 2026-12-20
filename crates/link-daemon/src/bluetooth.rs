@@ -12,6 +12,8 @@ use zbus::{OwnedObjectPath, OwnedVariant, Variant};
 #[cfg(target_os = "macos")]
 #[path = "bluetooth_mac.rs"]
 mod mac;
+#[cfg(target_os = "macos")]
+pub use mac::with_main_run_loop;
 
 #[cfg(unix)]
 pub use link_core::bluetooth::SERVICE_UUID;

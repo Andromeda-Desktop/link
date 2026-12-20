@@ -75,6 +75,9 @@ pub fn main(mut args: impl Iterator<Item = String>) -> anyhow::Result<()> {
         .init();
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     match args.next().as_deref() {
+        #[cfg(target_os = "macos")]
+        None => bluetooth::with_main_run_loop(move || runtime.block_on(run()))?,
+        #[cfg(not(target_os = "macos"))]
         None => runtime.block_on(run()),
         Some("doctor") => runtime.block_on(doctor()),
         Some("pair") => runtime.block_on(pair::pair()),
