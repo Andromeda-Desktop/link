@@ -819,7 +819,10 @@ impl Hub {
                     log::info!("{id}: the speaker stream ended");
                     self.speakers.stop(&id);
                 }
-                () = sleep_until(browse_deadline) => self.browsing.expire(),
+                () = sleep_until(browse_deadline) => {
+                    self.browsing.expire();
+                    self.send_browsing().await;
+                }
                 () = sleep_until(contacts_deadline) => self.messages.expire(),
                 Some(step) = self.joining.join_next() => match step {
                     Ok(JoinStep::Spare { id, group, spare }) => self.join_group(id, group, spare).await,
@@ -1357,9 +1360,27 @@ impl Hub {
             Ok(request) => request,
             Err(failure) => return drop(reply.send(Err(failure))),
         };
-        let (req, message) = self.browsing.start(id, request, reply);
-        if session.send(message).await.is_err() {
-            self.browsing.fail(req, browse::Failure::NotConnected);
+        self.browsing.start(id, request, reply);
+        self.send_browsing().await;
+    }
+
+    /// Sends the browse requests that may go now; one whose send fails fails, which may let another go.
+    async fn send_browsing(&mut self) {
+        loop {
+            let outgoing = self.browsing.take_outgoing();
+            if outgoing.is_empty() {
+                return;
+            }
+            for browse::Outgoing { req, device, message } in outgoing {
+                let sent = match self.sessions.get(&device) {
+                    Some(session) => session.send(message).await.is_ok(),
+                    None => false,
+                };
+                if !sent {
+                    log::info!("{device}: sending a browse request failed");
+                    self.browsing.fail(req, browse::Failure::NotConnected);
+                }
+            }
         }
     }
 
@@ -1484,12 +1505,8 @@ impl Hub {
     }
 
     async fn on_browse_answer(&mut self, from: &DeviceId, message: Message) {
-        if let Some(next) = self.browsing.on_answer(from, message)
-            && let Some(session) = self.sessions.get(from)
-            && session.send(next).await.is_err()
-        {
-            log::info!("{from}: asking for the next page of a listing failed");
-        }
+        self.browsing.on_answer(from, message);
+        self.send_browsing().await;
     }
 
     async fn sharing_answered(&self, from: DeviceId, answer: SharingAnswer) {
