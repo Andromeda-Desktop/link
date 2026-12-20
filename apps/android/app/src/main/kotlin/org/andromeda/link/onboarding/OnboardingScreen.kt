@@ -318,6 +318,28 @@ private fun PageContent(
     granted: Boolean,
     steps: (@Composable () -> Unit)?,
     action: @Composable () -> Unit,
+) = GrantPage(
+    page.icon,
+    stringResource(page.title),
+    stringResource(page.body),
+    page.points.map { stringResource(it) },
+    stringResource(page.foot),
+    granted,
+    steps,
+    action,
+)
+
+/** One setup page: a hero glyph that turns into a check once [granted], what it is for, its [steps], and its [action]. */
+@Composable
+internal fun GrantPage(
+    icon: ImageVector,
+    title: String,
+    body: String,
+    points: List<String>,
+    foot: String,
+    granted: Boolean,
+    steps: (@Composable () -> Unit)?,
+    action: @Composable () -> Unit,
 ) {
     val s = LinkTheme.scheme
     val t = LinkTheme.phoneType
@@ -345,25 +367,25 @@ private fun PageContent(
                     contentAlignment = Alignment.Center,
                 ) {
                     Symbol(
-                        if (granted) Icons.Check else page.icon,
+                        if (granted) Icons.Check else icon,
                         if (granted) s.success else s.accentText,
                         size = Tok.Phone.heroSymbol.dp,
                     )
                 }
-                Text(stringResource(page.title), t.large)
-                Text(stringResource(page.body), t.paragraph, color = s.label2)
+                Text(title, t.large)
+                Text(body, t.paragraph, color = s.label2)
                 Column(Modifier.padding(top = Tok.Space.p8.dp), verticalArrangement = Arrangement.spacedBy(Tok.Space.p8.dp)) {
-                    for (point in page.points) {
+                    for (point in points) {
                         Row(horizontalArrangement = Arrangement.spacedBy(Tok.Space.p12.dp)) {
                             Symbol(Icons.Check, s.success, Modifier.padding(top = Tok.Space.p2.dp), size = Tok.Size.symbol.dp)
-                            Text(stringResource(point), t.body.copy(lineHeight = t.paragraph.lineHeight))
+                            Text(point, t.body.copy(lineHeight = t.paragraph.lineHeight))
                         }
                     }
                 }
                 if (steps != null) Box(Modifier.padding(top = Tok.Space.p16.dp)) { steps() }
             }
             Column(verticalArrangement = Arrangement.spacedBy(Tok.Space.p12.dp)) {
-                Text(stringResource(page.foot), t.footnote, modifier = Modifier.fillMaxWidth(), color = s.label2, align = TextAlign.Center)
+                Text(foot, t.footnote, modifier = Modifier.fillMaxWidth(), color = s.label2, align = TextAlign.Center)
                 action()
             }
         }
@@ -437,7 +459,7 @@ private fun ClipboardSteps(
 
 /** One grant: done or not, and while not, the [action] that gives it. */
 @Composable
-private fun Step(
+internal fun Step(
     label: String,
     done: Boolean,
     action: @Composable () -> Unit,

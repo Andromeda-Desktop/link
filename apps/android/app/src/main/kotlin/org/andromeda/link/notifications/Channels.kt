@@ -17,6 +17,7 @@ object Channels {
     const val WEBCAM = "webcam"
     const val DESKTOP_MEDIA = "desktop-media"
     const val UPDATES = "updates"
+    const val SETUP = "setup"
 
     fun create(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java)
@@ -44,6 +45,9 @@ object Channels {
         )
         manager.createNotificationChannel(
             NotificationChannel(UPDATES, context.getString(R.string.channel_updates), NotificationManager.IMPORTANCE_DEFAULT),
+        )
+        manager.createNotificationChannel(
+            NotificationChannel(SETUP, context.getString(R.string.channel_setup), NotificationManager.IMPORTANCE_DEFAULT),
         )
         // Silent itself: the ring plays on the alarm stream, and the channel only carries Stop.
         manager.createNotificationChannel(

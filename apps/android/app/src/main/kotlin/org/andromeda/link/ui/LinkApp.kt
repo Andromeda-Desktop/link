@@ -1,5 +1,6 @@
 package org.andromeda.link.ui
 
+import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
@@ -46,6 +47,7 @@ import org.andromeda.link.notifications.AppFilterViewModel
 import org.andromeda.link.onboarding.Grant
 import org.andromeda.link.onboarding.OnboardingScreen
 import org.andromeda.link.onboarding.OnboardingViewModel
+import org.andromeda.link.onboarding.StayConnectedScreen
 import org.andromeda.link.pairing.PairingScreen
 import org.andromeda.link.pairing.PairingViewModel
 import org.andromeda.link.terminal.TerminalScreen
@@ -56,9 +58,36 @@ import org.andromeda.link.ui.theme.Tok
 import org.andromeda.link.ui.theme.spring
 import org.andromeda.link.update.UpdatePrompt
 
-private enum class Screen { Home, Activity, Settings, Device, Pairing, Setup, Media, MirrorApps, Remote, Presenter, Viewer, Terminal }
+private enum class Screen {
+    Home,
+    Activity,
+    Settings,
+    Device,
+    Pairing,
+    StayConnected,
+    Setup,
+    Media,
+    MirrorApps,
+    Remote,
+    Presenter,
+    Viewer,
+    Terminal,
+}
 
 private val rootScreens = listOf(Screen.Home, Screen.Activity, Screen.Settings)
+
+/** The desktop offers Bluetooth and this phone is not yet set up to stay on it while locked. */
+@Composable
+private fun stayMissing(
+    container: AppContainer,
+    desktopId: String,
+): Boolean {
+    val desktops by container.repository.desktops.collectAsStateWithLifecycle()
+    val bonds by container.bonding.states.collectAsStateWithLifecycle()
+    val associated by container.companion.associated.collectAsStateWithLifecycle()
+    val desktop = desktops.firstOrNull { it.id == desktopId } ?: return false
+    return container.stayConnected.missing(desktop, bonds, associated)
+}
 
 /** A handful of screens, so navigation is one piece of state rather than a navigation library. */
 @Composable
@@ -66,6 +95,8 @@ fun LinkApp(
     container: AppContainer,
     pairingLink: StateFlow<String?>,
     onLinkHandle: () -> Unit,
+    stayConnectedLink: StateFlow<String?>,
+    onStayConnectedHandle: () -> Unit,
     modifier: Modifier = Modifier,
     home: HomeViewModel =
         viewModel {
@@ -95,6 +126,12 @@ fun LinkApp(
     var terminalFrom by rememberSaveable { mutableStateOf(Screen.Home) }
     var desktopId by rememberSaveable { mutableStateOf<String?>(null) }
     var setupStart by rememberSaveable { mutableStateOf<Grant?>(null) }
+    var stayDesktop by rememberSaveable { mutableStateOf<String?>(null) }
+
+    /** Where the Stay connected page goes when it is done: back, or on to setup after pairing. */
+    var stayNext by rememberSaveable { mutableStateOf(Screen.Home) }
+    val stayLink by stayConnectedLink.collectAsStateWithLifecycle()
+    val stayHandle by rememberUpdatedState(onStayConnectedHandle)
     val link by pairingLink.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val setup by onboarding.state.collectAsStateWithLifecycle()
@@ -104,6 +141,14 @@ fun LinkApp(
         onPauseOrDispose {}
     }
 
+    LaunchedEffect(stayLink) {
+        stayLink?.let {
+            stayHandle()
+            if (screen != Screen.StayConnected) stayNext = if (screen in rootScreens) screen else Screen.Home
+            stayDesktop = it
+            screen = Screen.StayConnected
+        }
+    }
     LaunchedEffect(link) {
         link?.let {
             pairing.offerLink(it)
@@ -120,6 +165,7 @@ fun LinkApp(
                     screen == Screen.MirrorApps && desktopId != null -> Screen.Device
                     screen == Screen.Remote || screen == Screen.Presenter -> remoteFrom
                     screen == Screen.Terminal -> terminalFrom
+                    screen == Screen.StayConnected -> stayNext
                     else -> returnScreen
                 }
         }
@@ -267,6 +313,12 @@ fun LinkApp(
                                     terminalFrom = Screen.Device
                                     screen = Screen.Terminal
                                 },
+                                stayMissing = stayMissing(container, id),
+                                onStaySetup = {
+                                    stayDesktop = id
+                                    stayNext = Screen.Device
+                                    screen = Screen.StayConnected
+                                },
                             )
                         }
                     Screen.Remote, Screen.Presenter ->
@@ -314,14 +366,26 @@ fun LinkApp(
                             onPair = { desktop ->
                                 container.presence.paired()
                                 home.announce(desktop)
-                                if (setup.complete) {
-                                    screen = returnScreen
+                                val next =
+                                    if (setup.complete) {
+                                        returnScreen
+                                    } else {
+                                        setupStart = null
+                                        Screen.Setup
+                                    }
+                                if (context.packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH)) {
+                                    stayDesktop = desktop.id
+                                    stayNext = next
+                                    screen = Screen.StayConnected
                                 } else {
-                                    setupStart = null
-                                    screen = Screen.Setup
+                                    screen = next
                                 }
                             },
                         )
+                    Screen.StayConnected ->
+                        stayDesktop?.let { id ->
+                            StayConnectedScreen(container, id, onDone = { screen = stayNext })
+                        }
                     Screen.Setup ->
                         OnboardingScreen(
                             container,

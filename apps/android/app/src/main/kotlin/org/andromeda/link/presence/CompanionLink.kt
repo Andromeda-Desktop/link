@@ -21,9 +21,13 @@ import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -53,6 +57,23 @@ class CompanionLink(
     private val observed: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val attempted = mutableSetOf<String>()
     private var asking: String? = null
+    private var prompt: Prompt? = null
+    private val _associated = MutableStateFlow<Set<String>>(emptySet())
+
+    /** The Bluetooth addresses, upper case, of the desktops this app holds an association with. */
+    val associated: StateFlow<Set<String>> = _associated.asStateFlow()
+
+    /** Android has companion associations that wake this app: Android 12 and later. */
+    val supported: Boolean get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && manager() != null
+
+    /** Offers the association dialog for [address] again, even after the user declined it once. */
+    fun ask(address: String) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        val upper = address.uppercase()
+        attempted -= upper
+        if (upper in declined()) prefs.edit { putStringSet(KEY_DECLINED, declined() - upper) }
+        prompt?.ensure(upper)
+    }
 
     /** The desktop whose association dialog is on screen; its result, not the callback, settles the request. */
     private var shown: String? = null
@@ -76,9 +97,14 @@ class CompanionLink(
     fun watch(activity: ComponentActivity) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
         val prompt = Prompt(activity)
+        this.prompt = prompt
+        activity.lifecycle.addObserver(
+            LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_DESTROY && this.prompt === prompt) this.prompt = null },
+        )
         activity.lifecycleScope.launch {
             activity.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 attempted.clear()
+                manager()?.let(::observeAll)
                 val candidates = repository.desktops.map { list -> list.map { Triple(it.id, it.name, it.bluetoothAddress) } }
                 combine(candidates, bonding.states) { desktops, bonds -> desktops to bonds }
                     .distinctUntilChanged()
@@ -97,7 +123,8 @@ class CompanionLink(
                 ensure()
             }
 
-        fun ensure() {
+        /** Asks for [target] if given, else for the first bonded desktop that lacks an association. */
+        fun ensure(target: String? = null) {
             if (asking != null || !resumed()) return
             val manager = manager() ?: return
             val owned = owned(manager).map { it.address }.toSet()
@@ -106,7 +133,11 @@ class CompanionLink(
             val desktop =
                 repository.desktops.value.firstOrNull { desktop ->
                     val address = desktop.bluetoothAddress?.uppercase() ?: return@firstOrNull false
-                    bonds[desktop.id] == BondState.BONDED && address !in owned && address !in declined && address !in attempted
+                    (target == null || address == target) &&
+                        bonds[desktop.id] == BondState.BONDED &&
+                        address !in owned &&
+                        address !in declined &&
+                        address !in attempted
                 } ?: return
             val address = desktop.bluetoothAddress!!.uppercase()
             attempted += address
@@ -193,6 +224,7 @@ class CompanionLink(
         for (association in owned(manager)) {
             if (association.address in desktops) observe(manager, association) else forget(manager, association)
         }
+        _associated.value = owned(manager).map { it.address }.toSet()
         val declined = declined()
         val kept = declined.filterTo(mutableSetOf()) { it in desktops }
         if (kept.size != declined.size) prefs.edit { putStringSet(KEY_DECLINED, kept) }
@@ -200,7 +232,9 @@ class CompanionLink(
 
     @RequiresApi(Build.VERSION_CODES.S)
     private fun observeAll(manager: CompanionDeviceManager) {
-        owned(manager).forEach { observe(manager, it) }
+        val owned = owned(manager)
+        owned.forEach { observe(manager, it) }
+        _associated.value = owned.map { it.address }.toSet()
     }
 
     @RequiresApi(Build.VERSION_CODES.S)
