@@ -24,12 +24,12 @@ import org.andromeda.link.clipboard.LogAccess
 import org.andromeda.link.clipboard.ScreenshotWatcher
 import org.andromeda.link.control.PhoneSpeaker
 import org.andromeda.link.core.data.LinkRepository
+import org.andromeda.link.core.data.MediaAccess
 import org.andromeda.link.core.data.MediaLibrary
 import org.andromeda.link.core.data.Messaging
 import org.andromeda.link.core.data.PhoneCallLog
 import org.andromeda.link.core.data.PhoneContacts
 import org.andromeda.link.core.data.PhoneTexts
-import org.andromeda.link.files.MediaAccess
 import org.andromeda.link.files.PhoneFiles
 import org.andromeda.link.files.SharingRequests
 import org.andromeda.link.media.DesktopMedia

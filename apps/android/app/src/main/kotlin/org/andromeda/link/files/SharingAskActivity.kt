@@ -14,6 +14,7 @@ import androidx.compose.ui.res.stringResource
 import org.andromeda.link.LinkApplication
 import org.andromeda.link.R
 import org.andromeda.link.capture.desktopName
+import org.andromeda.link.core.data.MediaAccess
 import org.andromeda.link.ui.kit.Capsule
 import org.andromeda.link.ui.kit.CapsuleKind
 import org.andromeda.link.ui.kit.Sheet

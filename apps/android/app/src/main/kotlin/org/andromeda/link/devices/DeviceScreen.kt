@@ -42,9 +42,9 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.andromeda.link.R
 import org.andromeda.link.clipboard.LogAccess
+import org.andromeda.link.core.data.MediaAccess
 import org.andromeda.link.core.domain.Desktop
 import org.andromeda.link.core.domain.Feature
-import org.andromeda.link.files.MediaAccess
 import org.andromeda.link.files.PhoneFiles
 import org.andromeda.link.presence.BondState
 import org.andromeda.link.screen.ScreenInput

@@ -5,7 +5,6 @@ import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -16,12 +15,14 @@ import android.util.LruCache
 import android.util.Size
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.andromeda.link.core.data.MediaAccess
+import org.andromeda.link.core.data.allFilesAccess
 import org.andromeda.link.core.data.mimeTypeOf
 import java.io.File
+import org.andromeda.link.core.data.mediaAccess as photoAccess
 
 enum class MediaKind { Photos, Videos }
 
@@ -40,8 +41,6 @@ data class PhoneItem(
     val visual: Boolean get() = mime.startsWith("image/") || mime.startsWith("video/")
 }
 
-enum class MediaAccess { None, Partial, Full }
-
 /** The phone's shared storage: MediaStore for photos and videos, the file tree under All files access. */
 class PhoneFiles(
     private val context: Context,
@@ -50,23 +49,7 @@ class PhoneFiles(
 
     val root: File get() = Environment.getExternalStorageDirectory()
 
-    /** How much of the photo library MediaStore shows; it shows all of it to an app with All files access. */
-    fun mediaAccess(): MediaAccess =
-        when {
-            allFiles(context) -> MediaAccess.Full
-            granted(
-                if (Build.VERSION.SDK_INT >=
-                    33
-                ) {
-                    Manifest.permission.READ_MEDIA_IMAGES
-                } else {
-                    Manifest.permission.READ_EXTERNAL_STORAGE
-                },
-            ) ->
-                MediaAccess.Full
-            Build.VERSION.SDK_INT >= 34 && granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) -> MediaAccess.Partial
-            else -> MediaAccess.None
-        }
+    fun mediaAccess(): MediaAccess = photoAccess(context)
 
     fun allFiles(): Boolean = allFiles(context)
 
@@ -159,20 +142,12 @@ class PhoneFiles(
         }
     }
 
-    private fun granted(permission: String) = ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
-
     companion object {
         const val FOLDER = "inode/directory"
         private const val MEDIA_LIMIT = 600
         private const val THUMBNAIL_CACHE = 240
 
-        /** Whether the whole shared storage can be listed: All files access, or on Android 10 the legacy read grant. */
-        fun allFiles(context: Context): Boolean =
-            if (Build.VERSION.SDK_INT >= 30) {
-                Environment.isExternalStorageManager()
-            } else {
-                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
-            }
+        fun allFiles(context: Context): Boolean = allFilesAccess(context)
 
         /** Android 10 asks for All files access at runtime; later versions grant it only on [allFilesSettings]. */
         val allFilesPermissions: Array<String> =

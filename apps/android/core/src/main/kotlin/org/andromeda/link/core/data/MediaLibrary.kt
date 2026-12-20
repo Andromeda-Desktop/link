@@ -1,13 +1,11 @@
 package org.andromeda.link.core.data
 
-import android.Manifest
 import android.app.PendingIntent
 import android.app.RecoverableSecurityException
 import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
-import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.media.ThumbnailUtils
@@ -132,18 +130,7 @@ class MediaLibrary(
         return RecentPhotos(total.toUInt(), rows)
     }
 
-    private fun canReadPhotos(): Boolean {
-        fun granted(permission: String) = context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
-        return when {
-            Build.VERSION.SDK_INT >= 34 ->
-                granted(Manifest.permission.READ_MEDIA_IMAGES) ||
-                    granted(Manifest.permission.READ_MEDIA_VIDEO) ||
-                    granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
-            Build.VERSION.SDK_INT >= 33 ->
-                granted(Manifest.permission.READ_MEDIA_IMAGES) || granted(Manifest.permission.READ_MEDIA_VIDEO)
-            else -> granted(Manifest.permission.READ_EXTERNAL_STORAGE)
-        }
-    }
+    private fun canReadPhotos(): Boolean = mediaAccess(context) != MediaAccess.None
 
     override fun thumbnail(
         path: String,
