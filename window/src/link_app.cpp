@@ -846,14 +846,15 @@ namespace linkapp {
                                return m_dropCue == DropCue::None ? DropNone : DropCopy;
                              },
                              .leave = [cue] { cue(DropCue::None); },
-                             .drop = [this, cue](float, float, std::uint32_t, const std::string& mime, std::string data) {
+                             .drop = [this, cue](float, float, std::uint32_t, const std::string& mime, std::string data,
+                                                 const DropReceipt& receipt) {
                                cue(DropCue::None);
-                               if (mime == uri::kUriListMime) dropped(data);
+                               receipt(mime == uri::kUriListMime && dropped(data, receipt));
                              }});
     if (registered) m_dropSurface = surface;
   }
 
-  void LinkApp::dropped(const std::string& uris) {
+  bool LinkApp::dropped(const std::string& uris, const DropReceipt& receipt) {
     std::vector<std::filesystem::path> paths;
     std::istringstream lines(uris);
     for (std::string line; std::getline(lines, line);) {
@@ -861,12 +862,14 @@ namespace linkapp {
       if (line.empty() || line.front() == '#') continue;
       if (auto path = uri::pathFromFileUri(line)) paths.emplace_back(*path);
     }
-    if (paths.empty()) return;
-    switch (dropCueHere()) {
-    case DropCue::None: break;
-    case DropCue::Send: m_client->sendFiles(m_client->presence().phone.id, paths); break;
-    case DropCue::CopyIn: m_client->copyIntoFolder(paths); break;
+    const DropCue cue = dropCueHere();
+    if (paths.empty() || cue == DropCue::None || !receipt.take()) return false;
+    if (cue == DropCue::Send) {
+      m_client->sendFiles(m_client->presence().phone.id, paths);
+    } else {
+      m_client->copyIntoFolder(paths);
     }
+    return true;
   }
 
   void LinkApp::openLocalFile(const std::string& path) {
