@@ -648,12 +648,12 @@ mod tests {
         let (_streams, fake, url) = setup().await;
         let whole = fetch(&url, "HEAD", &[]).await;
         assert_eq!((whole.status, whole.header("content-length")), (200, SIZE.to_string().as_str()));
-        assert!(whole.body.is_empty());
+        assert_eq!(whole.body, b"");
         let part = fetch(&url, "HEAD", &[("Range", "bytes=10-19")]).await;
         assert_eq!(part.status, 206);
         assert_eq!(part.header("content-range"), format!("bytes 10-19/{SIZE}"));
         assert_eq!(part.header("content-length"), "10");
-        assert!(part.body.is_empty());
+        assert_eq!(part.body, b"");
         assert!(fake.reads.lock().unwrap().is_empty(), "a HEAD read the phone");
     }
 
