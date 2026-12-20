@@ -334,11 +334,14 @@ async fn bottleneck(to: SocketAddr, bytes_per_second: u32) -> std::io::Result<So
         }
     });
     tokio::spawn(async move {
+        // Paced against a schedule, not a sleep per packet: Windows timers wake ~15 ms late, which would cut the rate
+        // several times; a late wake sends what it owes, up to a 20 ms burst.
+        let mut due = tokio::time::Instant::now();
         while let Some(packet) = queued.recv().await {
-            tokio::time::sleep(
-                Duration::from_secs(1) * u32::try_from(packet.len()).unwrap_or(u32::MAX) / bytes_per_second,
-            )
-            .await;
+            let cost = Duration::from_secs(1) * u32::try_from(packet.len()).unwrap_or(u32::MAX) / bytes_per_second;
+            let now = tokio::time::Instant::now();
+            due = due.max(now.checked_sub(Duration::from_millis(20)).unwrap_or(now)) + cost;
+            tokio::time::sleep_until(due).await;
             drop(out.send(&packet).await);
         }
     });
