@@ -14,6 +14,7 @@ mod dpapi;
 #[cfg_attr(target_os = "macos", path = "hotspot_mac.rs")]
 #[cfg_attr(windows, path = "hotspot_none.rs")]
 mod hotspot;
+mod http;
 mod hub;
 #[cfg(unix)]
 mod ifaddrs;
@@ -39,6 +40,7 @@ mod remote;
 mod save;
 mod sealed;
 mod socket;
+mod stream;
 #[cfg(windows)]
 mod supervisor;
 mod term;

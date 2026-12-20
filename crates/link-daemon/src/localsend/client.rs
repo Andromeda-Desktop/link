@@ -14,9 +14,9 @@ use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio_rustls::client::TlsStream;
 
-use super::http::{self, MAX_JSON};
 use super::tls;
 use super::wire::{FileInfo, Info, PrepareUpload, Prepared};
+use crate::http::{self, MAX_JSON};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Between two writes of an upload; the receiver reads as fast as its disk allows.

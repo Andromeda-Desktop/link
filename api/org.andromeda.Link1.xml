@@ -124,6 +124,15 @@
       <arg name="length" type="u" direction="in"/>
       <arg name="data" type="ay" direction="out"/>
     </method>
+    <!-- An http://127.0.0.1:port/token/name URL for a file of a connected phone, for a player on this computer: it
+         answers GET and HEAD with byte ranges (206, 416), and the token alone is the key. The URL ends an hour after
+         its last request and when the phone disconnects, and on the socket API when the connection that asked closes;
+         a second call for the same file returns the live one. Errors as ListFiles; .Refused("not-a-file") for a folder. -->
+    <method name="StreamUrl">
+      <arg name="device_id" type="s" direction="in"/>
+      <arg name="path" type="s" direction="in"/>
+      <arg name="url" type="s" direction="out"/>
+    </method>
     <!-- Puts data (at most 48 KiB) at offset in a file inside a folder root of a connected phone (not Photos), and at
          offset 0 creates it (.Refused denied when the name is taken); returns the file's size after the write. Needs
          this desktop's Files grant (.Refused not-allowed) and the phone's browse switch. Errors as ListFiles. -->

@@ -55,6 +55,8 @@ pub struct Link {
     recent: std::sync::Arc<std::sync::Mutex<HashMap<String, std::collections::HashSet<String>>>>,
     /// The socket client this copy serves, which owns its capabilities until its connection closes; None on the bus.
     peer: Option<String>,
+    /// The URLs `StreamUrl` gave this copy's callers, and the listener behind them.
+    streams: crate::stream::Streams<crate::stream::Phones>,
 }
 
 impl Link {
@@ -64,7 +66,16 @@ impl Link {
         nearby: watch::Receiver<Vec<(String, String)>>,
         peer: Option<String>,
     ) -> Self {
-        Self { hub, snapshots, nearby, watched: std::sync::Arc::default(), recent: std::sync::Arc::default(), peer }
+        let streams = crate::stream::Streams::new(crate::stream::Phones::new(hub.clone()));
+        Self {
+            hub,
+            snapshots,
+            nearby,
+            watched: std::sync::Arc::default(),
+            recent: std::sync::Arc::default(),
+            peer,
+            streams,
+        }
     }
 
     /// Copies a photo of the last `RecentPhotos` answer for this device into `dir`, one save at a time.
@@ -127,12 +138,14 @@ impl Link {
         Ok(saved.to_string_lossy().into_owned())
     }
 
-    /// Forgets the photo lists of devices that are no longer connected, so `SavePhoto` takes none of their paths.
+    /// Forgets the photo lists of devices that are no longer connected, so `SavePhoto` takes none of their paths,
+    /// and ends their `StreamUrl` URLs.
     pub fn forget_recent(&self, connected: &std::collections::HashSet<&str>) {
         self.recent
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .retain(|id, _| connected.contains(id.as_str()));
+        self.streams.forget_disconnected(connected);
     }
 
     async fn pause(&self, device_id: &str, paused: bool) -> fdo::Result<()> {
@@ -648,6 +661,23 @@ impl Link {
             browse::Answer::Data(data) => Ok(data),
             _ => Err(LinkError::Failed("the phone answered a read with a listing".to_owned())),
         }
+    }
+
+    /// An `http://127.0.0.1:<port>/<token>/<name>` URL that serves a file of a connected phone, with ranges, to a
+    /// player on this computer. The URL ends an hour after its last request and when the phone disconnects; a second
+    /// call for the same file gives the live one. Errors as `ListFiles`, and `.Refused("not-a-file")` for a folder.
+    async fn stream_url(&self, device_id: String, path: String) -> Result<String, LinkError> {
+        use crate::stream::UrlError;
+        if !link_core::proto::message::fs_path_valid(&path) || path == "/" {
+            return Err(LinkError::Rejected("not a browse path below the roots".to_owned()));
+        }
+        DeviceId::parse(&device_id).map_err(|_| LinkError::Rejected("not a device id".to_owned()))?;
+        self.streams.url(&device_id, &path).await.map_err(|error| match error {
+            UrlError::Read(failure) => browse_error(&device_id, failure),
+            UrlError::TooMany => LinkError::Failed("too many streams are open".to_owned()),
+            UrlError::Listen(error) => LinkError::Failed(format!("no local port for the stream: {error}")),
+            UrlError::Random => LinkError::Failed("no random numbers for the stream's token".to_owned()),
+        })
     }
 
     /// Puts `data` (at most 48 KiB) at `offset` in a file inside a folder root of a connected phone, creating it at
@@ -1297,12 +1327,7 @@ impl Link {
     /// Sends an unacknowledged message to a connected device.
     async fn browse(&self, device_id: &str, request: browse::Request) -> Result<browse::Answer, LinkError> {
         let id = DeviceId::parse(device_id).map_err(|_| LinkError::Rejected("not a device id".to_owned()))?;
-        self.hub.browse(id, request).await.map_err(|failure| match failure {
-            browse::Failure::Refused(reason) => LinkError::Refused(reason.as_str().to_owned()),
-            browse::Failure::NotConnected => LinkError::NotConnected(format!("{device_id} is not connected")),
-            browse::Failure::TimedOut => LinkError::Failed("the phone did not answer in time".to_owned()),
-            browse::Failure::Malformed => LinkError::Failed("the phone's answer broke the protocol".to_owned()),
-        })
+        self.hub.browse(id, request).await.map_err(|failure| browse_error(device_id, failure))
     }
 
     async fn send(&self, device_id: &str, message: Message) -> Result<(), LinkError> {
@@ -1314,6 +1339,15 @@ impl Link {
             Err(Gate::NotShared) => return Err(LinkError::Refused("not-allowed".to_owned())),
         };
         session.send(message).await.map_err(|error| LinkError::Failed(error.to_string()))
+    }
+}
+
+fn browse_error(device_id: &str, failure: browse::Failure) -> LinkError {
+    match failure {
+        browse::Failure::Refused(reason) => LinkError::Refused(reason.as_str().to_owned()),
+        browse::Failure::NotConnected => LinkError::NotConnected(format!("{device_id} is not connected")),
+        browse::Failure::TimedOut => LinkError::Failed("the phone did not answer in time".to_owned()),
+        browse::Failure::Malformed => LinkError::Failed("the phone's answer broke the protocol".to_owned()),
     }
 }
 

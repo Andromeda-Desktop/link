@@ -4,7 +4,6 @@
 
 mod cert;
 mod client;
-mod http;
 mod server;
 mod tls;
 mod wire;
