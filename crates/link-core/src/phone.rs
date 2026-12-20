@@ -8,9 +8,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU16, Ordering};
 
 use link_proto::message::{
-    BT_PAIRING, CALLS, CAMERA, CAPABILITIES, CLIP_CLOCK, CLIP_ITEMS, CONTROL, FEATURE, FS_STAT, FS_WRITE, HEARTBEAT,
-    HEARTBEAT_ON_DEMAND, Hello, Hotspot, LATE_HASH, MESSAGES, MIC, MIRROR_CODECS, MIRROR_LAG, Message, PAIRING,
-    PHONE_TOGGLES, PHOTOS_PAGE, PHOTOS_RECENT, PairMethod, SHARE_OUTBOX, SHARING_ASK, SOUND, SPEAKER, SYSTEM,
+    BT_LE, BT_PAIRING, CALLS, CAMERA, CAPABILITIES, CLIP_CLOCK, CLIP_ITEMS, CONTROL, FEATURE, FS_STAT, FS_WRITE,
+    HEARTBEAT, HEARTBEAT_ON_DEMAND, Hello, Hotspot, LATE_HASH, MESSAGES, MIC, MIRROR_CODECS, MIRROR_LAG, Message,
+    PAIRING, PHONE_TOGGLES, PHOTOS_PAGE, PHOTOS_RECENT, PairMethod, SHARE_OUTBOX, SHARING_ASK, SOUND, SPEAKER, SYSTEM,
     SYSTEM_CONTROL, TEXTS_MMS, USB, WEBCAM, bluetooth_address, public_address, relay_entry,
 };
 use link_proto::pairing::Secret;
@@ -331,10 +331,15 @@ impl Phone {
         self.dialer.finish().await;
     }
 
-    /// Opens an LE L2CAP channel to `peer` when run, a blocking call for a worker thread.
-    pub fn l2cap_opener(&self, peer: &Peer) -> Option<impl FnOnce() -> std::io::Result<OwnedFd> + Send + 'static> {
+    /// Opens a Bluetooth link to `peer` when run, a blocking call for a worker thread: an LE L2CAP channel where its
+    /// hello lists [`BT_LE`] (the flag), else RFCOMM to a paired desktop.
+    pub fn standby_opener(
+        &self,
+        peer: &Peer,
+    ) -> Option<(bool, impl FnOnce() -> std::io::Result<OwnedFd> + Send + 'static)> {
         let (address, opener) = (peer.bluetooth.clone()?, self.bluetooth.clone()?);
-        Some(move || opener.open_l2cap(&address))
+        let le = takes_le(peer);
+        Some((le, move || if le { opener.open_l2cap(&address) } else { opener.open(&address, false) }))
     }
 
     /// Proves the USB cable reaches `peer` with a pinned handshake that then closes, and opens a second stream there
@@ -498,6 +503,14 @@ fn peer_refused(error: &Error) -> bool {
     matches!(error, Error::Closed(CloseCode::Paused | CloseCode::Unpaired))
 }
 
+/// How long a dial over Bluetooth waits for an LE channel before it tries RFCOMM.
+const LE_CONNECT: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// Whether `peer`'s last hello listed [`BT_LE`]: it takes QUIC over an LE L2CAP channel.
+fn takes_le(peer: &Peer) -> bool {
+    peer.features.iter().any(|feature| feature == BT_LE)
+}
+
 impl Dialing {
     /// Over IP when any address answers, else over Bluetooth when the desktop has an adapter and the platform can
     /// open one, else through the desktop's relay when it has one.
@@ -569,16 +582,23 @@ impl Dialing {
         let (Some(address), Some(opener)) = (peer.bluetooth.clone(), self.bluetooth.clone()) else {
             return Err(Error::Unreachable);
         };
-        let le = (address.clone(), opener.clone());
-        let l2cap = tokio::task::spawn_blocking(move || le.1.open_l2cap(&le.0)).await.map_err(|_| Error::Stopped)?;
-        let tried = match l2cap {
-            Ok(fd) => self.connect_link(peer, FdLink::new(fd)?, Via::Bluetooth).await,
-            Err(error) => Err(error.into()),
-        };
-        match tried {
-            Ok(session) => return Ok(session),
-            Err(error) if peer_refused(&error) => return Err(error),
-            Err(error) => log::info!("{}: no QUIC over Bluetooth LE ({error}); trying RFCOMM", peer.id),
+        if takes_le(peer) {
+            let le = (address.clone(), opener.clone());
+            // Some phones' LE connect ignores the close meant to end it; the RFCOMM fallback must not wait on it.
+            let l2cap = tokio::time::timeout(LE_CONNECT, tokio::task::spawn_blocking(move || le.1.open_l2cap(&le.0)))
+                .await
+                .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))
+                .and_then(|joined| joined.map_err(|_| std::io::Error::other("the LE connect task ended")))
+                .and_then(|opened| opened);
+            let tried = match l2cap {
+                Ok(fd) => self.connect_link(peer, FdLink::new(fd)?, Via::Bluetooth).await,
+                Err(error) => Err(error.into()),
+            };
+            match tried {
+                Ok(session) => return Ok(session),
+                Err(error) if peer_refused(&error) => return Err(error),
+                Err(error) => log::info!("{}: no QUIC over Bluetooth LE ({error}); trying RFCOMM", peer.id),
+            }
         }
         let fd =
             tokio::task::spawn_blocking(move || opener.open(&address, false)).await.map_err(|_| Error::Stopped)??;

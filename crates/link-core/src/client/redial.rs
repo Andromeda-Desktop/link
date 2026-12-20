@@ -1,4 +1,4 @@
-use crate::path::{FdLink, LinkKind, MessageLink as _, StreamLink};
+use crate::path::{FdLink, LinkKind, MessageLink, StreamLink};
 
 use super::{
     ClientActor, ClientEvent, CloseCode, DeviceId, Duration, Ended, Error, FIRST_RETRY, Hop, Instant, LinkId,
@@ -15,6 +15,25 @@ pub(super) enum Start {
     Bluetooth,
     /// The IP path a probe found for a session on Bluetooth or the relay.
     Reached(Reached),
+}
+
+/// What a standby link beside a live session runs on.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Standby {
+    Usb,
+    /// An LE L2CAP channel, for a desktop whose hello lists `feature:bt-le`.
+    Le,
+    /// RFCOMM, for a desktop that takes no LE channel (macOS).
+    Rfcomm,
+}
+
+impl Standby {
+    const fn via(self) -> Via {
+        match self {
+            Self::Usb => Via::Usb,
+            Self::Le | Self::Rfcomm => Via::Bluetooth,
+        }
+    }
 }
 
 /// The path a dial in flight tries. Its session always replaces a live one: the desktop keeps the newest session
@@ -45,9 +64,10 @@ impl ClientActor {
         &mut self,
         id: DeviceId,
         stable_id: usize,
-        via: Via,
+        standby: Standby,
         opened: Result<OwnedFd, Error>,
     ) {
+        let via = standby.via();
         if via == Via::Bluetooth {
             self.standby_opening.remove(&(id.clone(), stable_id));
         }
@@ -59,12 +79,16 @@ impl ClientActor {
         else {
             return;
         };
-        let added = match (opened, via) {
-            (Ok(fd), Via::Usb) => StreamLink::new(fd, LinkKind::Usb)
+        let added = match (opened, standby) {
+            (Ok(fd), Standby::Usb) => StreamLink::new(fd, LinkKind::Usb)
                 .map_err(Error::from)
                 .and_then(|link| self.phone.add_standby(link, quic)),
-            (Ok(fd), _) => match Self::claimed(fd, &quic).await {
-                Ok(link) => self.phone.add_standby(link, quic),
+            (Ok(fd), Standby::Le) => match FdLink::new(fd).map_err(Error::from) {
+                Ok(link) => Self::claimed(link, &quic).await.and_then(|link| self.phone.add_standby(link, quic)),
+                Err(error) => Err(error),
+            },
+            (Ok(fd), Standby::Rfcomm) => match StreamLink::new(fd, LinkKind::Bluetooth).map_err(Error::from) {
+                Ok(link) => Self::claimed(link, &quic).await.and_then(|link| self.phone.add_standby(link, quic)),
                 Err(error) => Err(error),
             },
             (Err(error), _) => Err(error),
@@ -134,8 +158,7 @@ impl ClientActor {
     }
 
     /// A link that carries nothing of `quic` until the session moves onto it: the desktop keeps it only once claimed.
-    async fn claimed(fd: OwnedFd, quic: &quinn::Connection) -> Result<FdLink, Error> {
-        let link = FdLink::new(fd)?;
+    async fn claimed<L: MessageLink>(link: L, quic: &quinn::Connection) -> Result<L, Error> {
         link.send(&crate::path::claim(quic)?).await?;
         Ok(link)
     }
@@ -168,7 +191,7 @@ impl ClientActor {
         let Some(peer) = self.phone.desktops().iter().find(|peer| peer.id == id).cloned() else { return };
         let stable_id = handle.stable_id();
         match self.phone.usb_probe(&peer) {
-            Ok(probe) => drop(self.standbys.spawn(async move { (id, stable_id, Via::Usb, probe.await) })),
+            Ok(probe) => drop(self.standbys.spawn(async move { (id, stable_id, Standby::Usb, probe.await) })),
             Err(error) => log::info!("{id}: no USB probe: {error}"),
         }
     }

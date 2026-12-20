@@ -68,6 +68,9 @@ pub const PAIRING: &str = "feature:pairing";
 /// the unknown type, and phones skip entries that are not socket addresses.
 pub const BT_PAIRING: &str = "feature:bt-pairing";
 
+/// A desktop's hello carries this when it takes QUIC over an LE L2CAP channel; a phone opens RFCOMM to one without it.
+pub const BT_LE: &str = "feature:bt-le";
+
 /// The prefix of a hello's `addresses` entries that name a feature rather than an address.
 pub const FEATURE: &str = "feature:";
 

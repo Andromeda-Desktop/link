@@ -277,7 +277,7 @@ pub struct ClientActor {
     /// path; losing Wi-Fi or the desktop's heartbeat moves the session onto it.
     standby: HashMap<DeviceId, (usize, LinkId, Via)>,
     /// Standby links being opened: an L2CAP channel (`Via::Bluetooth`) or a proven USB stream (`Via::Usb`).
-    standbys: JoinSet<(DeviceId, usize, Via, Result<OwnedFd, Error>)>,
+    standbys: JoinSet<(DeviceId, usize, redial::Standby, Result<OwnedFd, Error>)>,
     /// Sessions that looked live when their desktop advertised or their USB link ended, by stable id, until the
     /// heartbeat sent then is due: one that degrades before gives way to a new session, since its desktop may have
     /// restarted.
@@ -432,7 +432,7 @@ impl ClientActor {
                 () = sleep_until(next_status) => self.send_status().await,
                 () = sleep_until(self.next_probe) => self.probe(),
                 Some(joined) = self.standbys.join_next() => match joined {
-                    Ok((id, stable_id, via, opened)) => self.standby_opened(id, stable_id, via, opened).await,
+                    Ok((id, stable_id, standby, opened)) => self.standby_opened(id, stable_id, standby, opened).await,
                     Err(join) => log::warn!("standby link task: {join}"),
                 },
                 Some(_) = self.browsing.join_next() => {}
@@ -1315,6 +1315,59 @@ mod tests {
         }
     }
 
+    /// Records which Bluetooth link each open asked for; an LE connect hangs until the test ends, as on phones whose
+    /// LE connect ignores the close meant to end it.
+    struct LeHangs {
+        opened: std::sync::Mutex<Vec<&'static str>>,
+        until_dropped: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl crate::bluetooth::BluetoothOpener for LeHangs {
+        fn open(&self, _address: &str, _pair: bool) -> std::io::Result<OwnedFd> {
+            self.opened.lock().map_err(|_| std::io::Error::other("poisoned"))?.push("rfcomm");
+            Err(std::io::ErrorKind::ConnectionRefused.into())
+        }
+
+        fn open_l2cap(&self, _address: &str) -> std::io::Result<OwnedFd> {
+            self.opened.lock().map_err(|_| std::io::Error::other("poisoned"))?.push("le");
+            if let Ok(hang) = self.until_dropped.lock() {
+                hang.recv().unwrap_or_default();
+            }
+            Err(std::io::ErrorKind::TimedOut.into())
+        }
+    }
+
+    /// A dial over Bluetooth opens RFCOMM straight away to a desktop that takes no LE channel (macOS), and still
+    /// reaches RFCOMM when the LE connect to one that does never returns.
+    #[tokio::test]
+    #[expect(clippy::expect_used, reason = "a failed step fails the test")]
+    async fn bluetooth_dials_rfcomm_without_le_and_past_a_hung_le_connect() {
+        let dir = std::env::temp_dir().join(format!("link-client-le-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let key = || crate::identity::Identity::generate().expect("key");
+        for (le, expected) in [(false, vec!["rfcomm"]), (true, vec!["le", "rfcomm"])] {
+            let mut peer = Peer::new(key().spki(), "desktop".to_owned());
+            peer.bluetooth = Some("AA:BB:CC:DD:EE:0D".to_owned());
+            if le {
+                peer.features = vec![link_proto::message::BT_LE.to_owned()];
+            }
+            let mut store = crate::store::Store::default();
+            store.upsert(peer.clone());
+            store.save(&dir.join("store.json")).expect("store");
+            let mut phone = Phone::new(key(), dir.join("store.json"), "phone".to_owned(), None).expect("phone");
+            let (_release, hang) = std::sync::mpsc::channel();
+            let bluetooth =
+                Arc::new(LeHangs { opened: std::sync::Mutex::default(), until_dropped: std::sync::Mutex::new(hang) });
+            phone.set_bluetooth(bluetooth.clone());
+            let dial = tokio::time::timeout(Duration::from_secs(30), phone.dialing().connect_bluetooth(&peer))
+                .await
+                .expect("the dial waited on the LE connect");
+            assert!(dial.is_err(), "a dial to an unreachable desktop succeeded");
+            assert_eq!(*bluetooth.opened.lock().expect("opened"), expected, "LE listed: {le}");
+        }
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
     /// While dials to two desktops hang in Bluetooth, commands for a third answer at once; two commands for one
     /// hanging desktop share one dial and both get its result, and the other desktop's dial runs on its own.
     #[tokio::test]
@@ -1329,6 +1382,7 @@ mod tests {
         for (far, address) in [(&b, "AA:BB:CC:DD:EE:0B"), (&c, "AA:BB:CC:DD:EE:0C")] {
             let mut peer = Peer::new(far.spki(), "far".to_owned());
             peer.bluetooth = Some(address.to_owned());
+            peer.features = vec![link_proto::message::BT_LE.to_owned()];
             store.upsert(peer);
         }
         store.save(&dir.join("store.json")).expect("store");

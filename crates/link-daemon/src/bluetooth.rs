@@ -53,6 +53,8 @@ const BACKLOG: usize = 4;
 pub struct Bluetooth {
     pub address: Option<String>,
     pub incoming: mpsc::Receiver<Connection>,
+    /// The desktop takes QUIC over an LE L2CAP channel too, beside RFCOMM.
+    pub le: bool,
     /// What keeps the service registered; None for the test socket.
     #[cfg_attr(
         any(target_os = "macos", windows),
@@ -114,10 +116,10 @@ impl Bluetooth {
         #[cfg(unix)]
         if let Some(path) = std::env::var_os(TEST_SOCKET) {
             return match test_socket(path.as_ref(), tx) {
-                Ok(()) => Self { address: Some(TEST_ADDRESS.to_owned()), incoming, registration: None },
+                Ok(()) => Self { address: Some(TEST_ADDRESS.to_owned()), incoming, le: false, registration: None },
                 Err(error) => {
                     log::error!("the test Bluetooth socket: {error}");
-                    Self { address: None, incoming, registration: None }
+                    Self { address: None, incoming, le: false, registration: None }
                 }
             };
         }
@@ -133,11 +135,11 @@ impl Bluetooth {
         match registered {
             Ok((registration, address)) => {
                 log::info!("Bluetooth: listening on {address}");
-                Self { address: Some(address), incoming, registration: Some(registration) }
+                Self { address: Some(address), incoming, le: false, registration: Some(registration) }
             }
             Err(error) => {
                 log::info!("Bluetooth unavailable: {error}");
-                Self { address: None, incoming, registration: None }
+                Self { address: None, incoming, le: false, registration: None }
             }
         }
     }

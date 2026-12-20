@@ -151,9 +151,12 @@ async fn run() -> anyhow::Result<()> {
         let socket = server.socket.clone();
         // The API must not wait for Bluetooth: macOS blocks the adapter's first use until the user answers.
         async move {
-            let bluetooth = bluetooth::Bluetooth::start().await;
+            #[cfg_attr(not(target_os = "linux"), expect(unused_mut, reason = "only BlueZ takes LE channels"))]
+            let mut bluetooth = bluetooth::Bluetooth::start().await;
             #[cfg(target_os = "linux")]
-            l2cap::start(socket, bluetooth.on_radio());
+            {
+                bluetooth.le = l2cap::start(socket, bluetooth.on_radio());
+            }
             if let Some(address) = &bluetooth.address {
                 hub.set_bluetooth(address.clone(), bluetooth.unbonded(), bluetooth.pairing_beacon()).await;
             }

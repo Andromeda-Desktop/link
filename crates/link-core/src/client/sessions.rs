@@ -1,4 +1,4 @@
-use super::redial::Start;
+use super::redial::{Standby, Start};
 use super::{
     CLIP_CLOCK, CLIP_ITEMS, ClientActor, ClientEvent, ClipPeer, CloseCode, DeviceId, Ended, Error, Hop, Instant,
     LATE_HASH, PairTarget, Peer, Role, Route, SHARE_OUTBOX, SessionHandle, SocketAddr, Via, oneshot, phone, session,
@@ -70,20 +70,22 @@ impl ClientActor {
         handle
     }
 
-    /// Opens an L2CAP standby link beside `handle`'s IP path, for a desktop that listens on one.
+    /// Opens a Bluetooth standby link beside `handle`'s IP path, so a stalled Wi-Fi (a locked phone) moves the session
+    /// over at once: LE L2CAP where the desktop takes it, else RFCOMM.
     pub(super) fn open_standby(&mut self, desktop: &Peer, handle: &SessionHandle) {
         if handle.path().is_none() {
             return;
         }
-        let Some(open) = self.phone.l2cap_opener(desktop) else { return };
+        let Some((le, open)) = self.phone.standby_opener(desktop) else { return };
         let (id, stable_id) = (desktop.id.clone(), handle.stable_id());
         if !self.standby_opening.insert((id.clone(), stable_id)) {
             return;
         }
+        let standby = if le { Standby::Le } else { Standby::Rfcomm };
         self.standbys.spawn(async move {
             let opened =
                 tokio::task::spawn_blocking(open).await.unwrap_or_else(|join| Err(std::io::Error::other(join)));
-            (id, stable_id, Via::Bluetooth, opened.map_err(Error::from))
+            (id, stable_id, standby, opened.map_err(Error::from))
         });
     }
 

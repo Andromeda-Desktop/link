@@ -42,20 +42,22 @@ impl MessageLink for L2cap {
 }
 
 /// Accepts links on the test socket when one is set, else on the radio when `radio` (`BlueZ` took the RFCOMM
-/// profile). Logs and gives up when neither works: RFCOMM still carries Bluetooth.
-pub fn start(socket: Arc<PathSocket>, radio: bool) {
+/// profile). Logs and gives up when neither works: RFCOMM still carries Bluetooth. Returns whether it listens.
+pub fn start(socket: Arc<PathSocket>, radio: bool) -> bool {
     if let Some(path) = std::env::var_os(TEST_SOCKET) {
-        if let Err(error) = test_listen(path.as_ref(), socket) {
-            log::error!("the test L2CAP socket: {error}");
-        }
-        return;
+        return test_listen(path.as_ref(), socket)
+            .inspect_err(|error| log::error!("the test L2CAP socket: {error}"))
+            .is_ok();
     }
     if !radio {
-        return;
+        return false;
     }
     let listener = match listen() {
         Ok(listener) => listener,
-        Err(error) => return log::info!("Bluetooth LE unavailable: {error}"),
+        Err(error) => {
+            log::info!("Bluetooth LE unavailable: {error}");
+            return false;
+        }
     };
     log::info!("Bluetooth LE: listening on PSM {L2CAP_PSM:#x}");
     let advertising = tokio::spawn(keep_advertising());
@@ -67,6 +69,7 @@ pub fn start(socket: Arc<PathSocket>, radio: bool) {
         log::warn!("Bluetooth LE: the listener stopped");
         advertising.abort();
     });
+    true
 }
 
 /// A phone connects only to an adapter that advertises, and its companion scan finds the desktop by this

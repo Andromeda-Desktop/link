@@ -11,7 +11,7 @@ use link_core::path::Route;
 use link_core::path::{LinkKind, StreamLink};
 use link_core::proto::message::Hello;
 use link_core::proto::message::{
-    BLUETOOTH_SCHEME, BT_PAIRING, CALL_APP, CALLS, CAPABILITIES, CLIP_CLOCK, CLIP_ITEMS, CONTROL, GROUP_CHANNEL,
+    BLUETOOTH_SCHEME, BT_LE, BT_PAIRING, CALL_APP, CALLS, CAPABILITIES, CLIP_CLOCK, CLIP_ITEMS, CONTROL, GROUP_CHANNEL,
     HEARTBEAT, HEARTBEAT_ON_DEMAND, LATE_HASH, MESSAGES, MIRROR_STREAMS, NOTIFICATION_REPLIES, NOTIFICATION_SYNC,
     PAIRING, PRESENTING, PUBLIC_SCHEME, RELAY_SCHEME, SCREEN_SHAPE, SHARE_OUTBOX, SHARING, STATUS_SIGNAL,
     STATUS_STORAGE, STATUS_TOGGLES, SYSTEM, SYSTEM_CONTROL, TERMINAL, TEXTS_MMS, WIFI_DIRECT_JOIN,
@@ -54,8 +54,8 @@ struct Context {
     own: Spki,
     name: String,
     port: u16,
-    /// Set once the adapter serves Link.
-    bluetooth: OnceLock<String>,
+    /// Set once the adapter serves Link: its address, and whether it takes LE channels too.
+    bluetooth: OnceLock<(String, bool)>,
     relay: Option<String>,
     /// This desktop's address as its relay sees it.
     relay_seen: watch::Receiver<Option<SocketAddr>>,
@@ -116,7 +116,7 @@ async fn next_bluetooth(state: &mut BluetoothState, context: &Context) -> Option
         *state = match ready.await {
             Ok(bluetooth) => {
                 if let Some(address) = &bluetooth.address {
-                    drop(context.bluetooth.set(address.clone()));
+                    drop(context.bluetooth.set((address.clone(), bluetooth.le)));
                 }
                 BluetoothState::Ready(bluetooth)
             }
@@ -273,11 +273,14 @@ async fn serve(
 impl Context {
     fn hello(&self) -> Hello {
         let mut addresses: Vec<String> = net::local_addresses(self.port).iter().map(ToString::to_string).collect();
-        addresses.extend(self.bluetooth.get().iter().map(|address| format!("{BLUETOOTH_SCHEME}{address}")));
+        addresses.extend(self.bluetooth.get().iter().map(|(address, _)| format!("{BLUETOOTH_SCHEME}{address}")));
         addresses.extend(self.relay.iter().map(|spec| format!("{RELAY_SCHEME}{spec}")));
         addresses.extend(self.relay_seen.borrow().map(|seen| format!("{PUBLIC_SCHEME}{seen}")));
-        if self.bluetooth.get().is_some() {
+        if let Some((_, le)) = self.bluetooth.get() {
             addresses.push(BT_PAIRING.to_owned());
+            if *le {
+                addresses.push(BT_LE.to_owned());
+            }
         }
         if cfg!(target_os = "linux") {
             addresses.extend([WIFI_DIRECT_JOIN.to_owned(), GROUP_CHANNEL.to_owned()]);
