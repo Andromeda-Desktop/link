@@ -128,7 +128,8 @@ class StayConnected(
                 Intent(context, MainActivity::class.java)
                     .setAction(ACTION)
                     .putExtra(EXTRA_DESKTOP, desktop.id)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                    // Without CLEAR_TOP, a task Android kept after Link's process died comes to the front without this intent.
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
         val notification =

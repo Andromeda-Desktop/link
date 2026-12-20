@@ -579,8 +579,8 @@
     <string name="stay_connected_foot">Android asks you to confirm each step</string>
     <string name="stay_connected_step_pair">Pair over Bluetooth</string>
     <string name="stay_connected_step_awake">Keep Link running for %1$s</string>
-    <string name="stay_connected_step_battery">Allow background activity</string>
-    <string name="stay_connected_battery_note">If it still drops while locked, open Battery for Link and turn on Allow background activity, or choose Unrestricted.</string>
+    <string name="stay_connected_step_battery">Allow background usage</string>
+    <string name="stay_connected_battery_note">If it still drops while locked, open Link\'s battery page and choose Unrestricted.</string>
     <string name="stay_connected_pair">Pair</string>
     <string name="stay_connected_bt_off">Turn on Bluetooth to pair</string>
     <string name="stay_connected_allow">Allow</string>

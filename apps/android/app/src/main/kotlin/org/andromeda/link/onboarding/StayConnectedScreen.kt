@@ -1,6 +1,7 @@
 package org.andromeda.link.onboarding
 
 import android.Manifest
+import android.app.ActivityManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -15,7 +16,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
@@ -67,19 +71,22 @@ fun StayConnectedScreen(
             device.refreshBond()
             if (granted[Manifest.permission.BLUETOOTH_CONNECT] == true) device.pairBluetooth()
         }
+    var background by remember { mutableStateOf(backgroundAllowed(context)) }
     LifecycleResumeEffect(Unit) {
         device.refreshBond()
+        background = backgroundAllowed(context)
         onPauseOrDispose {}
     }
     DisposableEffect(desktopId) {
         container.stayConnected.shown(desktopId)
         onDispose { container.stayConnected.shown(null) }
     }
+    val unpaired by device.unpaired.collectAsStateWithLifecycle()
     val desktop = state.desktop
     val address = desktop?.bluetoothAddress?.takeIf { desktop.btPairing }
     // A desktop that offers no Bluetooth has nothing to set up here once its session says so.
-    LaunchedEffect(desktop == null, desktop?.connected, address) {
-        if (desktop == null || (desktop.connected && address == null)) done()
+    LaunchedEffect(unpaired, desktop?.connected, address) {
+        if (unpaired || (desktop != null && desktop.connected && address == null)) done()
     }
     if (desktop == null) return
     val bonded = state.bondState == BondState.BONDED
@@ -133,7 +140,8 @@ fun StayConnectedScreen(
                         }
                     }
                     Separator()
-                    ValueRow(stringResource(R.string.stay_connected_step_battery), icon = Icons.Battery) {
+                    // Open stays once allowed: the note's Unrestricted is on the same page.
+                    ValueRow(stringResource(R.string.stay_connected_step_battery), icon = if (background) Icons.Check else Icons.Alert) {
                         Pill(stringResource(R.string.stay_connected_open), { openBatterySettings(context) })
                     }
                     StepNote(stringResource(R.string.stay_connected_battery_note))
@@ -167,6 +175,9 @@ private fun StepNote(text: String) {
         Text(text, LinkTheme.phoneType.footnote, color = LinkTheme.scheme.label2)
     }
 }
+
+/** The user has not restricted Link in the background: the Allow background usage switch on its battery page. */
+private fun backgroundAllowed(context: Context) = context.getSystemService(ActivityManager::class.java)?.isBackgroundRestricted != true
 
 private fun bluetoothAllowed(context: Context) =
     Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
