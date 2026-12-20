@@ -300,7 +300,7 @@ private fun Subtitle(
                     listOfNotNull(
                         stateLine(it),
                         it.status?.app,
-                        it.cwd.substringAfterLast('/'),
+                        folderName(it.cwd),
                     ).joinToString(" · ")
                 }
             else -> linkLine(state.link, desktopName)
@@ -525,15 +525,29 @@ private fun EmptyBody(
 ) {
     val s = LinkTheme.scheme
     val t = LinkTheme.phoneType
+    val (title, body) = emptyText(state, desktopName)
+    Column(Modifier.padding(Tok.Space.p24.dp), verticalArrangement = Arrangement.spacedBy(Tok.Space.p8.dp)) {
+        Text(title, t.title2)
+        Text(body, t.paragraph, color = s.label2)
+        Capsule(stringResource(R.string.term_new_tab), onNewTab, icon = Icons.Plus, kind = CapsuleKind.Primary)
+    }
+}
+
+/** The title and body for a desktop with no sessions; a desktop with no workspace (macOS) names none. */
+@Composable
+internal fun emptyText(
+    state: TerminalState,
+    desktopName: String,
+): Pair<String, String> {
     val name =
         state.workspaces
             .firstOrNull()
             ?.name
             .orEmpty()
-    Column(Modifier.padding(Tok.Space.p24.dp), verticalArrangement = Arrangement.spacedBy(Tok.Space.p8.dp)) {
-        Text(stringResource(R.string.term_empty_title, name), t.title2)
-        Text(stringResource(R.string.term_empty_body, desktopName), t.paragraph, color = s.label2)
-        Capsule(stringResource(R.string.term_new_tab), onNewTab, icon = Icons.Plus, kind = CapsuleKind.Primary)
+    return if (name.isEmpty()) {
+        stringResource(R.string.term_empty_title_none) to stringResource(R.string.term_empty_body_none, desktopName)
+    } else {
+        stringResource(R.string.term_empty_title, name) to stringResource(R.string.term_empty_body, desktopName)
     }
 }
 
@@ -554,7 +568,7 @@ private fun MismatchBody(
         Row(
             Modifier
                 .fillMaxWidth()
-                .background(s.view, RoundedCornerShape(Tok.Radius.r20.dp))
+                .background(s.fill1, RoundedCornerShape(Tok.Radius.r20.dp))
                 .padding(start = Tok.Space.p16.dp, end = Tok.Space.p4.dp, top = Tok.Space.p4.dp, bottom = Tok.Space.p4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -605,6 +619,7 @@ private fun EndedPanel(
             .padding(Tok.Space.p12.dp)
             .fillMaxWidth()
             .background(s.card, RoundedCornerShape(Tok.Radius.r28.dp))
+            .border(hairline(), s.separator, RoundedCornerShape(Tok.Radius.r28.dp))
             .padding(Tok.Space.p16.dp),
         verticalArrangement = Arrangement.spacedBy(Tok.Space.p12.dp),
     ) {
@@ -658,6 +673,7 @@ private fun Composer(
             .padding(horizontal = Tok.Space.p8.dp, vertical = Tok.Space.p8.dp)
             .fillMaxWidth()
             .background(s.card, RoundedCornerShape(30.dp))
+            .border(hairline(), s.separator, RoundedCornerShape(30.dp))
             .padding(Tok.Space.p8.dp),
     ) {
         BasicTextField(

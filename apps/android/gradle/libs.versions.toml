@@ -11,6 +11,7 @@ coreKtx = "1.16.0"
 jna = "5.19.1"
 camerax = "1.7.0"
 zxing = "3.5.4"
+commonmark = "0.33.0"
 shizuku = "13.1.5"
 ktlintGradle = "14.2.0"
 composeRules = "0.6.8"
@@ -31,6 +32,9 @@ camerax-camera2 = { group = "androidx.camera", name = "camera-camera2", version.
 camerax-lifecycle = { group = "androidx.camera", name = "camera-lifecycle", version.ref = "camerax" }
 camerax-view = { group = "androidx.camera", name = "camera-view", version.ref = "camerax" }
 zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxing" }
+commonmark = { group = "org.commonmark", name = "commonmark", version.ref = "commonmark" }
+commonmark-gfm-tables = { group = "org.commonmark", name = "commonmark-ext-gfm-tables", version.ref = "commonmark" }
+commonmark-gfm-strikethrough = { group = "org.commonmark", name = "commonmark-ext-gfm-strikethrough", version.ref = "commonmark" }
 shizuku-api = { group = "dev.rikka.shizuku", name = "api", version.ref = "shizuku" }
 shizuku-provider = { group = "dev.rikka.shizuku", name = "provider", version.ref = "shizuku" }
 jna = { group = "net.java.dev.jna", name = "jna", version.ref = "jna" }

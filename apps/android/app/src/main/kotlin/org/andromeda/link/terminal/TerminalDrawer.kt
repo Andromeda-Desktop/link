@@ -200,14 +200,10 @@ internal fun DrawerContent(
             }
             if (groups.isEmpty()) {
                 item {
-                    val name =
-                        state.workspaces
-                            .firstOrNull()
-                            ?.name
-                            .orEmpty()
+                    val (title, body) = emptyText(state, desktopName)
                     Column(Modifier.padding(Tok.Space.p16.dp), verticalArrangement = Arrangement.spacedBy(Tok.Space.p4.dp)) {
-                        Text(stringResource(R.string.term_empty_title, name), t.title3)
-                        Text(stringResource(R.string.term_empty_body, desktopName), t.paragraph, color = s.label2)
+                        Text(title, t.title3)
+                        Text(body, t.paragraph, color = s.label2)
                     }
                 }
             }

@@ -55,8 +55,11 @@ data class PhoneType(
     val title2: TextStyle = phone(Tok.Type.title2),
     val title1: TextStyle = phone(Tok.Type.title1),
     val large: TextStyle = phone(Tok.Type.large),
-    val mono: TextStyle = phone(Tok.Type.mono).copy(fontFamily = monoFamily),
+    val mono: TextStyle = phone(Tok.Type.mono).copy(fontFamily = monoFamily, fontFeatureSettings = MONO_FEATURES),
 )
+
+/** Mono text shows each character as sent: Fira Code's ligatures would turn `----` into a bar and `->` into an arrow. */
+const val MONO_FEATURES = "tnum, calt 0, liga 0"
 
 /** Token tracking is already in em. [singleLine] roles (row text) take the unscaled paragraph line, as the mockups do. */
 private fun phone(
