@@ -14,22 +14,29 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.unit.dp
@@ -212,7 +219,31 @@ fun Found(
     current: Int? = null,
 ) {
     val s = LinkTheme.scheme
-    BasicText(marked(AnnotatedString(text), find, s.termFindHit, current, s.termFindHitCurrent), modifier, style.copy(color = color))
+    val shown = marked(AnnotatedString(text), find, s.termFindHit, current, s.termFindHitCurrent)
+    HitText(shown, current, find.length, modifier, style.copy(color = color))
+}
+
+/** [text] as BasicText; whenever the current find match moves to [current] (its start, [length] long), it scrolls into view. */
+@Composable
+fun HitText(
+    text: AnnotatedString,
+    current: Int?,
+    length: Int,
+    modifier: Modifier = Modifier,
+    style: TextStyle = TextStyle.Default,
+    softWrap: Boolean = true,
+) {
+    val reveal = remember { BringIntoViewRequester() }
+    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    LaunchedEffect(current, length, layout == null) {
+        val shown = layout ?: return@LaunchedEffect
+        val at = current ?: return@LaunchedEffect
+        if (length <= 0 || at + length > shown.layoutInput.text.length) return@LaunchedEffect
+        val first = shown.getBoundingBox(at)
+        val last = shown.getBoundingBox(at + length - 1)
+        reveal.bringIntoView(Rect(minOf(first.left, last.left), first.top, maxOf(first.right, last.right), last.bottom))
+    }
+    BasicText(text, modifier.bringIntoViewRequester(reveal), style, onTextLayout = { layout = it }, softWrap = softWrap)
 }
 
 fun marked(
