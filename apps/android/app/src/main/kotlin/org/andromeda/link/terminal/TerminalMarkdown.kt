@@ -264,7 +264,8 @@ fun Markdown(
     val body = t.title3.copy(fontWeight = null, color = s.label1)
     Column(modifier, verticalArrangement = Arrangement.spacedBy(Tok.Space.p8.dp)) {
         blocks.forEachIndexed { i, block ->
-            val shown = marked(block.text, find, s.termFindHit, currentAt.takeIf { currentPart == i }, s.termFindHitCurrent)
+            val current = currentAt.takeIf { currentPart == i }
+            val shown = marked(block.text, find, s.termFindHit, current, s.termFindHitCurrent)
             when (block) {
                 is MdBlock.Para -> {
                     val indent = (Tok.Space.p16 * (block.depth - 1).coerceAtLeast(0)).dp
@@ -276,12 +277,14 @@ fun Markdown(
                         if (block.depth > 0) {
                             BasicText(block.marker.orEmpty(), Modifier.widthIn(min = Tok.Space.p24.dp), body.copy(color = s.label2))
                         }
-                        BasicText(shown, Modifier.weight(1f), if (block.quote) body.copy(color = s.label2) else body)
+                        HitText(shown, current, find.length, Modifier.weight(1f), if (block.quote) body.copy(color = s.label2) else body)
                     }
                 }
                 is MdBlock.Heading ->
-                    BasicText(
+                    HitText(
                         shown,
+                        current,
+                        find.length,
                         Modifier.padding(top = Tok.Space.p4.dp),
                         (if (block.level <= 2) t.title2 else t.headline).copy(color = s.label1),
                     )
@@ -293,7 +296,7 @@ fun Markdown(
                             .background(s.fill1, RoundedCornerShape(Tok.Radius.r20.dp))
                             .then(if (block.table) Modifier.horizontalScroll(rememberScrollState()) else Modifier)
                             .padding(Tok.Space.p16.dp),
-                    ) { BasicText(shown, style = t.mono.copy(color = s.label1), softWrap = !block.table) }
+                    ) { HitText(shown, current, find.length, style = t.mono.copy(color = s.label1), softWrap = !block.table) }
                 MdBlock.Rule -> Separator(Modifier.padding(vertical = Tok.Space.p4.dp))
             }
         }

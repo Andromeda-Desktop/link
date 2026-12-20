@@ -69,7 +69,11 @@ fun BottomStream(
         snapshotFlow { atBottom }.collect { if (list.isScrollInProgress || it) follow = it }
     }
     LaunchedEffect(count, latest) { if (follow && !atBottom) list.scrollToItem(0) }
-    LaunchedEffect(hitRow) { hitRow?.let { list.animateScrollToItem(count - 1 - it) } }
+    // Composes the hit's row; its HitText then scrolls the match itself into view.
+    LaunchedEffect(hitRow) {
+        val target = hitRow?.let { count - 1 - it } ?: return@LaunchedEffect
+        if (list.layoutInfo.visibleItemsInfo.none { it.index == target }) list.scrollToItem(target)
+    }
     Box(modifier) {
         LazyColumn(
             Modifier.fillMaxSize(),
