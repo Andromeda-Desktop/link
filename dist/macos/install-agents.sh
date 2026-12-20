@@ -18,6 +18,15 @@ for label in org.andromeda.linkd org.andromeda.link-session; do
     continue
   fi
   launchctl bootout "gui/$(id -u)/$label" 2> /dev/null || true
+  # bootout returns while launchd still ends the old process; a bootstrap before it is gone fails with error 5.
+  for _ in $(seq 100); do
+    launchctl print "gui/$(id -u)/$label" > /dev/null 2>&1 || break
+    sleep 0.1
+  done
   printf '%s\n' "$plist" > "$AGENTS/$label.plist"
-  launchctl bootstrap "gui/$(id -u)" "$AGENTS/$label.plist"
+  for try in 1 2 3 4 5; do
+    launchctl bootstrap "gui/$(id -u)" "$AGENTS/$label.plist" && break
+    [ "$try" = 5 ] && exit 1
+    sleep 1
+  done
 done
