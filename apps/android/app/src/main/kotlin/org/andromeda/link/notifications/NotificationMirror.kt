@@ -283,10 +283,11 @@ class NotificationMirror(
     ): Notification? {
         if (fullWhileLocked || !keyguard.isKeyguardLocked) return notification
         val override =
-            ranking
-                ?.takeIf { Build.VERSION.SDK_INT >= Build.VERSION_CODES.S }
-                ?.lockscreenVisibilityOverride
-                ?: NotificationListenerService.Ranking.VISIBILITY_NO_OVERRIDE
+            if (ranking != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                ranking.lockscreenVisibilityOverride
+            } else {
+                NotificationListenerService.Ranking.VISIBILITY_NO_OVERRIDE
+            }
         val visibility = if (override == NotificationListenerService.Ranking.VISIBILITY_NO_OVERRIDE) notification.visibility else override
         if (visibility == Notification.VISIBILITY_SECRET) return null
         if (visibility != Notification.VISIBILITY_PRIVATE) return notification
