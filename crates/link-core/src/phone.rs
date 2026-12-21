@@ -218,18 +218,40 @@ impl Phone {
                 };
                 let Some(opener) = self.bluetooth.clone() else { return Err(ip) };
                 log::info!("pairing: no IP path ({ip}); trying Bluetooth");
-                let fd = match tokio::task::spawn_blocking(move || opener.open(&address, true))
-                    .await
-                    .map_err(|_| Error::Stopped)?
-                {
-                    Ok(fd) => fd,
-                    Err(bluetooth) => {
-                        let tried: Vec<String> = candidates.iter().map(ToString::to_string).collect();
-                        let ip = if tried.is_empty() { "no address".to_owned() } else { tried.join(", ") };
-                        return Err(Error::PairUnreached { ip, bluetooth: bluetooth.to_string() });
+                // The LE channel needs no Bluetooth bond: the desktop's pairing agent confirms a bond only for a
+                // phone that already has a Link session, which a phone pairing over Bluetooth cannot have.
+                let le = (address.clone(), opener.clone());
+                let l2cap =
+                    tokio::task::spawn_blocking(move || le.1.open_l2cap(&le.0)).await.map_err(|_| Error::Stopped)?;
+                let over_le = match l2cap {
+                    Ok(fd) => match self.dialing().dial_link(FdLink::new(fd)?, pin).await {
+                        Ok(dialed) => Some(dialed),
+                        Err(error) => {
+                            log::info!("pairing: no QUIC over Bluetooth LE ({error}); trying RFCOMM");
+                            None
+                        }
+                    },
+                    Err(error) => {
+                        log::info!("pairing: no Bluetooth LE channel ({error}); trying RFCOMM");
+                        None
                     }
                 };
-                let dialed = self.dialing().dial_link(StreamLink::new(fd, LinkKind::Bluetooth)?, pin).await?;
+                let dialed = if let Some(dialed) = over_le {
+                    dialed
+                } else {
+                    let fd = match tokio::task::spawn_blocking(move || opener.open(&address, true))
+                        .await
+                        .map_err(|_| Error::Stopped)?
+                    {
+                        Ok(fd) => fd,
+                        Err(bluetooth) => {
+                            let tried: Vec<String> = candidates.iter().map(ToString::to_string).collect();
+                            let ip = if tried.is_empty() { "no address".to_owned() } else { tried.join(", ") };
+                            return Err(Error::PairUnreached { ip, bluetooth: bluetooth.to_string() });
+                        }
+                    };
+                    self.dialing().dial_link(StreamLink::new(fd, LinkKind::Bluetooth)?, pin).await?
+                };
                 let server = tls::peer_spki(dialed.connection.peer_identity())?;
                 (Connection::from(dialed.connection), server, None, dialed.route, Via::Bluetooth)
             }

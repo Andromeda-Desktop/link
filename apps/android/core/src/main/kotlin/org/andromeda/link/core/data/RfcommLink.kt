@@ -407,7 +407,17 @@ class RfcommLink(
             return false
         }
         val deadline = SystemClock.elapsedRealtime() + BOND_TIMEOUT_MS
-        while (device.bondState == BluetoothDevice.BOND_BONDING && SystemClock.elapsedRealtime() < deadline) {
+        // Android reports BONDING only after createBond returns, and drops to NONE for a moment when the desktop
+        // starts pairing too, so only NONE that lasts ends the wait.
+        var bonding = SystemClock.elapsedRealtime()
+        while (SystemClock.elapsedRealtime() < deadline) {
+            val state = device.bondState
+            if (state == BluetoothDevice.BOND_BONDED) break
+            if (state == BluetoothDevice.BOND_BONDING) {
+                bonding = SystemClock.elapsedRealtime()
+            } else if (SystemClock.elapsedRealtime() - bonding > BOND_NONE_GRACE_MS) {
+                break
+            }
             SystemClock.sleep(POLL_MS)
         }
         Log.i(TAG, "pairing with ${device.address}: ${if (device.bondState == BluetoothDevice.BOND_BONDED) "paired" else "not paired"}")
@@ -489,6 +499,7 @@ class RfcommLink(
         /** Long enough for the user to read the code on both screens and confirm. */
         const val BOND_TIMEOUT_MS = 60_000L
         const val POLL_MS = 250L
+        const val BOND_NONE_GRACE_MS = 5_000L
         const val NOT_CONNECTED = -1
         const val NO_PERMISSION = -2
         const val BLUETOOTH_OFF = -3
