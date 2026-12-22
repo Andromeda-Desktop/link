@@ -809,6 +809,7 @@ namespace linkapp {
 
   void LinkApp::forgetSceneNodes() {
     m_liveView = {};
+    m_bandBody = nullptr;
     m_mirrorImage = nullptr;
     m_mirrorStat = nullptr;
     m_mirrorArea = nullptr;
@@ -1409,8 +1410,9 @@ namespace linkapp {
     // Pair (flow.html#page=pair): only search and the PhoneCard until a phone is paired.
     if (!m_client || m_client->presence().kind != Presence::Kind::NotPaired) {
       // The list scrolls on a short window, so the PhoneCard below always shows whole.
-      auto scroll = ui::scrollView({.state = &m_sideScroll, .contentScale = s, .scrollbarAutoHide = true,
+      auto scroll = ui::scrollView({.state = &m_sideScroll, .contentScale = s, .scrollbarAutoHide = true, .viewportPaddingH = 0.0F,
                                     .contentAlign = ScrollView::ContentAlign::Start, .viewportPaddingV = 0.0F, .flexGrow = 1.0F});
+      scroll->content()->setAlign(FlexAlign::Stretch);
       scroll->content()->addChild(std::move(list));
       side->addChild(std::move(scroll));
     } else {
