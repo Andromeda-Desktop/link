@@ -14,7 +14,6 @@
 #include "ui/controls/segmented.h"
 #include "ui/controls/slider.h"
 #include "ui/style.h"
-#include "render/animation/motion_service.h"
 
 #include <algorithm>
 #include <format>
@@ -217,7 +216,6 @@ namespace linkapp {
       m_sky->hide();
       return pageBody(renderer, width, height);
     }
-    m_window->animations().cancelForOwner(&m_bandPage);
     const std::optional<Page> lastBand = std::exchange(m_bandPage, std::nullopt);
     const Presence presence = m_client->presence();
     if (m_page == Page::Home && !pairShown()) return home(renderer, width, height);
@@ -258,11 +256,19 @@ namespace linkapp {
       body = sheet->addChild(pageBody(renderer, bodyWidth, bodyHeight));
     }
     m_bandPage = m_page;
-    if (lastBand && *lastBand != m_page && MotionService::instance().enabled() && !MotionService::instance().reduced()) {
-      body->setOpacity(0.0F);
-      m_window->animations().animateTimer(0.0F, 1.0F, static_cast<float>(Tokens::componentLinkFadeMs), Easing::EaseOutQuad,
-                                          [body](float e) { body->setOpacity(e); }, {}, &m_bandPage);
+    m_bandBody = body;
+    if (lastBand && *lastBand != m_page) {
+      // A page opened during the last one's fade goes on from the opacity on screen.
+      if (m_bandFadeAnim == 0) m_bandFade = 0.0F;
+      m_bandFadeAnim = m_window->animations().drive(
+          m_bandFadeAnim, m_bandFade, 1.0F, Style::spring(Tokens::springFade),
+          [this](float shown) {
+            m_bandFade = shown;
+            if (m_bandBody != nullptr) m_bandBody->setOpacity(shown);
+          },
+          [this] { m_bandFadeAnim = 0; });
     }
+    body->setOpacity(m_bandFade);
     m_sky->setFollower(column->addChild(sheetHolder(std::move(sheet), width, sheetHeight, overlap, height, s)));
     return column;
   }

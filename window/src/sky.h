@@ -74,7 +74,7 @@ namespace linkapp {
     void applyCamera();
     void placeLeaders();
     void placeRings();
-    void startMorph();
+    void startMorph(float heightPerS); // the speed the sky's height already has
     void endMorph();
     void applyMorph();
     void syncArrivals(bool fade);

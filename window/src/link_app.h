@@ -442,6 +442,9 @@ namespace linkapp {
     AppWindow* m_window = nullptr;
     std::unique_ptr<Sky> m_sky;
     std::optional<Page> m_bandPage; // the Band page last built; another one fades its body in
+    Node* m_bandBody = nullptr;     // the body of the last build; null while no Band page shows
+    float m_bandFade = 1.0F;
+    AnimationManager::Id m_bandFadeAnim = 0;
     ScrollViewState m_homeScroll;
     struct LiveView {
       ProgressBar* seek = nullptr;

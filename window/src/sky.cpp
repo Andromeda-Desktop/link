@@ -160,6 +160,7 @@ namespace linkapp {
     const std::optional<SkyMode> before = m_shown;
     const GalaxyCamera shownCamera = camera();
     const float shownHeight = m_morph ? m_morph->fromHeight + (m_height - m_morph->fromHeight) * m_morph->eased : m_height;
+    const float heightPerS = m_morph ? m_window.animations().velocity(m_morph->id) * (m_height - m_morph->fromHeight) : 0.0F;
     m_look = look;
     m_shown = look.mode;
     m_height = height;
@@ -256,8 +257,9 @@ namespace linkapp {
     if (m_life != SkyLife::Still && m_loop == 0) startLoop();
     const auto morphs = [](SkyMode mode) { return mode == SkyMode::Hero || mode == SkyMode::Band; };
     if (before && *before != look.mode && morphs(*before) && morphs(look.mode) && motionAllowed()) {
+      m_window.animations().cancelForOwner(&m_morph);
       m_morph = Morph{.from = shownCamera, .fromHeight = shownHeight};
-      startMorph();
+      startMorph(heightPerS);
     } else if (before != look.mode || !morphs(look.mode)) {
       endMorph();
     }
@@ -308,11 +310,10 @@ namespace linkapp {
         [this] { m_hand = Hand::Idle; }, &m_hand);
   }
 
-  void Sky::startMorph() {
-    AnimationManager& animations = m_window.animations();
-    animations.cancelForOwner(&m_morph);
-    m_morph->id = animations.animateTimer(
-        0.0F, 1.0F, static_cast<float>(Tokens::componentLinkMorphMs), Easing::EaseOutQuad,
+  void Sky::startMorph(float heightPerS) {
+    const float travel = m_height - m_morph->fromHeight;
+    m_morph->id = m_window.animations().drive(
+        0, 0.0F, 1.0F, Style::spring(Tokens::springPage),
         [this](float eased) {
           if (!m_morph) return;
           m_morph->eased = eased;
@@ -322,7 +323,7 @@ namespace linkapp {
           m_morph.reset();
           applyMorph();
         },
-        &m_morph);
+        &m_morph, std::abs(travel) >= 1.0F ? heightPerS / travel : 0.0F, Threshold::px(std::abs(travel)));
   }
 
   void Sky::endMorph() {
