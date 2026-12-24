@@ -1887,6 +1887,26 @@ impl Hub {
         )
     }
 
+    fn device_info(&self, peer: &Peer) -> DeviceInfo {
+        let transport = self.sessions.get(&peer.id).map_or("", transport);
+        DeviceInfo {
+            id: peer.id.to_string(),
+            last_seen: i64::try_from(peer.last_seen).unwrap_or(0),
+            transport,
+            link: self.link(&peer.id),
+            storage: self.storage.get(&peer.id).map(|storage| (storage.free, storage.total)),
+            battery: self.status.get(&peer.id).map(|status| status.battery),
+            speaker: self.sessions.contains_key(&peer.id)
+                && self.phone_has(&peer.id, link_core::proto::message::SPEAKER)
+                && self.shares(&peer.id, Feature::Speaker),
+            mic: self.capture_state(&peer.id, Capture::Mic),
+            camera: self.capture_state(&peer.id, Capture::Camera(Facing::Back)),
+            sound: self.capture_state(&peer.id, Capture::Sound),
+            remote_control: self.remotes.running(&peer.id),
+            call_answer: self.answerable.contains(&peer.id),
+        }
+    }
+
     fn publish(&self) {
         let devices = self
             .store
@@ -1894,30 +1914,7 @@ impl Hub {
             .iter()
             .map(|peer| (peer.id.to_string(), peer.name.clone(), self.link(&peer.id) == "live"))
             .collect();
-        let info = self
-            .store
-            .peers
-            .iter()
-            .map(|peer| {
-                let transport = self.sessions.get(&peer.id).map_or("", transport);
-                DeviceInfo {
-                    id: peer.id.to_string(),
-                    last_seen: i64::try_from(peer.last_seen).unwrap_or(0),
-                    transport,
-                    link: self.link(&peer.id),
-                    storage: self.storage.get(&peer.id).map(|storage| (storage.free, storage.total)),
-                    battery: self.status.get(&peer.id).map(|status| status.battery),
-                    speaker: self.sessions.contains_key(&peer.id)
-                        && self.phone_has(&peer.id, link_core::proto::message::SPEAKER)
-                        && self.shares(&peer.id, Feature::Speaker),
-                    mic: self.capture_state(&peer.id, Capture::Mic),
-                    camera: self.capture_state(&peer.id, Capture::Camera(Facing::Back)),
-                    sound: self.capture_state(&peer.id, Capture::Sound),
-                    remote_control: self.remotes.running(&peer.id),
-                    call_answer: self.answerable.contains(&peer.id),
-                }
-            })
-            .collect();
+        let info = self.store.peers.iter().map(|peer| self.device_info(peer)).collect();
         let auto_accept =
             self.store.peers.iter().filter(|peer| peer.auto_accept).map(|peer| peer.id.to_string()).collect();
         let paused = self.store.peers.iter().filter(|peer| peer.paused).map(|peer| peer.id.to_string()).collect();
