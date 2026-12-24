@@ -90,12 +90,12 @@ impl Held {
                     log::info!("{from}: answering a system-command: {error}");
                 }
             }
-            // As Android does: a declined call ends, and the call state goes idle.
+            // As Android does: a declined call ends and the call state goes idle; an answered one goes active.
             ClientEvent::Message { message: Message::CallAction(action), .. }
-                if action.action == CallActionKind::Decline =>
+                if action.action != CallActionKind::Mute =>
             {
-                let idle = Message::Call(Call { state: CallState::Idle, number: None, name: None, app: None });
-                self.broadcast(idle).await;
+                let state = if action.action == CallActionKind::Answer { CallState::Active } else { CallState::Idle };
+                self.broadcast(Message::Call(Call { state, number: None, name: None, app: None, answer: false })).await;
             }
             // As the app does: ring or stop, then report the state.
             ClientEvent::Message { from, message: Message::Ring(ring) } => {

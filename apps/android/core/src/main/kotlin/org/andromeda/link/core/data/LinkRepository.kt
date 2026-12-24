@@ -487,12 +487,16 @@ class LinkRepository(
     /** What desktops ask of a ringing call. */
     val callActions: SharedFlow<CallAction> = _callActions.asSharedFlow()
 
-    /** Tells connected desktops that take calls; `number` and `name` only when known. */
+    /**
+     * Tells connected desktops that take calls; `number` and `name` only when known. [answer]: this phone takes
+     * [CallAction.Answer] for the ringing call.
+     */
     suspend fun reportCall(
         state: CallState,
         number: String?,
         name: String?,
         app: String?,
+        answer: Boolean,
     ): Result<Int> =
         call {
             val ffiState =
@@ -501,7 +505,7 @@ class LinkRepository(
                     CallState.Active -> FfiCallState.ACTIVE
                     CallState.Idle -> FfiCallState.IDLE
                 }
-            it.reportCall(ffiState, number, name, app).toInt()
+            it.reportCall(ffiState, number, name, app, answer).toInt()
         }
 
     /**
@@ -765,7 +769,11 @@ class LinkRepository(
                 is LinkEvent.RingRequested -> _ringRequests.emit(event.desktopId to event.on)
                 is LinkEvent.CallActionRequested ->
                     _callActions.emit(
-                        if (event.action == FfiCallAction.MUTE) CallAction.Mute else CallAction.Decline,
+                        when (event.action) {
+                            FfiCallAction.MUTE -> CallAction.Mute
+                            FfiCallAction.DECLINE -> CallAction.Decline
+                            FfiCallAction.ANSWER -> CallAction.Answer
+                        },
                     )
                 is LinkEvent.DesktopRinging ->
                     _ringingDesktops.update {

@@ -1,6 +1,7 @@
 package org.andromeda.link.calls
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -25,7 +26,7 @@ import org.andromeda.link.notifications.AppCall
 /**
  * The phone's calls for desktops: each state change from [CallStateReceiver], with the number when Android gives it
  * (`READ_CALL_LOG`) and the contact's name when the app may read contacts. A call without a number (Messenger) takes
- * the caller and app from its call notification. Desktops mute the ringer or decline.
+ * the caller and app from its call notification. Desktops mute the ringer, decline, or answer.
  */
 class Calls(
     private val context: Context,
@@ -66,8 +67,10 @@ class Calls(
         val name = (shownNumber?.let(::contactName) ?: app?.caller)?.truncateUtf8(CallLimits.NAME)
         val appName = app?.app?.truncateUtf8(CallLimits.NAME)
         val next = state
+        // Android answers only calls of its own phone app here, not those an app such as Messenger runs itself.
+        val answer = next == CallState.Ringing && app == null && granted(Manifest.permission.ANSWER_PHONE_CALLS)
         scope.launch {
-            repository.reportCall(next, shownNumber, name, appName).onFailure { Log.w(TAG, "reporting a call: ${it.message}") }
+            repository.reportCall(next, shownNumber, name, appName, answer).onFailure { Log.w(TAG, "reporting a call: ${it.message}") }
         }
     }
 
@@ -80,6 +83,7 @@ class Calls(
                 muted = true
             }
             CallAction.Decline -> decline()
+            CallAction.Answer -> if (state == CallState.Ringing) answer()
         }
     }
 
@@ -91,6 +95,18 @@ class Calls(
         }
         runCatching { context.getSystemService(TelecomManager::class.java).endCall() }
             .onFailure { Log.w(TAG, "declining: ${it.message}") }
+    }
+
+    /** The audio stays on the phone: its earpiece, or the headset or car it is connected to. */
+    @SuppressLint("MissingPermission") // granted() checks it; lint knows only checkSelfPermission itself
+    @Suppress("DEPRECATION")
+    private fun answer() {
+        if (!granted(Manifest.permission.ANSWER_PHONE_CALLS)) {
+            Log.i(TAG, "answering needs ANSWER_PHONE_CALLS")
+            return
+        }
+        runCatching { context.getSystemService(TelecomManager::class.java).acceptRingingCall() }
+            .onFailure { Log.w(TAG, "answering: ${it.message}") }
     }
 
     private fun contactName(number: String): String? {

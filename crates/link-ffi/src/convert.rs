@@ -137,6 +137,7 @@ pub(super) fn translate(event: ClientEvent, runtime: &tokio::runtime::Handle, cl
                     action: match action.action {
                         message::CallActionKind::Mute => CallAction::Mute,
                         message::CallActionKind::Decline => CallAction::Decline,
+                        message::CallActionKind::Answer => CallAction::Answer,
                     },
                 },
                 Message::Ringing(ringing) => LinkEvent::DesktopRinging { desktop_id, on: ringing.on },

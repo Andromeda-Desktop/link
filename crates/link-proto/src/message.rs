@@ -106,6 +106,9 @@ pub const CALLS: &str = "feature:calls";
 /// A desktop's hello carries this when its `call` takes `app`; older desktops close a session on the field.
 pub const CALL_APP: &str = "feature:call-app";
 
+/// A desktop's hello carries this when its `call` takes `answer`; older desktops close a session on the field.
+pub const CALL_ANSWER: &str = "feature:call-answer";
+
 /// A desktop's hello carries this when it takes `notification-snapshot`, `alert_once`, and `status`'s
 /// `notifications_off`, and answers with `notification-pull`; older desktops close a session on them.
 pub const NOTIFICATION_SYNC: &str = "feature:notification-sync";

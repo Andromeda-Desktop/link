@@ -241,6 +241,10 @@ pub struct Call {
     /// The app of a call without a number, such as Messenger.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app: Option<String>,
+    /// [`super::CALL_ANSWER`]: the phone takes `answer` for this ringing call. Absent when it cannot: no permission,
+    /// a call Android lets only its own app answer, or an older phone, which closes a session on that action.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub answer: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -248,8 +252,10 @@ pub struct Call {
 pub enum CallActionKind {
     /// Silences the ringer until the call ends.
     Mute,
-    /// Ends the ringing call.
+    /// Ends the ringing or active call.
     Decline,
+    /// Answers the ringing call on the phone, where its audio stays. Only for a `call` that said `answer`.
+    Answer,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -273,6 +279,7 @@ impl CallActionKind {
         match text {
             "mute" => Some(Self::Mute),
             "decline" => Some(Self::Decline),
+            "answer" => Some(Self::Answer),
             _ => None,
         }
     }

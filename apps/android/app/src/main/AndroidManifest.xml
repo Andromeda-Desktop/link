@@ -51,7 +51,7 @@
 
     <!-- Find my phone rings through Do Not Disturb once the user grants this in Settings. -->
     <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
-    <!-- Calls: the state, the caller's number, the contact's name, and declining. Each is asked for in onboarding. -->
+    <!-- Calls: the state, the caller's number, the contact's name, and declining or answering. Each is asked for in onboarding. -->
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
     <!-- Onboarding asks for the battery exemption so Android does not stop Stay connected. -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />

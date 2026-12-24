@@ -202,7 +202,7 @@
     <string name="onboarding_battery_title">Stay connected all day</string>
     <string name="onboarding_battery_body">Android stops background apps to save battery. This exemption keeps the link open, so your desktop can reach this phone at any time.</string>
     <string name="onboarding_calls_title">Calls on your desktop</string>
-    <string name="onboarding_calls_body">See who is calling on your desktop, and mute or decline from there.</string>
+    <string name="onboarding_calls_body">See who is calling on your desktop, and answer, mute or decline from there.</string>
     <string name="picker_title">Send to %1$s</string>
     <string name="picker_photos">Photos</string>
     <string name="picker_videos">Videos</string>

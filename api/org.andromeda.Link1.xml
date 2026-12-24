@@ -358,7 +358,7 @@
          phone has a microphone and its switch is on), asking (StartMic waits for the phone), on, or empty. sound (s) has the
          same values for StartPhoneSound, with the screen switch; camera (s) for StartCamera, with the webcam switch.
          remote_control (b) is true while the phone controls this desktop, its screen streaming to it; StopRemoteControl
-         ends it.
+         ends it. call_answer (b) is true while a call rings that CallAction can answer.
          PropertiesChanged reports
          each change. -->
     <property name="DeviceInfo" type="a{sa{sv}}" access="read"/>
@@ -464,7 +464,9 @@
       <!-- Suggested replies, at most 3; NotificationAction sends a pick as reply_text of the reply action. -->
       <arg name="replies" type="as"/>
     </signal>
-    <!-- action is "mute" (silence the ringer until the call ends) or "decline" (end the ringing or active call). Returns once sent.
+    <!-- action is "mute" (silence the ringer until the call ends), "decline" (end the ringing or active call) or
+         "answer" (take the ringing call; its audio stays on the phone; .Refused("unavailable") while DeviceInfo
+         call_answer is false). Returns once sent.
          Errors: .NotConnected, .Rejected for another action. -->
     <method name="CallAction">
       <arg name="device_id" type="s" direction="in"/>
