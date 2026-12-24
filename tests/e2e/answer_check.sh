@@ -27,8 +27,10 @@ gdbus monitor --session -d org.andromeda.Link1 -o /org/andromeda/Link1 > "$OUT/s
 adb install "$APK" > /dev/null || fail "install"
 URI=$(link StartPairing | sed -E "s/^\('[0-9]+', '([^']+)'\)$/\1/")
 adb shell am start -W -a android.intent.action.VIEW -d "'$URI'" "$PACKAGE" > /dev/null
-wait_for 30 "no Pair button: $(cat "$OUT/ui.xml" 2> /dev/null)" tap Pair
-wait_for 30 "not connected: $(devices)" connected
+texts() { grep -oE '(text|content-desc)="[^"]+"' "$OUT/ui.xml" | tr '\n' ' '; }
+for i in $(seq 15); do tap Pair && break; echo "try $i: $(texts)"; sleep 1; done
+sleep 3; tap Allow || echo "no Allow: $(texts)"
+connected || sleep 10; tap Allow || true; wait_for 20 "not connected: $(devices) $(texts)" connected
 ID=$(devices | grep -o "'[0-9a-f]\{32\}'" | head -1 | tr -d "'")
 record '{"step":"paired"}'
 

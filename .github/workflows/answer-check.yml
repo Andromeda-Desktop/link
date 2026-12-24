@@ -15,7 +15,7 @@ env:
 jobs:
   answer:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@v5
@@ -32,9 +32,11 @@ jobs:
           chmod +x got/linkd/andromeda-linkd
           nohup "$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > emulator.log 2>&1 &
           timeout 300 "$ANDROID_HOME/platform-tools/adb" wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done' || { cat emulator.log; ls -la /dev/kvm; exit 1; }
-      - run: LINK_BIN=$PWD/got/linkd APK=$PWD/got/apk/app-debug.apk ADB=$ANDROID_HOME/platform-tools/adb bash tests/e2e/answer_check.sh
+      - timeout-minutes: 6
+        run: LINK_BIN=$PWD/got/linkd APK=$PWD/got/apk/app-debug.apk ADB=$ANDROID_HOME/platform-tools/adb bash tests/e2e/answer_check.sh
       - if: always()
         run: |
           cd artifacts/answer-check || exit 0
+          grep -oE '(text|content-desc)="[^"]+"' ui.xml | head -40 || true; ls -la
           for f in results.jsonl signals.txt linkd.log; do echo "== $f"; tail -n 40 "$f"; done
           grep -E "[Cc]all|AndroidRuntime" logcat.txt | grep -i "andromeda\|telecom" | tail -n 40 || true
