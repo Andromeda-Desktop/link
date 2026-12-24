@@ -38,5 +38,5 @@ jobs:
         run: |
           cd artifacts/answer-check || exit 0
           grep -oE '(text|content-desc)="[^"]+"' ui.xml | head -40 || true; ls -la
-          for f in results.jsonl signals.txt linkd.log; do echo "== $f"; tail -n 40 "$f"; done
+          for f in results.jsonl signals.txt linkd.log; do echo "== $f"; tail -n 60 "$f" || true; done
           grep -E "[Cc]all|AndroidRuntime" logcat.txt | grep -i "andromeda\|telecom" | tail -n 40 || true

@@ -48,11 +48,12 @@ adb emu gsm call 5551234 > /dev/null
 wait_for 30 "the ringing call cannot be answered here" answerable true
 link CallAction "$ID" answer > /dev/null || fail "CallAction answer"
 wait_for 20 "the call was not answered: $(adb emu gsm list 2>&1)" heard Call "'$ID', 'active'"
-adb emu gsm list | tee "$OUT/gsm.txt" | grep 5551234
+call_state() { adb shell dumpsys telephony.registry | grep -q "mCallState=$1"; } # 0 none, 2 in a call
+call_state 2 || fail "Android has no running call"
 wait_for 10 "an answered call still offers answer" answerable false
 sleep 3 # real time: an answered call must stay up
-adb emu gsm list | grep -q "5551234.*active" || fail "the answered call did not stay: $(adb emu gsm list)"
+call_state 2 || fail "the answered call did not stay"
 link CallAction "$ID" decline > /dev/null || fail "CallAction decline"
-wait_for 20 "the answered call did not end" eval '! adb emu gsm list | grep -q 5551234'
+wait_for 20 "the answered call did not end" eval '! call_state 2'
 record '{"step":"answered, stayed up, ended"}'
 echo "ok answer_check"
