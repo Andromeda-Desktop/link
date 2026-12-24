@@ -904,10 +904,17 @@ impl Link {
         Ok(())
     }
 
-    /// `mute` silences the phone's ringer; `decline` ends its ringing or active call.
+    /// `mute` silences the phone's ringer; `decline` ends its ringing or active call; `answer` takes the ringing call
+    /// on the phone.
     async fn call_action(&self, device_id: String, action: String) -> Result<(), LinkError> {
         let action = CallActionKind::parse(&action)
-            .ok_or_else(|| LinkError::Rejected("action is mute or decline".to_owned()))?;
+            .ok_or_else(|| LinkError::Rejected("action is mute, decline or answer".to_owned()))?;
+        // An older phone closes the session on an action it does not know.
+        if action == CallActionKind::Answer
+            && !self.snapshots.borrow().info.iter().any(|info| info.id == device_id && info.call_answer)
+        {
+            return Err(LinkError::Refused("unavailable".to_owned()));
+        }
         self.send(&device_id, Message::CallAction(CallAction { action })).await
     }
 
@@ -1477,6 +1484,7 @@ fn info_fields(info: &crate::hub::DeviceInfo) -> HashMap<String, zbus::Variant<'
         ("sound".to_owned(), info.sound.into()),
         ("camera".to_owned(), info.camera.into()),
         ("remote_control".to_owned(), info.remote_control.into()),
+        ("call_answer".to_owned(), info.call_answer.into()),
     ]);
     if let Some((free, total)) = info.storage {
         fields.insert("storage_free".to_owned(), free.into());

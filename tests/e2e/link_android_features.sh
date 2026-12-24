@@ -344,6 +344,18 @@ wait_for 10 "the desktop player was not resumed" eval '[[ $(grep -cx Play "$OUT/
 wait_for 10 "the ringer stayed muted" eval 'adb shell dumpsys audio | grep -A2 "\- STREAM_RING:" | grep -q "Muted: false"'
 record '{"step":"call-from-contact","name":"Ada Lovelace","mute":"STREAM_RING muted","decline":"call ended","desktop_player":"paused, resumed"}'
 
+answerable() { gdbus call --session -d org.andromeda.Link1 -o /org/andromeda/Link1 -m org.freedesktop.DBus.Properties.Get \
+  org.andromeda.Link1 DeviceInfo | grep -q "'call_answer': <$1>"; }
+link CallAction "$ID" answer > /dev/null 2>&1 && fail "an answer without a ringing call was sent"
+adb emu gsm call 5551234 > /dev/null
+wait_for 30 "the ringing call cannot be answered here" answerable true
+link CallAction "$ID" answer > /dev/null || fail "D-Bus CallAction answer"
+wait_for 20 "the call was not answered: $(adb emu gsm list 2>&1)" heard Call "'$ID', 'active'"
+wait_for 10 "an answered call still offers answer" answerable false
+link CallAction "$ID" decline > /dev/null || fail "D-Bus CallAction decline of the answered call"
+wait_for 20 "the answered call did not end" eval '! adb emu gsm list | grep -q 5551234'
+record '{"step":"call-answered","answer":"active on the phone","decline":"call ended"}'
+
 adb emu gsm call 5550000 > /dev/null
 wait_for 30 "no Call for an unknown number" heard Call "'5550000', ''"
 adb emu gsm cancel 5550000 > /dev/null

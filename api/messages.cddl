@@ -205,9 +205,11 @@ call-body = {
   state: "ringing" / "active" / "idle",
   ? "number": tstr .size (1..64),   ; quoted: number is a CDDL prelude type
   ? name: tstr .size (1..128),
+  ? app: tstr .size (1..128),       ; the app of a call without a number; only to desktops with feature:call-app
+  ? answer: true,                   ; the phone takes "answer" for this ringing call; only to feature:call-answer
 }
-; Desktop to phone.
-call-action-msg = { type: "call-action", id: uint, body: { action: "mute" / "decline" } }
+; Desktop to phone. answer only for a ringing call that said so: older phones close a session on it.
+call-action-msg = { type: "call-action", id: uint, body: { action: "mute" / "decline" / "answer" } }
 
 ; Over Bluetooth, to move a session to full speed. The desktop asks (hotspot-request); the phone starts a local-only
 ; hotspot and sends its credentials (hotspot); the desktop joins and says where it listens (hotspot-joined); either

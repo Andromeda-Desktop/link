@@ -426,6 +426,7 @@ mod tests {
                 number: number.map(str::to_owned),
                 name: name.map(str::to_owned),
                 app: None,
+                answer: false,
             })
         };
         let action = Message::CallAction(CallAction { action: CallActionKind::Decline });
@@ -446,6 +447,22 @@ mod tests {
             SessionState::new(Role::Desktop).on_message(envelope(1, action)),
             Err(SessionError::Unexpected("call-action"))
         );
+        let answer = Message::CallAction(CallAction { action: CallActionKind::Answer });
+        assert_eq!(
+            SessionState::new(Role::Phone).on_message(envelope(1, answer.clone())),
+            Ok(Inbound::Deliver(answer))
+        );
+        // `answer` travels only when set: an older desktop closes a session on the field.
+        let Message::Call(plain) = call(Some("+15551234"), Some("Ada")) else { unreachable!() };
+        let field = |call: &Call| {
+            let cbor = Envelope::new(1, Message::Call(call.clone())).to_cbor();
+            cbor.windows(b"answer".len()).any(|bytes| bytes == b"answer")
+        };
+        assert!(!field(&plain));
+        let answerable = Call { answer: true, ..plain };
+        assert!(field(&answerable));
+        let sent = Envelope::new(1, Message::Call(answerable.clone())).to_cbor();
+        assert!(Envelope::from_cbor(&sent).is_ok_and(|got| got.message == Message::Call(answerable)));
         let long_number = "5".repeat(MAX_NUMBER_LEN + 1);
         let long_name = "n".repeat(MAX_CALLER_LEN + 1);
         for message in [call(Some(""), None), call(Some(&long_number), None), call(None, Some(&long_name))] {

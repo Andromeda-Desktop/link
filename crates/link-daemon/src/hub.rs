@@ -117,6 +117,8 @@ pub struct DeviceInfo {
     pub camera: &'static str,
     /// The phone is controlling this desktop: a remote control stream is running for it.
     pub remote_control: bool,
+    /// A call rings that `CallAction` can answer.
+    pub call_answer: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -544,6 +546,8 @@ pub struct Hub {
     media: Media,
     /// Phones with a call ringing or active, during which the desktop's players stay paused.
     in_call: HashSet<DeviceId>,
+    /// Phones whose ringing call takes `answer`.
+    answerable: HashSet<DeviceId>,
     /// Its own handle, for the exported MPRIS players to reach sessions.
     me: HubHandle,
     commands: mpsc::Receiver<Command>,
@@ -705,6 +709,7 @@ impl Hub {
             notifications,
             media,
             in_call: HashSet::new(),
+            answerable: HashSet::new(),
             me: handle.clone(),
             commands,
             session_events,
@@ -1147,6 +1152,7 @@ impl Hub {
             Message::Ring(ring) => self.emit(Event::RingRequested { id: from, on: ring.on }).await,
             Message::Call(call) => {
                 self.set_in_call(&from, call.state != CallState::Idle).await;
+                self.set_answerable(&from, call.answer && call.state == CallState::Ringing);
                 self.emit(Event::Call { id: from, call }).await;
             }
             Message::Ringing(ringing) => self.emit(Event::PhoneRinging { id: from, on: ringing.on }).await,
@@ -1210,6 +1216,13 @@ impl Hub {
             (true, false) => self.media.request(Request::PauseAll).await,
             (false, true) => self.media.request(Request::ResumePaused).await,
             _ => {}
+        }
+    }
+
+    fn set_answerable(&mut self, id: &DeviceId, answerable: bool) {
+        let changed = if answerable { self.answerable.insert(id.clone()) } else { self.answerable.remove(id) };
+        if changed {
+            self.publish();
         }
     }
 
@@ -1741,6 +1754,7 @@ impl Hub {
             self.leave_hotspot(&id).await;
             self.status.remove(&id);
             self.presenting.remove(&id);
+            self.answerable.remove(&id);
             self.media.disconnected(&id).await;
             self.publish();
             self.set_in_call(&id, false).await;
@@ -1900,6 +1914,7 @@ impl Hub {
                     camera: self.capture_state(&peer.id, Capture::Camera(Facing::Back)),
                     sound: self.capture_state(&peer.id, Capture::Sound),
                     remote_control: self.remotes.running(&peer.id),
+                    call_answer: self.answerable.contains(&peer.id),
                 }
             })
             .collect();

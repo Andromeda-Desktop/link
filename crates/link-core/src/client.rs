@@ -15,12 +15,13 @@ use std::time::Duration;
 
 use link_proto::CloseCode;
 use link_proto::message::{
-    CALL_APP, CALLS, CAN_CONTROL, CLIP_CLOCK, CLIP_ITEMS, Call, CameraRequest, Codec, FsRefusal, GROUP_CHANNEL,
-    HotspotEnd, LATE_HASH, MAX_PUNCH_ADDRESSES, MAX_SNAPSHOT, MESSAGES, MIRROR_STREAMS, Message, MessagesRefusal,
-    MirrorRequest, MirrorStarted, MirrorStop, NOTIFICATION_REPLIES, NOTIFICATION_SYNC, NetworkKind, NotificationDigest,
-    NotificationPosted, NotificationRemoved, NotificationSnapshot, PRESENTING, PhotoRefusal, Punch, SCREEN_SHAPE,
-    SHARE_OUTBOX, SHARING, STATUS_SIGNAL, STATUS_STORAGE, STATUS_TOGGLES, SYSTEM_CONTROL, ScreenShape, Share, Sharing,
-    SharingAnswer, SharingAsk, Status, SystemCommand, SystemResult, TEXTS_MMS, TransferId, WIFI_DIRECT_JOIN,
+    CALL_ANSWER, CALL_APP, CALLS, CAN_CONTROL, CLIP_CLOCK, CLIP_ITEMS, Call, CameraRequest, Codec, FsRefusal,
+    GROUP_CHANNEL, HotspotEnd, LATE_HASH, MAX_PUNCH_ADDRESSES, MAX_SNAPSHOT, MESSAGES, MIRROR_STREAMS, Message,
+    MessagesRefusal, MirrorRequest, MirrorStarted, MirrorStop, NOTIFICATION_REPLIES, NOTIFICATION_SYNC, NetworkKind,
+    NotificationDigest, NotificationPosted, NotificationRemoved, NotificationSnapshot, PRESENTING, PhotoRefusal, Punch,
+    SCREEN_SHAPE, SHARE_OUTBOX, SHARING, STATUS_SIGNAL, STATUS_STORAGE, STATUS_TOGGLES, SYSTEM_CONTROL, ScreenShape,
+    Share, Sharing, SharingAnswer, SharingAsk, Status, SystemCommand, SystemResult, TEXTS_MMS, TransferId,
+    WIFI_DIRECT_JOIN,
 };
 use link_proto::session::Role;
 use tokio::sync::{mpsc, oneshot};
@@ -541,9 +542,7 @@ impl ClientActor {
                     .filter_map(|peer| {
                         let handle = self.sessions.get(&peer.id).filter(|handle| handle.is_live())?.clone();
                         let message = match &message {
-                            Message::Call(call) if !peer.has(CALL_APP) => {
-                                Message::Call(Call { app: None, ..call.clone() })
-                            }
+                            Message::Call(call) => Message::Call(call_for(call, |name| peer.has(name))),
                             message => message.clone(),
                         };
                         Some((handle, message))
@@ -983,6 +982,11 @@ fn for_desktop(message: Message, takes: Takes) -> Message {
         }),
         message => message,
     }
+}
+
+/// Drops the `call` fields a desktop does not take; `has` says which features its hello carried.
+fn call_for(call: &Call, has: impl Fn(&str) -> bool) -> Call {
+    Call { app: call.app.clone().filter(|_| has(CALL_APP)), answer: call.answer && has(CALL_ANSWER), ..call.clone() }
 }
 
 /// The digest of what [`for_desktop`] sends, as the desktop computes it.
@@ -1428,6 +1432,22 @@ mod tests {
         assert_eq!(opens.get("AA:BB:CC:DD:EE:0B"), Some(&2), "two commands for one desktop: {opens:?}");
         assert_eq!(opens.get("AA:BB:CC:DD:EE:0C"), Some(&2), "the other desktop: {opens:?}");
         drop(std::fs::remove_dir_all(&dir));
+    }
+
+    /// An older desktop closes its session on a `call` field it does not know.
+    #[test]
+    fn a_call_carries_only_what_the_desktop_takes() {
+        let call = Call {
+            state: link_proto::message::CallState::Ringing,
+            number: Some("+15551234".to_owned()),
+            name: None,
+            app: Some("Messenger".to_owned()),
+            answer: true,
+        };
+        assert_eq!(call_for(&call, |_| true), call);
+        assert_eq!(call_for(&call, |_| false), Call { app: None, answer: false, ..call.clone() });
+        assert_eq!(call_for(&call, |name| name == CALL_APP), Call { answer: false, ..call.clone() });
+        assert_eq!(call_for(&call, |name| name == CALL_ANSWER), Call { app: None, ..call.clone() });
     }
 
     /// For every desktop feature mix, a snapshot's hash matches what the desktop computes over the post it gets, and

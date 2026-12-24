@@ -423,7 +423,7 @@ pub enum LinkEvent {
         desktop_id: String,
         on: bool,
     },
-    /// A desktop asks to mute the ringer or decline the ringing call.
+    /// A desktop asks to mute the ringer, or to decline or answer the ringing call.
     CallActionRequested {
         desktop_id: String,
         action: CallAction,
@@ -646,6 +646,7 @@ pub enum CallState {
 pub enum CallAction {
     Mute,
     Decline,
+    Answer,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -1278,20 +1279,22 @@ impl LinkClient {
         self.broadcast(Message::MediaGone(message::MediaGone { player })).await
     }
 
-    /// Reports the call state to every connected desktop that takes calls; `number`, `name` and `app` only when known.
+    /// Reports the call state to every connected desktop that takes calls; `number`, `name` and `app` only when known,
+    /// `answer` when this phone takes [`CallAction::Answer`] for the ringing call.
     pub async fn report_call(
         &self,
         state: CallState,
         number: Option<String>,
         name: Option<String>,
         app: Option<String>,
+        answer: bool,
     ) -> Result<u32, LinkError> {
         let state = match state {
             CallState::Ringing => message::CallState::Ringing,
             CallState::Active => message::CallState::Active,
             CallState::Idle => message::CallState::Idle,
         };
-        self.broadcast(Message::Call(message::Call { state, number, name, app })).await
+        self.broadcast(Message::Call(message::Call { state, number, name, app, answer })).await
     }
 
     /// Tells the desktop Android is about to pair Bluetooth with it (no `passkey`), so it accepts the connection; then
