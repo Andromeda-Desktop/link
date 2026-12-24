@@ -236,7 +236,7 @@ namespace linkapp {
 
     auto row = ui::row({.align = FlexAlign::Center, .gap = gap});
     switch (item.kind) {
-    case FeedItem::Kind::Text: row->addChild(initialsAvatar(m_client.messages().nameFor(item.who), s)); break;
+    case FeedItem::Kind::Text: row->addChild(initialsAvatar(m_client.messages().whoFor(item), s)); break;
     case FeedItem::Kind::Offer: row->addChild(glyphAvatar("file-text", s)); break;
     case FeedItem::Kind::MissedCall: row->addChild(glyphAvatar("phone-x", s)); break;
     case FeedItem::Kind::Notification: row->addChild(glyphAvatar("bell", s)); break;
@@ -245,9 +245,8 @@ namespace linkapp {
 
     const std::string who = offer ? (item.files.size() == 1 ? item.files.front().first
                                                             : i18n::trp("link.common.files-count", static_cast<long>(item.files.size())))
-                            : item.kind == FeedItem::Kind::Text ? m_client.messages().nameFor(item.who)
-                            : item.app.empty()                  ? item.who
-                                                                : item.app + " · " + item.who;
+                            : item.app.empty() ? m_client.messages().whoFor(item)
+                                               : item.app + " · " + item.who;
     const std::string line = offer    ? i18n::tr("link.feed.offered", "size", byteSize(item.total))
                              : missed ? i18n::tr("link.feed.missed", "time", clock(item.atMs))
                              : photos ? i18n::tr("link.feed.drag-hint")
@@ -1330,7 +1329,7 @@ namespace linkapp {
       const auto count = std::ranges::count(items, kind, &FeedItem::kind);
       if (count == 0) return {};
       const auto newest = std::ranges::find(items, kind, &FeedItem::kind);
-      const std::string who = kind == FeedItem::Kind::Offer ? std::string() : " · " + newest->who;
+      const std::string who = kind == FeedItem::Kind::Offer ? std::string() : " · " + m_client->messages().whoFor(*newest);
       return {i18n::tr(key, "count", count) + who, clock(newest->atMs)};
     };
     for (const PageInfo& info : kPages) {
