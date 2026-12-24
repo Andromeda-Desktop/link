@@ -28,9 +28,9 @@ adb install "$APK" > /dev/null || fail "install"
 URI=$(link StartPairing | sed -E "s/^\('[0-9]+', '([^']+)'\)$/\1/")
 adb shell am start -W -a android.intent.action.VIEW -d "'$URI'" "$PACKAGE" > /dev/null
 texts() { grep -oE '(text|content-desc)="[^"]+"' "$OUT/ui.xml" | tr '\n' ' '; }
-for i in $(seq 15); do tap Pair && break; echo "try $i: $(texts)"; sleep 1; done
-sleep 3; tap Allow || echo "no Allow: $(texts)"
-connected || sleep 10; tap Allow || true; wait_for 20 "not connected: $(devices) $(texts)" connected
+# The debug build calls itself old, so the app offers its update over the pairing question.
+for i in $(seq 25); do connected && break; tap "Not now" || tap Pair || tap Allow || echo "try $i: $(texts)"; sleep 1; done
+connected || fail "not connected: $(devices) $(texts)"
 ID=$(devices | grep -o "'[0-9a-f]\{32\}'" | head -1 | tr -d "'")
 record '{"step":"paired"}'
 
@@ -47,7 +47,7 @@ adb shell pm grant "$PACKAGE" android.permission.ANSWER_PHONE_CALLS
 adb emu gsm call 5551234 > /dev/null
 wait_for 30 "the ringing call cannot be answered here" answerable true
 link CallAction "$ID" answer > /dev/null || fail "CallAction answer"
-wait_for 20 "the call was not answered: $(adb emu gsm list 2>&1)" heard Call "'$ID', 'active'"
+wait_for 20 "the call was not answered" heard Call "'$ID', 'active'"
 call_state() { adb shell dumpsys telephony.registry | grep -q "mCallState=$1"; } # 0 none, 2 in a call
 call_state 2 || fail "Android has no running call"
 wait_for 10 "an answered call still offers answer" answerable false
