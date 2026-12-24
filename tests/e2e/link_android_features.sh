@@ -350,10 +350,12 @@ link CallAction "$ID" answer > /dev/null 2>&1 && fail "an answer without a ringi
 adb emu gsm call 5551234 > /dev/null
 wait_for 30 "the ringing call cannot be answered here" answerable true
 link CallAction "$ID" answer > /dev/null || fail "D-Bus CallAction answer"
-wait_for 20 "the call was not answered: $(adb emu gsm list 2>&1)" heard Call "'$ID', 'active'"
+wait_for 20 "the call was not answered" heard Call "'$ID', 'active'"
+in_call() { adb shell dumpsys telephony.registry | grep -q "mCallState=2"; }
+in_call || fail "Android has no running call"
 wait_for 10 "an answered call still offers answer" answerable false
 link CallAction "$ID" decline > /dev/null || fail "D-Bus CallAction decline of the answered call"
-wait_for 20 "the answered call did not end" eval '! adb emu gsm list | grep -q 5551234'
+wait_for 20 "the answered call did not end" eval '! in_call'
 record '{"step":"call-answered","answer":"active on the phone","decline":"call ended"}'
 
 adb emu gsm call 5550000 > /dev/null
