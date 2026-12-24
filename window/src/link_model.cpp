@@ -491,6 +491,11 @@ namespace linkapp {
     return it == m_names.end() ? address : it->second;
   }
 
+  std::string Messages::whoFor(const FeedItem& item) const {
+    const bool nameless = item.kind == FeedItem::Kind::MissedCall && !item.actions.empty() && item.who == item.actions.front().id;
+    return item.kind == FeedItem::Kind::Text || nameless ? nameFor(item.who) : item.who;
+  }
+
   std::string Messages::numberFor(const std::string& query) const {
     std::string dial;
     bool number = true;

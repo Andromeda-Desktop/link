@@ -482,6 +482,12 @@ namespace {
     expect(m.matches("", 5).empty() && m.matches("m", 1).size() == 1, "matches: none for no query, at most limit", 0, 0);
     m.setTexts("phone", {{.id = 1, .thread = 7, .address = "+4915112340001", .body = "x", .atMs = 1}});
     expect(m.threadFor("0151 1234 0001") == 7 && !m.threadFor("0170 1"), "threadFor matches the number, not its format", 0, 0);
+    expect(m.whoFor({.kind = FeedItem::Kind::Text, .who = "+4915112340001"}) == "Maya Okafor", "a text is from the contact", 0, 0);
+    expect(m.whoFor({.kind = FeedItem::Kind::MissedCall, .who = "+4915112340001", .actions = {{"+4915112340001", "Call back", false}}}) ==
+               "Maya Okafor", "a nameless missed call is from the contact", 0, 0);
+    expect(m.whoFor({.kind = FeedItem::Kind::MissedCall, .who = "Work", .actions = {{"+4915112340001", "Call back", false}}}) == "Work",
+           "a missed call keeps the phone's name", 0, 0);
+    expect(m.whoFor({.kind = FeedItem::Kind::Notification, .who = "+4915112340001"}) == "+4915112340001", "a notification keeps its title", 0, 0);
     expect(duration(41) == "41 s" && duration(768) == "13 min" && duration(3723) == "1 h 2 min" && duration(7190) == "2 h", "durations", 0, 0);
   }
 

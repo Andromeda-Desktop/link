@@ -397,6 +397,8 @@ namespace linkapp {
     [[nodiscard]] int unread() const;
     // The contact name for a number, else the number.
     [[nodiscard]] std::string nameFor(const std::string& address) const;
+    // Who a feed item is from: the contact name for a text's or a nameless missed call's number, else its who.
+    [[nodiscard]] std::string whoFor(const FeedItem& item) const;
     // What to dial for "Name or number": the digits, + * # of a number, else the first number of the first contact
     // whose name starts with the query (any case); empty when neither.
     [[nodiscard]] std::string numberFor(const std::string& query) const;
