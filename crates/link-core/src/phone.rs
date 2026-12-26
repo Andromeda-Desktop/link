@@ -21,7 +21,7 @@ use crate::bluetooth::BluetoothOpener;
 use crate::browse::Roots;
 use crate::control::{Control, Tap};
 use crate::hotspot::{HotspotProvider, WifiDirectProvider};
-use crate::identity::{DeviceId, Identity};
+use crate::identity::{DeviceId, Identity, Spki};
 use crate::pairing::pair_as_client;
 use crate::path::{FdLink, Hop, LinkId, LinkKind, MessageLink, PathSocket, Route, StreamLink, USB_PORT, link_address};
 use crate::reach::{self, Reached, Via};
@@ -170,125 +170,15 @@ impl Phone {
         &self.store.peers
     }
 
-    /// Pairs over IP when any address answers, else over the USB cable, else over Bluetooth when the QR code names the
-    /// desktop's adapter, or, for a typed code, when one desktop advertises its window over Bluetooth LE.
+    /// Pairs with `target` and remembers the desktop.
     pub async fn pair(&mut self, target: PairTarget) -> Result<Session, Error> {
-        let (candidates, pin, secret, method, bluetooth) = match target {
-            PairTarget::Code { code, candidates } => {
-                if code.len() != 6 || !code.bytes().all(|byte| byte.is_ascii_digit()) {
-                    return Err(Error::BadCode);
-                }
-                let (candidates, bluetooth) = if candidates.is_empty() {
-                    self.pairing_desktop().await?
-                } else {
-                    (candidates, PairBluetooth::None)
-                };
-                (candidates, ServerPin::Any, Secret::new(code.into_bytes()), PairMethod::Code, bluetooth)
-            }
-            PairTarget::Uri(uri) => (
-                uri.addresses,
-                ServerPin::Key(uri.fingerprint),
-                Secret::new(uri.secret.to_vec()),
-                PairMethod::Qr,
-                uri.bluetooth.map_or(PairBluetooth::None, PairBluetooth::Known),
-            ),
-        };
-        let raced = reach::race(self.dialer(), &candidates, pin).await;
-        let usb = if raced.is_err() { self.pair_usb(pin).await } else { None };
-        let (connection, server, addr, route, via) = match (raced, usb) {
-            (Ok((dialed, addr)), _) => {
-                let server = tls::peer_spki(dialed.connection.peer_identity())?;
-                (Connection::from(dialed.connection), server, Some(addr), dialed.route, Via::LastKnown)
-            }
-            (Err(ip), Some(dialed)) => {
-                log::info!("pairing: no IP path ({ip}); paired over USB");
-                let server = tls::peer_spki(dialed.connection.peer_identity())?;
-                (Connection::from(dialed.connection), server, None, dialed.route, Via::Usb)
-            }
-            (Err(ip), None) => {
-                let address = match bluetooth {
-                    PairBluetooth::None => return Err(ip),
-                    PairBluetooth::Known(address) => address,
-                    PairBluetooth::Scan(scan) => match scanned(scan).await?.as_slice() {
-                        [address] => address.clone(),
-                        [] if candidates.is_empty() => return Err(Error::NoPairingDesktop),
-                        [] => return Err(ip),
-                        _ => return Err(Error::ManyPairingDesktops),
-                    },
-                };
-                let Some(opener) = self.bluetooth.clone() else { return Err(ip) };
-                log::info!("pairing: no IP path ({ip}); trying Bluetooth");
-                // The LE channel needs no Bluetooth bond: the desktop's pairing agent confirms a bond only for a
-                // phone that already has a Link session, which a phone pairing over Bluetooth cannot have.
-                let le = (address.clone(), opener.clone());
-                let l2cap =
-                    tokio::task::spawn_blocking(move || le.1.open_l2cap(&le.0)).await.map_err(|_| Error::Stopped)?;
-                let over_le = match l2cap {
-                    Ok(fd) => match self.dialing().dial_link(FdLink::new(fd)?, pin).await {
-                        Ok(dialed) => Some(dialed),
-                        Err(error) => {
-                            log::info!("pairing: no QUIC over Bluetooth LE ({error}); trying RFCOMM");
-                            None
-                        }
-                    },
-                    Err(error) => {
-                        log::info!("pairing: no Bluetooth LE channel ({error}); trying RFCOMM");
-                        None
-                    }
-                };
-                let dialed = if let Some(dialed) = over_le {
-                    dialed
-                } else {
-                    let fd = match tokio::task::spawn_blocking(move || opener.open(&address, true))
-                        .await
-                        .map_err(|_| Error::Stopped)?
-                    {
-                        Ok(fd) => fd,
-                        Err(bluetooth) => {
-                            let tried: Vec<String> = candidates.iter().map(ToString::to_string).collect();
-                            let ip = if tried.is_empty() { "no address".to_owned() } else { tried.join(", ") };
-                            return Err(Error::PairUnreached { ip, bluetooth: bluetooth.to_string() });
-                        }
-                    };
-                    self.dialing().dial_link(StreamLink::new(fd, LinkKind::Bluetooth)?, pin).await?
-                };
-                let server = tls::peer_spki(dialed.connection.peer_identity())?;
-                (Connection::from(dialed.connection), server, None, dialed.route, Via::Bluetooth)
-            }
-        };
-        let mut control = Control::open(&connection, self.tap.clone()).await?;
-        let mut own = self.hello();
-        own.addresses.push(PAIRING.to_owned());
-        let hello = control.hello_as_client(own).await?;
-        pair_as_client(&connection, &server, &mut control, &secret, method, self.identity.spki()).await?;
-        let desktop = self.remember(&server, &hello, addr)?;
-        Ok(Session { connection, control, desktop, addr, via, resumed: false, route, relay: None })
+        let opened = self.dialing().pair(target, self.spki()).await?;
+        self.opened(opened)
     }
 
-    /// A pairing dial over the USB cable; none when no desktop's `adb reverse` reaches this phone.
-    async fn pair_usb(&mut self, pin: ServerPin) -> Option<Dialed> {
-        let link = StreamLink::new(usb_stream().await.ok()?, LinkKind::Usb).ok()?;
-        self.dialing().dial_link(link, pin).await.inspect_err(|error| log::info!("pairing: USB: {error}")).ok()
-    }
-
-    /// The one desktop with an open pairing window by mDNS, if any, and an LE scan for desktops that advertise one,
-    /// which runs meanwhile and counts only when IP fails. Never two desktops: a wrong code spends the other's window.
-    async fn pairing_desktop(&self) -> Result<(Vec<SocketAddr>, PairBluetooth), Error> {
-        let opener = self.bluetooth.clone();
-        let scan = tokio::task::spawn_blocking(move || opener.map(|opener| opener.scan_pairing()));
-        // With no network, mDNS fails: the scan may still find the desktop.
-        let browsed = discovery::browse_with_multicast(reach::MDNS_WINDOW, None, self.multicast.as_deref())
-            .await
-            .unwrap_or_else(|error| {
-                log::info!("pairing: no mDNS browse: {error}");
-                Vec::new()
-            });
-        let open: Vec<_> = browsed.into_iter().filter(|desktop| desktop.pairing).collect();
-        match open.as_slice() {
-            [desktop] => Ok((desktop.addresses.clone(), PairBluetooth::Scan(scan))),
-            [] => Ok((Vec::new(), PairBluetooth::Scan(scan))),
-            _ => Err(Error::ManyPairingDesktops),
-        }
+    /// This phone's public key, which a desktop pairs with.
+    pub fn spki(&self) -> &Spki {
+        self.identity.spki()
     }
 
     /// Reaches a paired desktop. A desktop that answers `unpaired` is forgotten, as the protocol requires.
@@ -434,12 +324,7 @@ impl Phone {
         Hello { version: VERSION, name: self.name.clone(), addresses: features.to_vec() }
     }
 
-    fn remember(
-        &mut self,
-        desktop: &crate::identity::Spki,
-        hello: &Hello,
-        addr: Option<SocketAddr>,
-    ) -> Result<Peer, Error> {
+    fn remember(&mut self, desktop: &Spki, hello: &Hello, addr: Option<SocketAddr>) -> Result<Peer, Error> {
         let id = desktop.device_id();
         let mut peer = self.store.peer(&id).cloned().unwrap_or_else(|| Peer::new(desktop, hello.name.clone()));
         peer.name.clone_from(&hello.name);
@@ -489,7 +374,8 @@ impl Phone {
     }
 }
 
-/// What dialing a desktop needs from the phone, so a dial runs off the client actor; [`Phone::opened`] finishes it.
+/// What dialing a desktop needs from the phone, so a dial or a pairing runs off the client actor; [`Phone::opened`]
+/// finishes it.
 #[derive(Clone)]
 pub struct Dialing {
     dialer: Dialer,
@@ -506,7 +392,7 @@ pub struct Opened {
     connection: Connection,
     control: Control,
     hello: Hello,
-    desktop: crate::identity::Spki,
+    desktop: Spki,
     addr: Option<SocketAddr>,
     via: Via,
     resumed: bool,
@@ -534,6 +420,127 @@ fn takes_le(peer: &Peer) -> bool {
 }
 
 impl Dialing {
+    /// Pairs over IP when any address answers, else over the USB cable, else over Bluetooth when the QR code names the
+    /// desktop's adapter, or, for a typed code, when one desktop advertises its window over Bluetooth LE. `own` is this
+    /// phone's key.
+    pub async fn pair(&self, target: PairTarget, own: &Spki) -> Result<Opened, Error> {
+        let (candidates, pin, secret, method, bluetooth) = match target {
+            PairTarget::Code { code, candidates } => {
+                if code.len() != 6 || !code.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return Err(Error::BadCode);
+                }
+                let (candidates, bluetooth) = if candidates.is_empty() {
+                    self.pairing_desktop().await?
+                } else {
+                    (candidates, PairBluetooth::None)
+                };
+                (candidates, ServerPin::Any, Secret::new(code.into_bytes()), PairMethod::Code, bluetooth)
+            }
+            PairTarget::Uri(uri) => (
+                uri.addresses,
+                ServerPin::Key(uri.fingerprint),
+                Secret::new(uri.secret.to_vec()),
+                PairMethod::Qr,
+                uri.bluetooth.map_or(PairBluetooth::None, PairBluetooth::Known),
+            ),
+        };
+        let raced = reach::race(&self.dialer, &candidates, pin).await;
+        let usb = if raced.is_err() { self.pair_usb(pin).await } else { None };
+        let (connection, server, addr, route, via) = match (raced, usb) {
+            (Ok((dialed, addr)), _) => {
+                let server = tls::peer_spki(dialed.connection.peer_identity())?;
+                (Connection::from(dialed.connection), server, Some(addr), dialed.route, Via::LastKnown)
+            }
+            (Err(ip), Some(dialed)) => {
+                log::info!("pairing: no IP path ({ip}); paired over USB");
+                let server = tls::peer_spki(dialed.connection.peer_identity())?;
+                (Connection::from(dialed.connection), server, None, dialed.route, Via::Usb)
+            }
+            (Err(ip), None) => {
+                let address = match bluetooth {
+                    PairBluetooth::None => return Err(ip),
+                    PairBluetooth::Known(address) => address,
+                    PairBluetooth::Scan(scan) => match scanned(scan).await?.as_slice() {
+                        [address] => address.clone(),
+                        [] if candidates.is_empty() => return Err(Error::NoPairingDesktop),
+                        [] => return Err(ip),
+                        _ => return Err(Error::ManyPairingDesktops),
+                    },
+                };
+                let Some(opener) = self.bluetooth.clone() else { return Err(ip) };
+                log::info!("pairing: no IP path ({ip}); trying Bluetooth");
+                // The LE channel needs no Bluetooth bond: the desktop's pairing agent confirms a bond only for a
+                // phone that already has a Link session, which a phone pairing over Bluetooth cannot have.
+                let le = (address.clone(), opener.clone());
+                let l2cap =
+                    tokio::task::spawn_blocking(move || le.1.open_l2cap(&le.0)).await.map_err(|_| Error::Stopped)?;
+                let over_le = match l2cap {
+                    Ok(fd) => match self.dial_link(FdLink::new(fd)?, pin).await {
+                        Ok(dialed) => Some(dialed),
+                        Err(error) => {
+                            log::info!("pairing: no QUIC over Bluetooth LE ({error}); trying RFCOMM");
+                            None
+                        }
+                    },
+                    Err(error) => {
+                        log::info!("pairing: no Bluetooth LE channel ({error}); trying RFCOMM");
+                        None
+                    }
+                };
+                let dialed = if let Some(dialed) = over_le {
+                    dialed
+                } else {
+                    let fd = match tokio::task::spawn_blocking(move || opener.open(&address, true))
+                        .await
+                        .map_err(|_| Error::Stopped)?
+                    {
+                        Ok(fd) => fd,
+                        Err(bluetooth) => {
+                            let tried: Vec<String> = candidates.iter().map(ToString::to_string).collect();
+                            let ip = if tried.is_empty() { "no address".to_owned() } else { tried.join(", ") };
+                            return Err(Error::PairUnreached { ip, bluetooth: bluetooth.to_string() });
+                        }
+                    };
+                    self.dial_link(StreamLink::new(fd, LinkKind::Bluetooth)?, pin).await?
+                };
+                let server = tls::peer_spki(dialed.connection.peer_identity())?;
+                (Connection::from(dialed.connection), server, None, dialed.route, Via::Bluetooth)
+            }
+        };
+        let mut control = Control::open(&connection, self.tap.clone()).await?;
+        let mut hello = self.hello.clone();
+        hello.addresses.push(PAIRING.to_owned());
+        let hello = control.hello_as_client(hello).await?;
+        pair_as_client(&connection, &server, &mut control, &secret, method, own).await?;
+        Ok(Opened { connection, control, hello, desktop: server, addr, via, resumed: false, route, relay: None })
+    }
+
+    /// A pairing dial over the USB cable; none when no desktop's `adb reverse` reaches this phone.
+    async fn pair_usb(&self, pin: ServerPin) -> Option<Dialed> {
+        let link = StreamLink::new(usb_stream().await.ok()?, LinkKind::Usb).ok()?;
+        self.dial_link(link, pin).await.inspect_err(|error| log::info!("pairing: USB: {error}")).ok()
+    }
+
+    /// The one desktop with an open pairing window by mDNS, if any, and an LE scan for desktops that advertise one,
+    /// which runs meanwhile and counts only when IP fails. Never two desktops: a wrong code spends the other's window.
+    async fn pairing_desktop(&self) -> Result<(Vec<SocketAddr>, PairBluetooth), Error> {
+        let opener = self.bluetooth.clone();
+        let scan = tokio::task::spawn_blocking(move || opener.map(|opener| opener.scan_pairing()));
+        // With no network, mDNS fails: the scan may still find the desktop.
+        let browsed = discovery::browse_with_multicast(reach::MDNS_WINDOW, None, self.multicast.as_deref())
+            .await
+            .unwrap_or_else(|error| {
+                log::info!("pairing: no mDNS browse: {error}");
+                Vec::new()
+            });
+        let open: Vec<_> = browsed.into_iter().filter(|desktop| desktop.pairing).collect();
+        match open.as_slice() {
+            [desktop] => Ok((desktop.addresses.clone(), PairBluetooth::Scan(scan))),
+            [] => Ok((Vec::new(), PairBluetooth::Scan(scan))),
+            _ => Err(Error::ManyPairingDesktops),
+        }
+    }
+
     /// Over IP when any address answers, else over Bluetooth when the desktop has an adapter and the platform can
     /// open one, else through the desktop's relay when it has one.
     pub async fn open(&self, peer: &Peer) -> Result<Opened, Error> {

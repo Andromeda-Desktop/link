@@ -1,16 +1,39 @@
 use super::redial::{Standby, Start};
 use super::{
     CLIP_CLOCK, CLIP_ITEMS, ClientActor, ClientEvent, ClipPeer, CloseCode, DeviceId, Ended, Error, Hop, Instant,
-    LATE_HASH, PairTarget, Peer, Role, Route, SHARE_OUTBOX, SessionHandle, SocketAddr, Via, oneshot, phone, session,
-    slot,
+    LATE_HASH, PairReply, PairTarget, Peer, Role, Route, SHARE_OUTBOX, SessionHandle, SocketAddr, Via, oneshot, phone,
+    session, slot,
 };
 
 impl ClientActor {
-    pub(super) async fn pair(&mut self, target: PairTarget) -> Result<Peer, Error> {
-        let session = self.phone.pair(target).await?;
-        let peer = session.desktop.clone();
-        self.adopt(session).await;
-        Ok(peer)
+    /// Pairs off the actor, since reaching the desktop can take many seconds. It stops when whoever waits for it goes
+    /// away: they left the pairing screen, and want no desktop from it.
+    pub(super) fn pair(&mut self, target: PairTarget, mut reply: PairReply) {
+        let (dialing, own) = (self.phone.dialing(), self.phone.spki().clone());
+        self.pairings.spawn(async move {
+            let opened = tokio::select! {
+                opened = dialing.pair(target, &own) => opened,
+                () = reply.closed() => {
+                    log::info!("pairing: stopped, since nobody waits for it");
+                    Err(Error::Stopped)
+                }
+            };
+            (reply, opened)
+        });
+    }
+
+    /// Finishes a pairing on the actor. One that succeeded is kept even if its caller has just left: the desktop
+    /// remembers this phone by then.
+    pub(super) async fn paired(&mut self, reply: PairReply, opened: Result<phone::Opened, Error>) {
+        let result = match opened.and_then(|opened| self.phone.opened(opened)) {
+            Ok(session) => {
+                let peer = session.desktop.clone();
+                self.adopt(session).await;
+                Ok(peer)
+            }
+            Err(error) => Err(error),
+        };
+        drop(reply.send(result));
     }
 
     /// Answers with the live session to `id`, else once the dial to it, running or started now, ends.

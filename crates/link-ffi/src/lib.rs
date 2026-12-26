@@ -1162,19 +1162,24 @@ impl LinkClient {
         self.run(async move { client.calls_changed().await }).await
     }
 
-    /// Pairs from the QR code's URI and keeps the session open.
+    /// Pairs from the QR code's URI and keeps the session open. Cancelling the call ends the pairing.
     pub async fn pair_uri(&self, uri: String) -> Result<Desktop, LinkError> {
         let target = PairTarget::Uri(PairingUri::parse(&uri)?);
         let client = self.client.clone();
-        self.run(async move { client.pair(target).await }).await.map(|peer| describe(&peer, DesktopLink::Live, false))
+        self.run_while_wanted(async move { client.pair(target).await })
+            .await
+            .map(|peer| describe(&peer, DesktopLink::Live, false))
     }
 
-    /// Pairs with a typed code. `addresses` may be empty: the core then finds the pairing desktop by mDNS.
+    /// Pairs with a typed code. `addresses` may be empty: the core then finds the pairing desktop by mDNS. Cancelling the
+    /// call ends the pairing.
     pub async fn pair_code(&self, code: String, addresses: Vec<String>) -> Result<Desktop, LinkError> {
         let candidates = addresses.iter().filter_map(|text| text.parse().ok()).collect();
         let target = PairTarget::Code { code, candidates };
         let client = self.client.clone();
-        self.run(async move { client.pair(target).await }).await.map(|peer| describe(&peer, DesktopLink::Live, false))
+        self.run_while_wanted(async move { client.pair(target).await })
+            .await
+            .map(|peer| describe(&peer, DesktopLink::Live, false))
     }
 
     /// Opens a session now unless one is live.
