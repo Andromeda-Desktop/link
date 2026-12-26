@@ -7,7 +7,7 @@ mod lifecycle;
 mod nearby;
 mod remote;
 #[cfg(all(test, unix))]
-mod testing;
+pub(crate) mod testing;
 mod transfers;
 
 use std::collections::{HashMap, HashSet};
@@ -1176,7 +1176,7 @@ impl Hub {
                 if let Some(carried) = self.carried.get_mut(&from) {
                     carried.call = false;
                 }
-                self.set_in_call(&from, call.state != CallState::Idle).await;
+                self.set_in_call(&from, call.state != CallState::Idle);
                 self.emit(Event::Call { id: from, call }).await;
             }
             Message::Ringing(ringing) => self.emit(Event::PhoneRinging { id: from, on: ringing.on }).await,
@@ -1232,7 +1232,7 @@ impl Hub {
     }
 
     /// Pauses the desktop's players when a first phone's call starts, and resumes them when the last one ends.
-    async fn set_in_call(&mut self, id: &DeviceId, calling: bool) {
+    fn set_in_call(&mut self, id: &DeviceId, calling: bool) {
         let before = self.in_call.is_empty();
         if calling {
             self.in_call.insert(id.clone());
@@ -1240,8 +1240,8 @@ impl Hub {
             self.in_call.remove(id);
         }
         match (before, self.in_call.is_empty()) {
-            (true, false) => self.media.request(Request::PauseAll).await,
-            (false, true) => self.media.request(Request::ResumePaused).await,
+            (true, false) => self.media.request(Request::PauseAll),
+            (false, true) => self.media.request(Request::ResumePaused),
             _ => {}
         }
     }
@@ -1819,7 +1819,7 @@ impl Hub {
 
     async fn end_call(&mut self, id: &DeviceId) {
         if self.in_call.contains(id) {
-            self.set_in_call(id, false).await;
+            self.set_in_call(id, false);
             let call = Call { state: CallState::Idle, number: None, name: None, app: None };
             self.emit(Event::Call { id: id.clone(), call }).await;
         }
