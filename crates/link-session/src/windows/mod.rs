@@ -25,6 +25,7 @@ pub async fn run() -> anyhow::Result<()> {
     let link = link::Link::connect(&daemon).await?;
     let mut system_commands = link.proxy.receive_system_command().await?;
     let mut remote_input = link.proxy.receive_remote_input().await?;
+    let mut input_over = link.proxy.receive_remote_input_ended().await?;
     let mut posted = link.proxy.receive_notification_posted().await?;
     let mut removed = link.proxy.receive_notification_removed().await?;
     let mut clip_offered = link.proxy.receive_clipboard_offered().await?;
@@ -72,6 +73,10 @@ pub async fn run() -> anyhow::Result<()> {
             }
             // No screen sharing, so no shared monitor to point at.
             Some(signal) = remote_input.next() => on_remote_input(&signal, &mut input, &mut held, |_, _| None)?,
+            Some(signal) = input_over.next() => {
+                let Ok(args) = signal.args() else { continue };
+                input_ended(Some(args.id), &mut remote_input, &mut input, &mut held, |_, _| None)?;
+            }
             Some(signal) = posted.next() => {
                 if let (Ok(args), Some(notifications)) = (signal.args(), notifications.as_mut()) {
                     notifications.posted(&args);
