@@ -1242,6 +1242,10 @@ impl Link {
         detail: &str,
     ) -> zbus::Result<()>;
 
+    /// No more input comes from the phone's session; `link-session` lets go of what it holds down for that phone.
+    #[zbus(signal)]
+    async fn remote_input_ended(emitter: &SignalEmitter<'_>, id: &str) -> zbus::Result<()>;
+
     /// A phone with the system grant, or Do Not Disturb sync, asks for a `system-command` (see messages.cddl);
     /// `value` is 0 for a command without one. `link-session` answers `serial` with `SystemResult`; 0 wants no answer.
     #[zbus(signal)]
@@ -1625,6 +1629,7 @@ pub async fn forward(
                     let source = source.and_then(|source| i32::try_from(source).ok()).unwrap_or(-1);
                     Link::remote_control_requested(emitter, id.as_str(), source).await?;
                 }
+                Event::RemoteInputEnded { id } => Link::remote_input_ended(emitter, id.as_str()).await?,
                 Event::RemoteStopped { id } => Link::remote_control_stopped(emitter, id.as_str()).await?,
                 Event::Pinged { id, message } => {
                     Link::pinged(emitter, id.as_str(), &message.unwrap_or_default()).await?;
