@@ -84,13 +84,19 @@ class ScreenCapture : Service() {
         }
         val desktop = intent?.getStringExtra(ScreenMirror.EXTRA_DESKTOP)
         val data = intent?.let { IntentCompat.getParcelableExtra(it, EXTRA_DATA, Intent::class.java) }
+        val mode = CaptureMode.of(intent?.getStringExtra(EXTRA_MODE))
+        val container = (application as LinkApplication).container
         if (desktop == null || data == null || running) {
-            stopSelf()
+            when {
+                !running -> stopSelf()
+                // A second consent leaves the running capture alone; only the new request ends.
+                desktop != null -> container.screen.refuseWhileCapturing(desktop, mode)
+            }
             return START_NOT_STICKY
         }
         this.desktop = desktop
-        mode = CaptureMode.of(intent.getStringExtra(EXTRA_MODE))
-        val repository = (application as LinkApplication).container.repository
+        this.mode = mode
+        val repository = container.repository
         val name =
             repository.desktops.value
                 .firstOrNull { it.id == desktop }
@@ -380,6 +386,9 @@ class ScreenCapture : Service() {
         @Volatile
         private var instance: ScreenCapture? = null
 
+        /** What runs now, and for which desktop. */
+        val current: Capture? get() = instance?.let { capture -> capture.desktop?.let { Capture(it, capture.mode) } }
+
         fun start(
             context: Context,
             desktop: String,
@@ -457,3 +466,26 @@ enum class CaptureMode {
         fun of(name: String?) = entries.firstOrNull { it.name == name } ?: Mirror
     }
 }
+
+/** What the phone's one projection carries, and to which desktop. */
+data class Capture(
+    val desktop: String,
+    val mode: CaptureMode,
+)
+
+/** What becomes of a request that finds a capture running or not. */
+enum class CaptureStart { Start, Refuse, Ignore }
+
+/**
+ * One projection runs at a time, so any other request is refused. The running one's own, allowed twice, is ignored: a
+ * refusal would end it on the desktop.
+ */
+internal fun captureStart(
+    running: Capture?,
+    asked: Capture,
+): CaptureStart =
+    when (running) {
+        null -> CaptureStart.Start
+        asked -> CaptureStart.Ignore
+        else -> CaptureStart.Refuse
+    }
