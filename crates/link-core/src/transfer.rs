@@ -38,6 +38,10 @@ pub use clip::{ClipBytes, ClipPeer, LocalClip};
 pub const CONSENT_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long an unfinished transfer is kept for a resume.
 pub const KEEP: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long a sender has to resume an accepted transfer once its new session starts. It asks at the start of the
+/// session, so one that stays silent lost the transfer, as when its process restarted: only the receiver keeps
+/// transfers on disk.
+const RESUME_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_OPEN_PER_PEER: usize = 8;
 const CHUNK: usize = 256 * 1024;
 /// Disk reads and writes go in batches of this size to the blocking pool, off the thread that drives QUIC.
@@ -142,6 +146,8 @@ struct In {
     state: Incoming,
     record: Record,
     deadline: Option<Instant>,
+    /// Accepted before the live session, whose sender has yet to resume it: when to give it up.
+    resume_by: Option<Instant>,
     running: HashMap<u64, (AbortHandle, u64)>,
     received: HashMap<u64, u64>,
     last_progress: Option<Instant>,
@@ -443,6 +449,7 @@ impl TransferActor {
                 state,
                 record,
                 deadline: None,
+                resume_by: None,
                 running: HashMap::new(),
                 received: HashMap::new(),
                 last_progress: None,
@@ -455,6 +462,9 @@ impl TransferActor {
     async fn attach(&mut self, peer: DeviceId, session: SessionHandle) {
         self.sessions.insert(peer.clone(), session);
         self.expire();
+        for incoming in self.incoming.values_mut().filter(|incoming| incoming.record.peer == peer) {
+            incoming.resume_by = incoming.state.is_accepted().then(|| Instant::now() + RESUME_TIMEOUT);
+        }
         let resumable: Vec<TransferId> =
             self.outgoing.iter().filter(|(_, out)| out.peer == peer).map(|(id, _)| *id).collect();
         for id in resumable {
@@ -477,6 +487,9 @@ impl TransferActor {
         }
         self.sessions.remove(peer);
         self.mirrors.retain(|(id, _), _| id != peer);
+        for incoming in self.incoming.values_mut().filter(|incoming| incoming.record.peer == *peer) {
+            incoming.resume_by = None;
+        }
         let withdrawn: Vec<TransferId> = self
             .outgoing
             .iter()
@@ -583,6 +596,7 @@ impl TransferActor {
             state: Incoming::new(&offer),
             record,
             deadline: Some(Instant::now() + CONSENT_TIMEOUT),
+            resume_by: None,
             running: HashMap::new(),
             received: HashMap::new(),
             last_progress: None,
@@ -648,6 +662,7 @@ impl TransferActor {
             self.finish_incoming(id, Status::Cancelled);
             return;
         }
+        incoming.resume_by = None;
         for (file, (task, _)) in incoming.running.drain() {
             task.abort();
             let durable = incoming.record.file_mut(file).map_or(0, |record| record.durable);
@@ -939,6 +954,7 @@ impl TransferActor {
                 return;
             }
         };
+        incoming.resume_by = None;
         let Some(record) = incoming.record.files.iter().find(|file| file.id == header.file) else { return };
         let part = record.part.clone();
         *next_seq += 1;
@@ -1091,12 +1107,13 @@ impl TransferActor {
     }
 
     fn next_deadline(&self) -> Option<Instant> {
-        let incoming = self.incoming.values().filter_map(|incoming| incoming.deadline);
+        let incoming = self.incoming.values().flat_map(|incoming| [incoming.deadline, incoming.resume_by]).flatten();
         let outgoing = self.outgoing.values().filter_map(|out| out.deadline);
         incoming.chain(outgoing).chain(self.clips.next_deadline()).min()
     }
 
-    /// Unanswered offers: the receiver declines them, the sender gives up.
+    /// Unanswered offers: the receiver declines them, the sender gives up. Accepted transfers whose sender did not
+    /// resume them end on both sides.
     async fn deadlines(&mut self) {
         self.clip_deadlines();
         let now = Instant::now();
@@ -1111,6 +1128,17 @@ impl TransferActor {
             log::info!("{peer}: no answer to transfer {id}");
             self.send_to(&peer, Message::OfferReply(declined(id))).await;
             self.finish_incoming(id, Status::Declined);
+        }
+        let abandoned: Vec<(TransferId, DeviceId)> = self
+            .incoming
+            .iter()
+            .filter(|(_, incoming)| due(incoming.resume_by))
+            .map(|(id, incoming)| (*id, incoming.record.peer.clone()))
+            .collect();
+        for (id, peer) in abandoned {
+            log::info!("{peer}: did not resume transfer {id}");
+            self.send_to(&peer, Message::Cancel(TransferRef { transfer: id })).await;
+            self.finish_incoming(id, Status::Failed);
         }
         let unanswered: Vec<TransferId> =
             self.outgoing.iter().filter(|(_, out)| due(out.deadline)).map(|(id, _)| *id).collect();
@@ -1467,6 +1495,69 @@ mod tests {
             last_progress: None,
             late_hash: false,
         }
+    }
+
+    /// An incoming transfer of `files` files from `peer`, which this side has accepted.
+    fn receiving(peer: &DeviceId, id: TransferId, files: u64) -> In {
+        let mut state = Incoming::new(&offer(id, files));
+        state.accept();
+        In {
+            state,
+            record: Record { transfer: id.to_hex(), peer: peer.clone(), created: inbox::now(), files: Vec::new() },
+            deadline: None,
+            resume_by: None,
+            running: HashMap::new(),
+            received: HashMap::new(),
+            last_progress: None,
+            unverified: HashMap::new(),
+        }
+    }
+
+    /// A session with `peer` whose actor is gone, so nothing sent on it arrives.
+    #[expect(clippy::expect_used, reason = "a failed step fails the test")]
+    async fn mute_session(peer: &DeviceId) -> SessionHandle {
+        use crate::session::{HeartbeatMode, Route, session};
+
+        let key = || crate::identity::Identity::generate().expect("key");
+        let (connection, _far) = crate::transport::connected(&key(), &key()).await.expect("connected");
+        let connection = crate::wire::Connection::from(connection);
+        let control = crate::control::Control::open(&connection, None).await.expect("control");
+        let route = Route {
+            peer: peer.clone(),
+            events: mpsc::channel(1).0,
+            transfers: TransferHandle(mpsc::channel(1).0),
+            heartbeat: HeartbeatMode::TransportOnly,
+            path: None,
+        };
+        session(connection, control, link_proto::session::Role::Phone, route).0
+    }
+
+    /// A sender resumes what it still has when its session starts; an accepted transfer it stays silent about ends.
+    #[tokio::test]
+    async fn an_accepted_transfer_its_sender_does_not_resume_ends() {
+        let dir = std::env::temp_dir().join(format!("link-transfer-unresumed-{}", std::process::id()));
+        let (mut actor, mut events) = actor(&dir);
+        let (peer, resumed, lost) = (device(), TransferId([1; 16]), TransferId([2; 16]));
+        for id in [resumed, lost] {
+            actor.incoming.insert(id, receiving(&peer, id, 1));
+        }
+        actor.attach(peer.clone(), mute_session(&peer).await).await;
+        let resume = Message::Resume(TransferRef { transfer: resumed });
+        assert!(actor.on_control(&peer, resume).await.is_ok());
+        assert!(actor.next_deadline().is_some_and(|at| at <= Instant::now() + RESUME_TIMEOUT));
+        tokio::time::pause();
+        tokio::time::advance(RESUME_TIMEOUT).await;
+        actor.deadlines().await;
+        assert!(actor.incoming.contains_key(&resumed), "the resumed transfer ended too");
+        assert!(!actor.incoming.contains_key(&lost), "a transfer its sender lost stayed open");
+        let mut ended = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if let TransferEvent::Finished { id, status, .. } = event {
+                ended.push((id, status));
+            }
+        }
+        assert_eq!(ended, [(lost, Status::Failed)]);
+        drop(std::fs::remove_dir_all(&dir));
     }
 
     /// What the peer sent about a transfer before it learnt that this side ended it is dropped, since an error closes
