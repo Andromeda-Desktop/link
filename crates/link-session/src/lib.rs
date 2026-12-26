@@ -26,6 +26,8 @@ mod ring;
 #[cfg(target_os = "linux")]
 mod screen;
 #[cfg(target_os = "linux")]
+mod shown;
+#[cfg(target_os = "linux")]
 mod speaker;
 #[cfg_attr(target_os = "macos", path = "macos/system.rs")]
 #[cfg_attr(windows, path = "windows/system.rs")]
@@ -345,6 +347,7 @@ async fn run() -> anyhow::Result<()> {
     let mut invoked = notifications.proxy.receive_signal("ActionInvoked").await?;
     let mut replied = notifications.proxy.receive_signal("NotificationReplied").await?;
     let mut closed = notifications.proxy.receive_signal("NotificationClosed").await?;
+    let mut notification_server = notifications.proxy.receive_owner_changed().await?;
     let mut clip_offered = link.proxy.receive_clipboard_offered().await?;
     let mut remote_input = link.proxy.receive_remote_input().await?;
     let mut remote_touch = link.proxy.receive_remote_touch().await?;
@@ -359,6 +362,7 @@ async fn run() -> anyhow::Result<()> {
     let mut terminate = signal(SignalKind::terminate())?;
     let mut daemon_owner = link.proxy.inner().receive_owner_changed().await?;
     let (mut lock_changed, mut show_locked_changed, mut access_off) = notifications.watch(&bus).await?;
+    notifications.catch_up().await;
     let mut keep_awake = link.proxy.receive_keep_awake_changed().await;
     let mut awake = awake::Awake::connect(&bus).await?;
     let mut awake_server = awake.watch().await?;
@@ -434,6 +438,7 @@ async fn run() -> anyhow::Result<()> {
                     notifications.closed(shown, reason).await;
                 }
             }
+            Some(server) = notification_server.next() => notifications.server_changed(server.as_ref()).await,
             Some(signal) = clip_offered.next() => {
                 // The daemon forwards only offers from devices holding the clipboard grant.
                 let Ok(args) = signal.args() else { continue };
