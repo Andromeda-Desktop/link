@@ -6,8 +6,10 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 
 use zbus::Variant;
+use zbus::names::UniqueName;
 
 use crate::link::Link;
+use crate::shown::{self, Seen, Shown};
 
 const SERVICE: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";
@@ -55,6 +57,28 @@ impl From<&link_api::NotificationPostedArgs<'_>> for Posted {
     }
 }
 
+impl From<LiveNotification> for Posted {
+    fn from((device, id, app, title, text, icon, actions, _): LiveNotification) -> Self {
+        Self { device, id, app, title, text, icon, actions, alert: false }
+    }
+}
+
+impl Posted {
+    /// Of what the user reads.
+    fn digest(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        (&self.app, &self.title, &self.text).hash(&mut hasher);
+        hasher.finish()
+    }
+
+    fn is(&self, device: &str, id: &str) -> bool {
+        self.device == device && self.id == id
+    }
+}
+
+/// `LiveNotifications`' (device id, id, app, title, text, icon, actions, replies).
+type LiveNotification = (String, String, String, String, String, Vec<u8>, Vec<(String, String, bool)>, Vec<String>);
+
 /// The lock's `ActiveChanged` signals, and changes of `NotificationsWhileLocked` and `NotificationsOff`.
 pub type Watches = (
     zbus::proxy::SignalStream<'static>,
@@ -75,12 +99,21 @@ struct Mirrored {
 pub struct Notifications {
     pub proxy: zbus::Proxy<'static>,
     link: Link,
+    /// The notification server, as [`Shown::server`] names it.
+    server: Option<String>,
     inline_reply: bool,
     /// Turns a phone's text into a body: escaped for a server that reads markup.
     body: fn(&str) -> String,
     icons: PathBuf,
     shown: HashMap<u32, Mirrored>,
     next_seq: u64,
+    /// The live posts the user was shown, by (device id, id), to [`Posted::digest`].
+    seen: HashMap<(String, String), u64>,
+    /// Where the next run finds them; None without a home.
+    saves: Option<PathBuf>,
+    /// What is there now; None until [`Notifications::catch_up`] of the first run, which finds no file and so cannot
+    /// tell which live posts the user was shown.
+    saved: Option<Shown>,
     /// Per phone: the ids the cap folded away, and the shown id of the "N more" summary that counts them.
     folded: HashMap<String, (Vec<String>, u32)>,
     /// The desktop is locked, and whether phone notifications show then anyway.
@@ -96,50 +129,215 @@ pub struct Notifications {
 impl Notifications {
     pub async fn connect(bus: &zbus::Connection, link: Link) -> zbus::Result<Self> {
         let proxy = zbus::Proxy::new_owned(bus.clone(), SERVICE, PATH, SERVICE).await?;
-        // Without a notification server yet, the clipboard and input still work; a later server is used. The bound
-        // keeps a server whose activation hangs (Plasma's outside Plasma) from holding up the start.
-        let query = tokio::time::timeout(CAPABILITIES_TIMEOUT, proxy.call::<_, _, Vec<String>>("GetCapabilities", &()));
-        let capabilities = match query.await {
-            Ok(Ok(capabilities)) => capabilities,
-            Ok(Err(error)) => {
-                log::warn!("no notification server: {error}");
-                Vec::new()
-            }
-            Err(_) => {
-                log::warn!("no notification server: it did not answer in time");
-                Vec::new()
-            }
-        };
         let runtime = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
-        Ok(Self {
+        let mut notifications = Self {
             proxy,
             link,
-            inline_reply: capabilities.iter().any(|capability| capability == INLINE_REPLY),
-            body: if capabilities.iter().any(|capability| capability == "body-markup") {
-                escape_markup
-            } else {
-                str::to_owned
-            },
+            server: None,
+            inline_reply: false,
+            body: str::to_owned,
             icons: runtime.join("andromeda-link-session"),
             shown: HashMap::new(),
             next_seq: 0,
+            seen: HashMap::new(),
+            saves: shown::dir(),
+            saved: None,
             folded: HashMap::new(),
             locked: false,
             show_locked: false,
             held: Vec::new(),
             count: 0,
             access_off: HashMap::new(),
-        })
+        };
+        notifications.ask_server().await;
+        notifications.load().await;
+        Ok(notifications)
+    }
+
+    /// Reads who the notification server is and what it can do. Without one yet, the clipboard and input still work;
+    /// a later server is used. The bound keeps a server whose activation hangs (Plasma's outside Plasma) from holding
+    /// up the start.
+    async fn ask_server(&mut self) {
+        self.server = None;
+        let query = tokio::time::timeout(CAPABILITIES_TIMEOUT, self.proxy.call_method("GetCapabilities", &()));
+        let reply = match query.await {
+            Ok(Ok(reply)) => reply,
+            Ok(Err(error)) => return log::warn!("no notification server: {error}"),
+            Err(_) => return log::warn!("no notification server: it did not answer in time"),
+        };
+        self.server = reply.header().sender().map(|sender| self.server_name(sender));
+        let capabilities: Vec<String> = reply.body().deserialize().unwrap_or_default();
+        self.inline_reply = capabilities.iter().any(|capability| capability == INLINE_REPLY);
+        self.body = if capabilities.iter().any(|capability| capability == "body-markup") {
+            escape_markup
+        } else {
+            str::to_owned
+        };
+    }
+
+    /// Unique names start over with each bus, so the bus counts too.
+    fn server_name(&self, owner: &UniqueName<'_>) -> String {
+        format!("{} {owner}", self.proxy.connection().server_guid())
+    }
+
+    /// Takes over what an earlier run left on show.
+    async fn load(&mut self) {
+        let Some(dir) = &self.saves else { return };
+        let Some(earlier) = shown::load(dir).await else { return };
+        let earlier = earlier.on(self.server.as_deref());
+        for seen in &earlier.seen {
+            self.seen.insert((seen.device.clone(), seen.id.clone()), seen.digest);
+            if seen.shown != 0 {
+                self.next_seq += 1;
+                let mirrored = Mirrored {
+                    device: seen.device.clone(),
+                    id: seen.id.clone(),
+                    reply_action: None,
+                    acted: false,
+                    icon: None,
+                    seq: self.next_seq,
+                };
+                self.shown.insert(seen.shown, mirrored);
+            }
+        }
+        self.folded.clone_from(&earlier.folded);
+        self.access_off.clone_from(&earlier.access_off);
+        self.count = earlier.count;
+        self.saved = Some(earlier);
+    }
+
+    /// Writes what is on show for the next run, when it changed.
+    async fn save(&mut self) {
+        let (Some(dir), Some(saved)) = (&self.saves, &self.saved) else { return };
+        let on_show: HashMap<(&str, &str), (u64, u32)> = self
+            .shown
+            .iter()
+            .map(|(shown, mirrored)| ((mirrored.device.as_str(), mirrored.id.as_str()), (mirrored.seq, *shown)))
+            .collect();
+        let mut seen: Vec<(u64, Seen)> = self
+            .seen
+            .iter()
+            .map(|((device, id), digest)| {
+                let (seq, shown) = on_show.get(&(device.as_str(), id.as_str())).copied().unwrap_or_default();
+                (seq, Seen { device: device.clone(), id: id.clone(), digest: *digest, shown })
+            })
+            .collect();
+        seen.sort_unstable_by(|(a, seen_a), (b, seen_b)| {
+            (a, &seen_a.device, &seen_a.id).cmp(&(b, &seen_b.device, &seen_b.id))
+        });
+        let now = Shown {
+            server: self.server.clone(),
+            seen: seen.into_iter().map(|(_, seen)| seen).collect(),
+            folded: self.folded.clone(),
+            access_off: self.access_off.clone(),
+            count: self.count,
+        };
+        if now == *saved {
+            return;
+        }
+        match shown::save(dir, &now).await {
+            Ok(()) => self.saved = Some(now),
+            Err(error) => log::warn!("keeping what is on show: {error}"),
+        }
+    }
+
+    /// Catches up with the daemon after this program or the notification server was away: what the phone removed
+    /// closes, and what the user was not shown, or not as it is now, shows without a sound.
+    pub async fn catch_up(&mut self) {
+        let live: Vec<Posted> = match self.link.proxy.live_notifications().await {
+            Ok(live) => live.into_iter().map(Posted::from).collect(),
+            // A daemon older than the method; what it posts from now on shows.
+            Err(error) => {
+                log::warn!("LiveNotifications: {error}");
+                return self.update_count().await;
+            }
+        };
+        let gone: Vec<(String, String)> =
+            self.seen.keys().filter(|(device, id)| !live.iter().any(|post| post.is(device, id))).cloned().collect();
+        for (device, id) in gone {
+            self.remove(&device, &id).await;
+        }
+        let all_seen = self.saved.is_none();
+        if all_seen {
+            self.saved = Some(Shown::default());
+        }
+        let mut missed: HashMap<String, Vec<Posted>> = HashMap::new();
+        for post in live {
+            let key = (post.device.clone(), post.id.clone());
+            if all_seen {
+                self.seen.insert(key, post.digest());
+            } else if self.seen.get(&key) == Some(&post.digest()) {
+                self.adopt(&post);
+            } else {
+                missed.entry(post.device.clone()).or_default().push(post);
+            }
+        }
+        for (device, mut posts) in missed {
+            if self.locked && !self.show_locked {
+                self.held.retain(|held| !posts.iter().any(|post| post.is(&held.device, &held.id)));
+                self.held.append(&mut posts);
+                continue;
+            }
+            // Past the cap, new ones count in the summary at once, rather than show and close.
+            let mut over = posts.len().saturating_sub(MAX_SHOWN);
+            let mut folded = false;
+            for post in posts {
+                if over == 0 || self.find(&post.device, &post.id).is_some() {
+                    self.show(post).await;
+                    continue;
+                }
+                over -= 1;
+                folded = true;
+                self.seen.insert((post.device.clone(), post.id.clone()), post.digest());
+                let (ids, _) = self.folded.entry(post.device).or_default();
+                if !ids.contains(&post.id) {
+                    ids.push(post.id);
+                }
+            }
+            if folded {
+                self.update_summary(&device).await;
+            }
+        }
+        self.update_count().await;
+        self.save().await;
+    }
+
+    /// Lets the buttons of a notification that an earlier run showed reach the phone.
+    fn adopt(&mut self, post: &Posted) {
+        let icon = self.icon_path(post);
+        let reply_action = self.reply_action(post);
+        if let Some(mirrored) = self.shown.values_mut().find(|shown| post.is(&shown.device, &shown.id)) {
+            mirrored.reply_action = reply_action;
+            mirrored.icon = (!post.icon.is_empty()).then_some(icon);
+        }
+    }
+
+    /// The notification server went (None) or a new one came, which knows nothing of what was on show.
+    pub async fn server_changed(&mut self, owner: Option<&UniqueName<'_>>) {
+        let Some(owner) = owner else { return };
+        if self.server.as_ref() == Some(&self.server_name(owner)) {
+            return;
+        }
+        for shown in self.shown.keys().copied().collect::<Vec<_>>() {
+            self.forget(shown).await;
+        }
+        self.folded.values_mut().for_each(|(_, summary)| *summary = 0);
+        self.access_off.values_mut().for_each(|notice| *notice = 0);
+        self.count = 0;
+        self.ask_server().await;
+        self.catch_up().await;
     }
 
     /// While the desktop is locked and the setting is off, only a count shows.
     pub async fn posted(&mut self, posted: Posted) {
         if self.locked && !self.show_locked {
-            self.held.retain(|held| held.device != posted.device || held.id != posted.id);
+            self.held.retain(|held| !posted.is(&held.device, &held.id));
             self.held.push(posted);
-            return self.update_count().await;
+            self.update_count().await;
+        } else {
+            self.show(posted).await;
         }
-        self.show(posted).await;
+        self.save().await;
     }
 
     /// Reads the lock state, which the shell announces on org.freedesktop.ScreenSaver, the setting, and the phones
@@ -167,6 +365,7 @@ impl Notifications {
             self.show(Posted { alert: false, ..posted }).await;
         }
         self.update_count().await;
+        self.save().await;
     }
 
     /// A notice per phone whose notification access is off, closed once it is on again.
@@ -187,6 +386,7 @@ impl Notifications {
                 self.access_off.insert(device, shown);
             }
         }
+        self.save().await;
     }
 
     async fn show(&mut self, posted: Posted) {
@@ -198,14 +398,12 @@ impl Notifications {
         }
         let replaces = self.find(&posted.device, &posted.id).unwrap_or(0);
         let mut actions = Vec::new();
-        let mut reply_action = None;
+        let reply_action = self.reply_action(&posted);
         for (id, label, reply) in &posted.actions {
             if !reply {
                 actions.push(format!("{ACTION_PREFIX}{id}"));
                 actions.push(label.clone());
-            } else if self.inline_reply && reply_action.is_none() {
-                // Servers show one reply field per notification, so a second reply action is left out.
-                reply_action = Some(id.clone());
+            } else if reply_action.as_ref() == Some(id) {
                 actions.push(INLINE_REPLY.to_owned());
                 actions.push(label.clone());
             }
@@ -233,6 +431,7 @@ impl Notifications {
             let _ = tokio::fs::remove_file(old).await;
         }
         self.next_seq += 1;
+        self.seen.insert((posted.device.clone(), posted.id.clone()), posted.digest());
         let device = posted.device.clone();
         let mirrored =
             Mirrored { device: posted.device, id: posted.id, reply_action, acted: false, icon, seq: self.next_seq };
@@ -317,6 +516,12 @@ impl Notifications {
     }
 
     pub async fn removed(&mut self, device: &str, id: &str) {
+        self.remove(device, id).await;
+        self.save().await;
+    }
+
+    async fn remove(&mut self, device: &str, id: &str) {
+        self.seen.remove(&(device.to_owned(), id.to_owned()));
         if self.held.iter().any(|held| held.device == device && held.id == id) {
             self.held.retain(|held| held.device != device || held.id != id);
             self.update_count().await;
@@ -357,7 +562,9 @@ impl Notifications {
         if self.count == shown {
             self.count = 0;
         }
-        let Some(mirrored) = self.forget(shown).await else { return };
+        let mirrored = self.forget(shown).await;
+        self.save().await;
+        let Some(mirrored) = mirrored else { return };
         if reason == DISMISSED && !mirrored.acted {
             self.link.notification_dismiss(&mirrored.device, &mirrored.id).await;
         }
@@ -368,6 +575,11 @@ impl Notifications {
         let Some(action) = mirrored.reply_action.clone() else { return };
         mirrored.acted = true;
         self.link.notification_action(&mirrored.device, &mirrored.id, &action, &text).await;
+    }
+
+    /// The action behind the reply field: servers show one per notification, so a second reply action is left out.
+    fn reply_action(&self, posted: &Posted) -> Option<String> {
+        posted.actions.iter().find(|(_, _, reply)| *reply && self.inline_reply).map(|(id, ..)| id.clone())
     }
 
     fn find(&self, device: &str, id: &str) -> Option<u32> {
@@ -382,6 +594,12 @@ impl Notifications {
         Some(mirrored)
     }
 
+    fn icon_path(&self, posted: &Posted) -> PathBuf {
+        let mut hasher = DefaultHasher::new();
+        (&posted.device, &posted.id, &posted.icon).hash(&mut hasher);
+        self.icons.join(format!("{:016x}.png", hasher.finish()))
+    }
+
     /// The icon as a file for the `image-path` hint, which every server reads, unlike raw `image-data`.
     async fn write_icon(&self, posted: &Posted) -> Option<PathBuf> {
         let (width, height) = png_size(&posted.icon)?;
@@ -389,9 +607,7 @@ impl Notifications {
             log::info!("phone notification icon of {width}x{height} ignored");
             return None;
         }
-        let mut hasher = DefaultHasher::new();
-        (&posted.device, &posted.id, &posted.icon).hash(&mut hasher);
-        let path = self.icons.join(format!("{:016x}.png", hasher.finish()));
+        let path = self.icon_path(posted);
         let written = async {
             tokio::fs::create_dir_all(&self.icons).await?;
             tokio::fs::write(&path, &posted.icon).await
