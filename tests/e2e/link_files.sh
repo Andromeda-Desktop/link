@@ -4,7 +4,8 @@
 # daemon being killed mid-transfer (it resumes from the durable offset on disk, re-hashing the partial) and the phone
 # moving to a new address mid-transfer, and arrives with a matching SHA-256 after a consent Accept over D-Bus; a file
 # from the desktop (D-Bus SendFiles with descriptors) survives the phone being killed mid-transfer and lands in the
-# phone's downloads; a declined offer, a cancel mid-transfer (no partial left), and offers larger than the free space of a
+# phone's downloads; a declined offer, a cancel mid-transfer (no partial left), a transfer whose sending phone restarted
+# (it ends as failed, no partial left), and offers larger than the free space of a
 # small tmpfs download directory (no-space) and than all of it (too-large) each end as they should; hostile names (`../x`, `.bashrc`, NUL, 600 bytes, `..`) land
 # sanitized inside the download directory, and a taken name gets ` (1)`; a hostile phone that streams past the size it
 # announced has its stream stopped with protocol-error and nothing published. Every control message and stream header
@@ -173,6 +174,21 @@ held "$CANCEL" finished | grep -q '"status":"cancelled"' || fail "cancel: $(held
 [[ $(finished "$CANCEL") == cancelled ]] || fail "desktop cancel: $(finished "$CANCEL")"
 [[ -z $(ls -A "$DOWNLOADS") ]] || fail "a cancelled transfer left files: $(ls -A "$DOWNLOADS")"
 record '{"step":"cancelled-mid-transfer","partials_left":0}'
+
+# A phone that restarts while it sends has lost the transfer: the desktop ends it once the new session stays silent
+# about it, and keeps no partial.
+head -c 536870912 /dev/urandom > "$RUNTIME/src/lost.bin"
+say "send $RUNTIME/src/lost.bin"
+wait_for 60 "no offer for the file of the restarted phone" eval '[[ $(offered) != "$CANCEL" ]]'
+LOST=$(offered)
+link AcceptTransfer "'$LOST'" > /dev/null
+wait_for 60 "the file of the restarted phone never started" eval '(( $(part_bytes "$DOWNLOADS") > 16777216 ))'
+kill -KILL "$HOLD"; wait "$HOLD" 2> /dev/null || true
+start_hold
+wait_for 120 "the restarted phone's transfer never ended" eval '[[ -n $(finished "$LOST") ]]'
+[[ $(finished "$LOST") == failed ]] || fail "the restarted phone's transfer: $(finished "$LOST")"
+[[ -z $(ls -A "$DOWNLOADS") ]] || fail "a lost transfer left files: $(ls -A "$DOWNLOADS")"
+record '{"step":"sender-restarted-mid-transfer","partials_left":0}'
 
 mount -t tmpfs -o size=8m tmpfs "$DOWNLOADS"
 head -c 6291456 /dev/zero > "$DOWNLOADS/filler"
