@@ -548,6 +548,11 @@
       <arg name="dy" type="i"/>
       <arg name="detail" type="s"/>
     </signal>
+    <!-- No more input comes from the phone's session: it left, a newer one replaced it, or the phone lost the input
+         grant. link-session lets go of the buttons and fingers it holds down for that phone. -->
+    <signal name="RemoteInputEnded">
+      <arg name="id" type="s"/>
+    </signal>
     <!-- A phone holding the input grant moved its fingers on its touchpad: every finger down now as (id, x, y), the
          position from the pad's top left in 1/100 mm; empty when the last finger lifts. link-session feeds them to a
          uinput touchpad, so the desktop's own touchpad settings and gestures apply. -->
