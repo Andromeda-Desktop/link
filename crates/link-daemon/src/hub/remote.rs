@@ -120,7 +120,11 @@ impl Hub {
         Ok(theirs)
     }
 
+    /// Refused without the input grant, which may have gone while `link-session` started the capture.
     pub(super) async fn serve_remote(&mut self, id: DeviceId, stream: RemoteStream) -> Result<(), String> {
+        if !self.store.peer(&id).is_some_and(|peer| peer.grants.allows(Feature::Input)) {
+            return Err(format!("{id} may not control this desktop"));
+        }
         let socket = crate::local::adopt(stream.socket).map_err(|error| error.to_string())?;
         let session = self.sessions.get(&id).filter(|session| session.is_live()).cloned();
         let session = session.ok_or_else(|| format!("{id} is not connected"))?;
@@ -206,7 +210,8 @@ mod tests {
     }
 
     /// A desktop's `StopRemoteControl` ends the pump and emits `RemoteStopped`, which is what makes `link-session`
-    /// stop its screen capture; `DeviceInfo` shows the phone in remote control only meanwhile.
+    /// stop its screen capture; `DeviceInfo` shows the phone in remote control only meanwhile. Taking the input grant
+    /// away does the same, and without the grant no stream starts.
     #[tokio::test]
     #[expect(clippy::expect_used, reason = "a failed step fails the test")]
     async fn a_desktop_stop_ends_remote_control_with_one_remote_stopped() {
@@ -271,14 +276,20 @@ mod tests {
         tokio::spawn(transfer_actor.run());
         hub.sessions.insert(id.clone(), handle);
 
-        let (ours, theirs) = crate::local::pair().expect("socket pair");
         let started = RemoteStarted {
             sources: vec![RemoteSource { kind: RemoteSourceKind::Monitor, name: "DP-1".to_owned() }],
             current: 0,
         };
-        let stream = RemoteStream { socket: theirs, width: 1280, height: 720, started };
+        let stream = || {
+            let (ours, theirs) = crate::local::pair().expect("socket pair");
+            (ours, RemoteStream { socket: theirs, width: 1280, height: 720, started: started.clone() })
+        };
         assert!(!remote_control(&hub, &id));
-        hub.serve_remote(id.clone(), stream).await.expect("serving remote control");
+        let (_refused, ungranted) = stream();
+        assert!(hub.serve_remote(id.clone(), ungranted).await.is_err(), "no stream without the input grant");
+        assert!(hub.set_grant(&id, "input", true).await);
+        let (ours, first) = stream();
+        hub.serve_remote(id.clone(), first).await.expect("serving remote control");
         assert!(hub.remotes.running(&id));
         assert!(remote_control(&hub, &id), "DeviceInfo shows the phone in remote control");
         assert!(stopped(&mut events).is_empty());
@@ -291,7 +302,16 @@ mod tests {
         hub.stop_remote(&id, "stopped again").await;
         assert!(stopped(&mut events).is_empty(), "a stop with nothing running emits nothing");
 
-        drop((ours, phone_control, phone_connection));
+        let (second, again) = stream();
+        hub.serve_remote(id.clone(), again).await.expect("serving remote control again");
+        assert!(hub.set_grant(&id, "input", false).await);
+        assert!(!hub.remotes.running(&id), "the grant going away ends the stream");
+        assert!(!remote_control(&hub, &id));
+        assert_eq!(stopped(&mut events), vec![id.clone()], "link-session stops its capture");
+        let (_late, late) = stream();
+        assert!(hub.serve_remote(id.clone(), late).await.is_err(), "a capture that was still starting is refused");
+
+        drop((ours, second, phone_control, phone_connection));
         drop(std::fs::remove_dir_all(&dir));
     }
 }

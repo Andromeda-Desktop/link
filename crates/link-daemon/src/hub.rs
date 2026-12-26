@@ -1479,7 +1479,13 @@ impl Hub {
         match feature {
             Feature::Commands => self.send_commands(id).await,
             // Tells the phone whether it obeys this desktop's commands, or may send it input.
-            Feature::System | Feature::Input => self.send_capabilities(id).await,
+            Feature::System | Feature::Input => {
+                // The screen and its sound go to the phone under the input grant.
+                if feature == Feature::Input && !granted && self.remotes.running(id) {
+                    self.stop_remote(id, "remote control was turned off on the desktop").await;
+                }
+                self.send_capabilities(id).await;
+            }
             Feature::Terminal => {
                 if !granted {
                     self.terminals.revoke(id, self.sessions.get(id));
