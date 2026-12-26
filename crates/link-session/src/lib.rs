@@ -351,6 +351,7 @@ async fn run() -> anyhow::Result<()> {
     let mut clip_offered = link.proxy.receive_clipboard_offered().await?;
     let mut remote_input = link.proxy.receive_remote_input().await?;
     let mut remote_touch = link.proxy.receive_remote_touch().await?;
+    let mut input_over = link.proxy.receive_remote_input_ended().await?;
     let mut remote_requested = link.proxy.receive_remote_control_requested().await?;
     let mut remote_stopped = link.proxy.receive_remote_control_stopped().await?;
     let mut system_commands = link.proxy.receive_system_command().await?;
@@ -478,6 +479,12 @@ async fn run() -> anyhow::Result<()> {
                 on_remote_input(&signal, &mut input, &mut held, |dx, dy| screen_target.point(dx, dy))?;
             }
             Some(signal) = remote_touch.next() => on_remote_touch(&signal, &mut touchpad)?,
+            Some(signal) = input_over.next() => {
+                let Ok(args) = signal.args() else { continue };
+                let point = |dx, dy| screen_target.point(dx, dy);
+                input_ended(Some(args.id), &mut remote_input, &mut input, &mut held, point)?;
+                touch_ended(Some(args.id), &mut remote_touch, &mut touchpad)?;
+            }
             result = pump_input(&mut input) => result.context("the input backend stopped")?,
             Some(signal) = remote_requested.next() => {
                 let (true, Ok(args)) = (screen, signal.args()) else { continue };
