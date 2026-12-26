@@ -12,8 +12,8 @@ use futures_util::StreamExt;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 
 use crate::{
-    attempt, awake, clipboard, input, link, next_clipboard, on_clipboard, prefetch, pump_input, report, report_status,
-    ring, system, system_command, volume, volume_changed,
+    attempt, awake, clipboard, input, input_ended, link, next_clipboard, on_clipboard, on_remote_input, prefetch,
+    pump_input, report, report_status, ring, system, system_command, volume, volume_changed,
 };
 
 pub async fn run() -> anyhow::Result<()> {
@@ -36,6 +36,7 @@ pub async fn run() -> anyhow::Result<()> {
     let mut volume = attempt("Windows volume", volume::Volume::connect().await);
     let mut system = system::System::connect();
     let mut input = input::Backend::native();
+    let mut held = input::Held::default();
     if let Some(backend) = &input {
         log::info!("input through {}", backend.name());
     }
@@ -69,15 +70,8 @@ pub async fn run() -> anyhow::Result<()> {
                 link.system_result(args.device_id, args.serial, result.err().as_deref()).await;
                 report_status(&link, volume.as_ref(), &system).await;
             }
-            Some(signal) = remote_input.next() => {
-                // The daemon sends it only from devices holding the input grant.
-                let Ok(args) = signal.args() else { continue };
-                let Some(backend) = input.as_mut() else { continue };
-                match input::Action::parse(args.action, args.dx, args.dy, args.detail.to_owned()) {
-                    Some(action) => backend.run(action).context("the input backend stopped")?,
-                    None => log::debug!("remote input {} ignored", args.action),
-                }
-            }
+            // No screen sharing, so no shared monitor to point at.
+            Some(signal) = remote_input.next() => on_remote_input(&signal, &mut input, &mut held, |_, _| None)?,
             Some(signal) = posted.next() => {
                 if let (Ok(args), Some(notifications)) = (signal.args(), notifications.as_mut()) {
                     notifications.posted(&args);
@@ -114,7 +108,10 @@ pub async fn run() -> anyhow::Result<()> {
             },
             () = system.changed() => report_status(&link, volume.as_ref(), &system).await,
             Some(change) = keep_awake.next() => awake.set(change.get().await.unwrap_or(false)),
-            () = daemon.closed() => anyhow::bail!("andromeda-linkd closed the connection"),
+            () = daemon.closed() => {
+                input_ended(None, &mut remote_input, &mut input, &mut held, |_, _| None)?;
+                anyhow::bail!("andromeda-linkd closed the connection");
+            }
             _ = tokio::signal::ctrl_c() => return Ok(()),
         }
     }
