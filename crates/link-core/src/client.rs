@@ -605,6 +605,7 @@ impl ClientActor {
             } else {
                 self.busy.remove(peer);
                 if !self.present
+                    && !self.is_busy(peer)
                     && let Some(handle) = self.sessions.get(peer)
                 {
                     handle.close(CloseCode::Done);
@@ -1521,6 +1522,51 @@ mod tests {
                 None => panic!("session closed"),
             }
         }
+    }
+
+    /// A client with one paired desktop and a live session to it: the actor, not running, the desktop's id, its side
+    /// of the session with the events there, and the client's events.
+    #[expect(clippy::expect_used, reason = "a failed step fails the test")]
+    async fn with_session(
+        dir: &std::path::Path,
+    ) -> (ClientActor, DeviceId, SessionHandle, mpsc::Receiver<SessionEvent>, mpsc::UnboundedReceiver<ClientEvent>)
+    {
+        std::fs::create_dir_all(dir).expect("dir");
+        let (phone_key, desk_key) =
+            (crate::identity::Identity::generate().expect("key"), crate::identity::Identity::generate().expect("key"));
+        let (phone_conn, desk_conn) = crate::transport::connected(&phone_key, &desk_key).await.expect("connected");
+        let mut store = crate::store::Store::default();
+        store.upsert(Peer::new(desk_key.spki(), "desk".to_owned()));
+        store.save(&dir.join("store.json")).expect("store");
+        let (phone_id, id) = (phone_key.device_id(), desk_key.device_id());
+        let phone = Phone::new(phone_key, dir.join("store.json"), "phone".to_owned(), None).expect("phone");
+        let (_client, mut actor, events) = client(phone, Inbox::new(dir.to_owned(), dir).expect("inbox"));
+        let (phone_s, desk_s, desk_events) = paired_session(
+            phone_conn,
+            desk_conn,
+            phone_id,
+            id.clone(),
+            actor.session_events_tx.clone(),
+            actor.transfers.clone(),
+        )
+        .await;
+        actor.sessions.insert(id.clone(), phone_s);
+        (actor, id, desk_s, desk_events, events)
+    }
+
+    /// With the app away, a finished transfer closes the session unless the phone still mirrors over it.
+    #[tokio::test]
+    async fn a_finished_transfer_leaves_the_session_to_a_running_mirror() {
+        let dir = std::env::temp_dir().join(format!("link-client-mirror-busy-{}", std::process::id()));
+        let (mut actor, id, _desk, _desk_events, _events) = with_session(&dir).await;
+        for (mirroring, live) in [(true, true), (false, false)] {
+            actor.set_mirroring(&id, mirroring);
+            for busy in [true, false] {
+                actor.on_transfer(TransferEvent::Busy { peer: id.clone(), busy }).await;
+            }
+            assert_eq!(actor.sessions.get(&id).is_some_and(SessionHandle::is_live), live, "mirroring: {mirroring}");
+        }
+        drop(std::fs::remove_dir_all(&dir));
     }
 
     #[tokio::test]
