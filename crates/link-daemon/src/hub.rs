@@ -407,6 +407,9 @@ enum Command {
     ClipboardPeers {
         reply: oneshot::Sender<Vec<DeviceId>>,
     },
+    LiveNotifications {
+        reply: oneshot::Sender<Vec<(DeviceId, NotificationPosted)>>,
+    },
     DesktopPlayer {
         player: MediaPlayer,
     },
@@ -1006,6 +1009,7 @@ impl Hub {
                 self.save();
                 self.publish();
             }
+            Command::LiveNotifications { reply } => drop(reply.send(self.notifications.live())),
             Command::ClipboardPeers { reply } => {
                 let granted = |id: &DeviceId| self.store.peer(id).is_some_and(|peer| peer.grants.clipboard);
                 let peers = self.sessions.iter().filter(|(id, session)| session.is_live() && granted(id));
