@@ -217,7 +217,9 @@ impl QuickShare {
             let ble = Ble::advertise(ADAPTER).await.inspect_err(|e| log::warn!("quick share BLE hint: {e}")).ok();
             log::info!("quick share visible on port {port} as {:?}", self.own.name);
             self.visible = Some(Visible { listener, _mdns: mdns, _ble: ble });
-            std::fs::write(&self.marker, b"").map_err(|e| e.to_string())?;
+            if let Err(error) = std::fs::write(&self.marker, b"") {
+                log::warn!("quick share: hidden again after a restart: {}: {error}", self.marker.display());
+            }
         } else {
             self.visible = None;
             log::info!("quick share hidden");
