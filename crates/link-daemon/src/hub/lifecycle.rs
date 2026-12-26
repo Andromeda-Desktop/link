@@ -1,9 +1,11 @@
-//! Tests of what a phone's session leaves behind, however it ends.
+//! Tests of what a phone's session leaves behind, however it ends, and of the pairing window.
+#![expect(clippy::expect_used, reason = "a failed step fails the test")]
 
+use link_core::identity::Identity;
 use link_core::proto::message::{Call, CallState, Message, Presenting};
 
 use super::testing::{Rig, events, players};
-use super::{CARRIED_FOR, Event, Feature, Request};
+use super::{Admission, CARRIED_FOR, CloseCode, Event, Feature, Request};
 
 fn call(state: CallState) -> Message {
     Message::Call(Call { state, number: Some("123".to_owned()), name: None, app: None })
@@ -69,7 +71,7 @@ async fn a_replaced_sessions_call_ends_unless_the_phone_reports_it_again() {
     busy(&mut rig).await;
     let _newer = rig.connect().await;
     let closed = older.connection.closed().await;
-    assert!(matches!(closed, link_core::Error::Closed(super::CloseCode::Done)), "{closed:?}");
+    assert!(matches!(closed, link_core::Error::Closed(CloseCode::Done)), "{closed:?}");
     rig.hub.disconnected(id.clone(), older.stable_id).await;
     rig.hub.on_message(id.clone(), call(CallState::Active)).await;
     rig.hub.on_message(id.clone(), Message::Presenting(Presenting { on: true })).await;
@@ -100,4 +102,52 @@ async fn taking_the_input_grant_away_ends_the_phones_input() {
     assert!(!events(&mut rig).iter().any(|event| matches!(event, Event::RemoteInputEnded { .. })));
     assert!(rig.hub.set_grant(&id, input, false).await);
     assert!(events(&mut rig).iter().any(|event| matches!(event, Event::RemoteInputEnded { .. })));
+}
+
+/// A connection that has not guessed yet holds nothing, and only the open window's code pairs.
+#[tokio::test]
+async fn only_a_guess_takes_the_window_and_a_closed_one_pairs_nobody() {
+    let mut rig = Rig::new("window");
+    let phone = Identity::generate().expect("key");
+    let id = phone.device_id();
+    rig.hub.start_pairing().expect("window");
+    let Admission::Pair(idle) = rig.hub.admit(phone.spki()) else { panic!("an open window admits") };
+    let Admission::Pair(attempt) = rig.hub.admit(phone.spki()) else { panic!("an idle connection keeps nobody out") };
+    assert_eq!(rig.hub.claim_window(attempt.window), Ok(()));
+    assert_eq!(rig.hub.claim_window(idle.window), Err(CloseCode::Busy), "one guess per window");
+    assert!(matches!(rig.hub.admit(phone.spki()), Admission::Reject(CloseCode::Busy)));
+
+    rig.hub.close_window();
+    assert!(!rig.hub.paired(phone.spki(), "late".to_owned(), attempt.window).await);
+    assert!(rig.hub.store.peer(&id).is_none(), "a cancelled window stores nobody");
+    rig.hub.start_pairing().expect("window");
+    assert!(!rig.hub.paired(phone.spki(), "late".to_owned(), attempt.window).await, "nor does a newer window");
+    assert!(events(&mut rig).is_empty());
+
+    let Admission::Pair(attempt) = rig.hub.admit(phone.spki()) else { panic!("the new window admits") };
+    assert!(rig.hub.paired(phone.spki(), "phone".to_owned(), attempt.window).await);
+    assert!(rig.hub.store.peer(&id).is_some());
+    assert!(matches!(events(&mut rig)[..], [Event::PairingFinished { .. }]));
+}
+
+/// A phone removed here while it was away pairs again at its first attempt; without that it is told it was unpaired.
+#[tokio::test]
+async fn a_phone_unpaired_while_away_may_use_the_open_window() {
+    let mut rig = Rig::new("revoked");
+    let id = rig.id.clone();
+    let spki = rig.phone.spki().clone();
+    assert!(rig.hub.unpair(&id).await);
+    rig.hub.start_pairing().expect("window");
+    assert!(matches!(rig.hub.admit(&spki), Admission::Session), "its hello says whether it pairs");
+    let Admission::Pair(attempt) = rig.hub.readmit(&spki) else { panic!("the window takes it") };
+    assert!(rig.hub.paired(&spki, "phone".to_owned(), attempt.window).await);
+    assert!(matches!(rig.hub.admit(&spki), Admission::Session));
+    assert!(!rig.hub.store.revoked.contains(&id));
+
+    assert!(rig.hub.unpair(&id).await);
+    rig.hub.start_pairing().expect("window");
+    let phone = rig.connect().await;
+    let closed = phone.connection.closed().await;
+    assert!(matches!(closed, link_core::Error::Closed(CloseCode::Unpaired)), "{closed:?}");
+    assert!(!rig.hub.sessions.contains_key(&id) && rig.hub.store.revoked.is_empty());
 }
