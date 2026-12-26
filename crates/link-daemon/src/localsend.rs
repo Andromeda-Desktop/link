@@ -37,6 +37,8 @@ pub const UNVERIFIED: &str = "localsend-unverified:";
 /// `(localsend:<fingerprint>, alias)` of each peer on the LAN.
 pub type Nearby = watch::Receiver<Vec<(String, String)>>;
 const PROGRESS_EVERY: Duration = Duration::from_millis(250);
+/// An accepted session in which no file uploads for this long lost its sender; the next offer needs its place.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// What a connection's `prepare-upload` gets.
 enum Answer {
@@ -96,7 +98,9 @@ struct Session {
     /// The sender as `mark_origin` takes it: url and alias.
     origin: (String, String),
     files: BTreeMap<String, InFile>,
-    pending: Option<(oneshot::Sender<Answer>, Instant)>,
+    pending: Option<oneshot::Sender<Answer>>,
+    /// The end of the wait for the user, then for the sender's next upload; None while a file uploads.
+    deadline: Option<Instant>,
     last_progress: Option<Instant>,
 }
 
@@ -158,7 +162,7 @@ impl LocalSend {
 
     pub async fn run(mut self) {
         loop {
-            let deadline = self.session.as_ref().and_then(|session| session.pending.as_ref()).map(|(_, at)| *at);
+            let deadline = self.session.as_ref().and_then(|session| session.deadline);
             tokio::select! {
                 command = self.commands.recv() => match command {
                     Some(command) => self.handle(command).await,
@@ -166,7 +170,7 @@ impl LocalSend {
                 },
                 Some(_) = self.listening.join_next() => {}
                 Some(_) = self.sending.join_next() => {}
-                () = sleep_until(deadline) => self.answer(false),
+                () = sleep_until(deadline) => self.expire(),
             }
         }
     }
@@ -212,6 +216,10 @@ impl LocalSend {
 
     async fn set_visible(&mut self, visible: bool) {
         self.listening.abort_all();
+        // The uploads were tasks of the listener, so an open session would never hear their end.
+        if let Some(id) = self.session.as_ref().map(|session| session.id) {
+            self.cancel(id);
+        }
         self.udp = None;
         self.peers.clear();
         self.publish_nearby();
@@ -323,17 +331,27 @@ impl LocalSend {
         let files: BTreeMap<String, InFile> = files.into_iter().map(|(key, file)| (key, in_file(file))).collect();
         let offered = files.values().map(|file| (file.name.clone(), file.size)).collect();
         log::info!("LocalSend: {:?} offers {} files", info.alias, files.len());
-        let deadline = Instant::now() + CONSENT_TIMEOUT;
+        let deadline = Some(Instant::now() + CONSENT_TIMEOUT);
         let origin = (url, info.alias);
         self.session =
-            Some(Session { id, key: token(), origin, files, pending: Some((reply, deadline)), last_progress: None });
+            Some(Session { id, key: token(), origin, files, pending: Some(reply), deadline, last_progress: None });
         self.signal(Signal::Offered { id, device, files: offered });
+    }
+
+    /// The session's deadline passed: the user did not answer, or the sender stopped uploading.
+    fn expire(&mut self) {
+        if self.session.as_ref().is_some_and(|session| session.pending.is_some()) {
+            self.answer(false);
+        } else {
+            log::info!("LocalSend: the sender uploaded nothing for {IDLE_TIMEOUT:?}");
+            self.finish_session(Status::Failed);
+        }
     }
 
     /// Answers the waiting `prepare-upload`: tokens and part files when accepted, 403 otherwise.
     fn answer(&mut self, accept: bool) {
         let Some(session) = self.session.as_mut() else { return };
-        let Some((reply, _)) = session.pending.take() else { return };
+        let Some(reply) = session.pending.take() else { return };
         if !accept {
             drop(reply.send(Answer::Status(403)));
             self.finish_session(Status::Declined);
@@ -350,6 +368,7 @@ impl LocalSend {
                 }
             }
         }
+        session.deadline = Some(Instant::now() + IDLE_TIMEOUT);
         let files = session.files.iter().map(|(key, file)| (key.clone(), file.token.clone())).collect();
         drop(reply.send(Answer::Accepted(Prepared { session_id: session.key.clone(), files })));
     }
@@ -361,6 +380,7 @@ impl LocalSend {
             return Err(409);
         }
         entry.streaming = true;
+        open.deadline = None;
         Ok(Ticket { part: entry.part.clone(), size: entry.size })
     }
 
@@ -399,6 +419,8 @@ impl LocalSend {
         let all_ok = open.files.values().all(|file| file.done == Some(true));
         if finished {
             self.finish_session(if all_ok { Status::Done } else { Status::Failed });
+        } else if !open.files.values().any(|file| file.streaming) {
+            open.deadline = Some(Instant::now() + IDLE_TIMEOUT);
         }
         status
     }
@@ -430,7 +452,7 @@ impl LocalSend {
             return true;
         }
         if self.session.as_ref().is_some_and(|session| session.id == id) {
-            if let Some((reply, _)) = self.session.as_mut().and_then(|session| session.pending.take()) {
+            if let Some(reply) = self.session.as_mut().and_then(|session| session.pending.take()) {
                 drop(reply.send(Answer::Status(403)));
             }
             self.finish_session(Status::Cancelled);
@@ -595,5 +617,91 @@ impl LocalSendHandle {
 
     async fn send_ended(&self, id: TransferId, status: Status) {
         self.tell(Command::SendEnded { id, status }).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SENDER: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+
+    /// A running LocalSend that listens on no port, with its files under a directory named after `test`.
+    fn running(test: &str) -> anyhow::Result<(LocalSendHandle, mpsc::UnboundedReceiver<Signal>)> {
+        let dir = std::env::temp_dir().join(format!("link-localsend-{test}-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("downloads"))?;
+        let (signals, received) = mpsc::unbounded_channel();
+        let (actor, handle, _nearby) = LocalSend::new(&dir, dir.join("downloads"), "desktop".to_owned(), signals)?;
+        tokio::spawn(actor.run());
+        Ok((handle, received))
+    }
+
+    fn two_files() -> anyhow::Result<PrepareUpload> {
+        Ok(serde_json::from_value(serde_json::json!({
+            "info": { "alias": "phone", "fingerprint": "f" },
+            "files": {
+                "a": { "id": "a", "fileName": "a.txt", "size": 1 },
+                "b": { "id": "b", "fileName": "b.txt", "size": 1 },
+            },
+        }))?)
+    }
+
+    /// Offers two files and accepts them as the user would.
+    async fn accepted(
+        handle: &LocalSendHandle,
+        signals: &mut mpsc::UnboundedReceiver<Signal>,
+    ) -> anyhow::Result<(TransferId, Prepared)> {
+        let (sender, request) = (handle.clone(), two_files()?);
+        let prepare = tokio::spawn(async move { sender.prepare(request, SENDER).await });
+        let Some(Signal::Offered { id, .. }) = signals.recv().await else { anyhow::bail!("the offer is not shown") };
+        assert!(handle.decide(id, true).await);
+        match prepare.await? {
+            Answer::Accepted(prepared) => Ok((id, prepared)),
+            Answer::Status(status) => anyhow::bail!("the accepted offer got {status}"),
+        }
+    }
+
+    async fn finished(signals: &mut mpsc::UnboundedReceiver<Signal>) -> anyhow::Result<(TransferId, Status)> {
+        match tokio::time::timeout(10 * IDLE_TIMEOUT, signals.recv()).await? {
+            Some(Signal::Finished { id, status, .. }) => Ok((id, status)),
+            _ => anyhow::bail!("the session did not finish"),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_sender_that_leaves_after_the_accept_makes_room_for_the_next() -> anyhow::Result<()> {
+        let (handle, mut signals) = running("leaves")?;
+        let (first, _) = accepted(&handle, &mut signals).await?;
+        assert_eq!(finished(&mut signals).await?, (first, Status::Failed));
+        accepted(&handle, &mut signals).await?;
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_the_time_between_uploads_counts_as_idle() -> anyhow::Result<()> {
+        let (handle, mut signals) = running("between")?;
+        let (id, prepared) = accepted(&handle, &mut signals).await?;
+        let token = prepared.files.get("a").cloned().unwrap_or_default();
+        assert!(handle.upload(prepared.session_id.clone(), "a".to_owned(), token).await.is_ok());
+        tokio::time::sleep(3 * IDLE_TIMEOUT).await;
+        assert!(signals.try_recv().is_err(), "a long upload ended the session");
+
+        let uploaded = Instant::now();
+        assert_eq!(handle.uploaded(prepared.session_id, "a".to_owned(), Received::WrongSize).await, 400);
+        assert_eq!(finished(&mut signals).await?, (id, Status::Failed));
+        assert!(uploaded.elapsed() >= IDLE_TIMEOUT);
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn turning_the_service_off_ends_an_open_session() -> anyhow::Result<()> {
+        let (handle, mut signals) = running("off")?;
+        let (id, prepared) = accepted(&handle, &mut signals).await?;
+        let token = prepared.files.get("a").cloned().unwrap_or_default();
+        assert!(handle.upload(prepared.session_id, "a".to_owned(), token).await.is_ok());
+        handle.set_visible(false).await;
+        assert_eq!(finished(&mut signals).await?, (id, Status::Cancelled));
+        accepted(&handle, &mut signals).await?;
+        Ok(())
     }
 }
