@@ -10,6 +10,10 @@ use futures_util::StreamExt;
 use link_api::Link1Proxy;
 
 const WAIT: Duration = Duration::from_secs(20);
+/// A phone whose one notification was on show when an earlier daemon stopped.
+const PHONE: &str = "c07199387069c952a0a7f44df4100ef2";
+const SHOWN: &str = r#"[{"id":"chat","app":"Messages","title":"Ann","text":"Hi",
+    "actions":[{"id":"0","label":"Reply","reply":true}],"replies":["Yes"]}]"#;
 
 struct Daemon(Child, PathBuf);
 
@@ -84,6 +88,9 @@ async fn pairing_becomes(proxy: &Link1Proxy<'_>, changes: &mut zbus::proxy::Prop
 #[tokio::test]
 async fn method_reply_and_signal_cross_the_socket() {
     let dir = std::env::temp_dir().join(format!("link-socket-test-{}", std::process::id()));
+    let notifications = dir.join("state").join("andromeda-link").join("notifications");
+    std::fs::create_dir_all(&notifications).expect("creating the state directory");
+    std::fs::write(notifications.join(format!("{PHONE}.json")), SHOWN).expect("writing the phone's notifications");
     let daemon = start(&dir);
     let deadline = Instant::now() + WAIT;
     let first = loop {
@@ -106,5 +113,11 @@ async fn method_reply_and_signal_cross_the_socket() {
 
     watcher.cancel_pairing().await.expect("CancelPairing from the second client");
     pairing_becomes(&caller, &mut caller_changes, false).await;
+
+    let live = caller.live_notifications().await.expect("LiveNotifications over the socket");
+    let [id, app, title, text] = ["chat", "Messages", "Ann", "Hi"].map(str::to_owned);
+    let reply = ("0".to_owned(), "Reply".to_owned(), true);
+    let shown = (PHONE.to_owned(), id, app, title, text, Vec::<u8>::new(), vec![reply], vec!["Yes".to_owned()]);
+    assert_eq!(live, [shown]);
     drop(daemon);
 }

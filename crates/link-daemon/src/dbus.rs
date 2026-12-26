@@ -15,8 +15,8 @@ use link_core::outbox::Sent;
 use link_core::proto::message::{
     CallAction, CallActionKind, DesktopStatus, InputAction, MAX_CAPABILITIES, MAX_CAPABILITY_LEN, MAX_NAME_LEN,
     MAX_NUMBER_LEN, MAX_TEXT_BODY, MediaCommand, MediaCommandKind, Message, MirrorAction, MirrorInput,
-    NotificationAction, NotificationDismiss, NotificationPosted, Ping, RemoteInput, Ring, Ringing, Share, ShareKind,
-    SystemCommand, SystemCommandKind, TransferId, dialable,
+    NotificationAction, NotificationButton, NotificationDismiss, NotificationPosted, Ping, RemoteInput, Ring, Ringing,
+    Share, ShareKind, SystemCommand, SystemCommandKind, TransferId, dialable,
 };
 use link_core::proto::message::{MAX_CLIP_SIZE, MAX_SHARE_LEN, is_text_mime};
 use link_core::store::{StoredCommand, phone_requires};
@@ -497,6 +497,11 @@ impl Link {
     ) -> Result<(), LinkError> {
         let reply_text = Some(reply_text).filter(|text| !text.is_empty());
         self.send(&device_id, Message::NotificationAction(NotificationAction { id, action, reply_text })).await
+    }
+
+    /// Every phone notification on show, a phone's oldest first, each as `NotificationPosted` has it without `alert`.
+    async fn live_notifications(&self) -> Vec<LiveNotification> {
+        self.hub.live_notifications().await.into_iter().map(live_notification).collect()
     }
 
     async fn notification_dismiss(&self, device_id: String, id: String) -> Result<(), LinkError> {
@@ -1378,13 +1383,26 @@ fn wire_name(value: &impl serde::Serialize) -> String {
     }
 }
 
+/// (device id, id, app, title, text, icon, actions, replies), an action as (id, label, takes a reply).
+type LiveNotification = (String, String, String, String, String, Vec<u8>, Vec<Action>, Vec<String>);
+type Action = (String, String, bool);
+
+fn actions(buttons: Vec<NotificationButton>) -> Vec<Action> {
+    buttons.into_iter().map(|action| (action.id, action.label, action.reply)).collect()
+}
+
+fn live_notification((device, live): (DeviceId, NotificationPosted)) -> LiveNotification {
+    let icon = live.icon.unwrap_or_default();
+    (device.to_string(), live.id, live.app, live.title, live.text, icon, actions(live.actions), live.replies)
+}
+
 async fn emit_posted(
     emitter: &SignalEmitter<'_>,
     id: &DeviceId,
     posted: NotificationPosted,
     alert: bool,
 ) -> zbus::Result<()> {
-    let actions = posted.actions.into_iter().map(|action| (action.id, action.label, action.reply)).collect();
+    let actions = actions(posted.actions);
     let icon = posted.icon.unwrap_or_default();
     Link::notification_posted(
         emitter,
