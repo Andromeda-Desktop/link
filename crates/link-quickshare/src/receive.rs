@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use prost::Message as _;
 use tokio::fs::File;
@@ -16,10 +17,14 @@ use crate::error::{Error, Result};
 use crate::frame;
 use crate::ukey2;
 use crate::wire::connections::{self, OfflineFrame, OsInfo, connection_response_frame, os_info, v1_frame};
-use crate::wire::sharing::{self, PairedKeyEncryptionFrame, PairedKeyResultFrame, paired_key_result_frame};
+use crate::wire::sharing::{
+    self, IntroductionFrame, PairedKeyEncryptionFrame, PairedKeyResultFrame, paired_key_result_frame,
+};
 
 /// Longer text is refused rather than buffered.
 const MAX_TEXT: i64 = 1024 * 1024;
+/// From the connection to the introduction, which phones do without asking their user anything.
+const SETUP_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TextKind {
@@ -61,36 +66,26 @@ struct FileSlot {
     file: Option<File>,
 }
 
+/// A sender that finished the setup, and what it wants to share.
+struct Introduced {
+    conn: Connection,
+    peer: Peer,
+    pin: String,
+    introduction: IntroductionFrame,
+}
+
 /// Runs one inbound connection to its end. `consent` sees the offer (with the PIN) and answers accept or decline.
-pub async fn receive<F, Fut>(mut stream: TcpStream, dir: &Path, consent: F) -> Result<Outcome>
+pub async fn receive<F, Fut>(stream: TcpStream, dir: &Path, consent: F) -> Result<Outcome>
 where
     F: FnOnce(Offer) -> Fut,
     Fut: Future<Output = bool>,
 {
-    let peer = connection_request(&mut stream).await?;
-    let handshake = ukey2::server(&mut stream).await?;
-    exchange_connection_responses(&mut stream).await?;
-    let mut conn = Connection::new(stream, &handshake.keys);
-    conn.send_sharing(&paired_key_encryption()?).await?;
-
-    let introduction = loop {
-        let frame = next_sharing(&mut conn).await?;
-        let v1 = frame.v1.unwrap_or_default();
-        match v1.r#type.and_then(|t| sharing::v1_frame::FrameType::try_from(t).ok()) {
-            Some(sharing::v1_frame::FrameType::PairedKeyEncryption) => conn.send_sharing(&paired_key_result()).await?,
-            Some(sharing::v1_frame::FrameType::PairedKeyResult) => {}
-            Some(sharing::v1_frame::FrameType::Introduction) => {
-                break v1.introduction.ok_or(Error::Protocol("introduction without body"))?;
-            }
-            Some(sharing::v1_frame::FrameType::Cancel) => return Ok(Outcome::Cancelled),
-            other => log::debug!("ignoring sharing frame {other:?} before the introduction"),
-        }
-    };
+    let introduced = tokio::time::timeout(SETUP_TIMEOUT, introduce(stream)).await.map_err(|_| Error::Timeout)??;
+    let Some(Introduced { mut conn, peer, pin, introduction }) = introduced else { return Ok(Outcome::Cancelled) };
 
     let mut slots = HashMap::new();
     let mut text_ids = HashMap::new();
-    let mut offer =
-        Offer { sender: peer.name, device_type: peer.device_type, pin: handshake.pin, files: vec![], texts: vec![] };
+    let mut offer = Offer { sender: peer.name, device_type: peer.device_type, pin, files: vec![], texts: vec![] };
     for file in &introduction.file_metadata {
         let id = file.payload_id.ok_or(Error::Protocol("file without payload id"))?;
         let size = file.size.filter(|s| *s >= 0).ok_or(Error::Protocol("file without size"))?;
@@ -151,6 +146,29 @@ where
     let (published, texts) = result?;
     conn.disconnect().await?;
     Ok(Outcome::Received { files: published, texts })
+}
+
+/// The handshake and pairing up to the sender's introduction; None when it cancels first.
+async fn introduce(mut stream: TcpStream) -> Result<Option<Introduced>> {
+    let peer = connection_request(&mut stream).await?;
+    let handshake = ukey2::server(&mut stream).await?;
+    exchange_connection_responses(&mut stream).await?;
+    let mut conn = Connection::new(stream, &handshake.keys);
+    conn.send_sharing(&paired_key_encryption()?).await?;
+    loop {
+        let frame = next_sharing(&mut conn).await?;
+        let v1 = frame.v1.unwrap_or_default();
+        match v1.r#type.and_then(|t| sharing::v1_frame::FrameType::try_from(t).ok()) {
+            Some(sharing::v1_frame::FrameType::PairedKeyEncryption) => conn.send_sharing(&paired_key_result()).await?,
+            Some(sharing::v1_frame::FrameType::PairedKeyResult) => {}
+            Some(sharing::v1_frame::FrameType::Introduction) => {
+                let introduction = v1.introduction.ok_or(Error::Protocol("introduction without body"))?;
+                return Ok(Some(Introduced { conn, peer, pin: handshake.pin, introduction }));
+            }
+            Some(sharing::v1_frame::FrameType::Cancel) => return Ok(None),
+            other => log::debug!("ignoring sharing frame {other:?} before the introduction"),
+        }
+    }
 }
 
 async fn transfer(
