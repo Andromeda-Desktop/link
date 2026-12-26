@@ -12,8 +12,11 @@ use tokio::task::{AbortHandle, JoinSet};
 
 #[derive(Default)]
 pub struct Remotes {
-    running: HashMap<DeviceId, AbortHandle>,
-    pumps: JoinSet<DeviceId>,
+    /// Each phone's pump and its generation.
+    running: HashMap<DeviceId, (u64, AbortHandle)>,
+    /// A pump may have ended just before the phone's next one replaced it, so each returns its generation too.
+    pumps: JoinSet<(DeviceId, u64)>,
+    generation: u64,
 }
 
 impl Remotes {
@@ -32,28 +35,42 @@ impl Remotes {
 
     /// Pumps `socket` into `sender`, after ending the phone's previous stream.
     pub fn serve(&mut self, id: DeviceId, socket: crate::local::Stream, sender: MirrorSender) {
-        self.stop(&id);
-        let pumped = id.clone();
-        let pump = self.pumps.spawn(async move {
+        let phone = id.clone();
+        self.start(id, async move {
             if let Err(error) = pump(socket, sender).await {
-                log::info!("{pumped}: the stream to the phone ended: {error}");
+                log::info!("{phone}: the stream to the phone ended: {error}");
             }
-            pumped
         });
-        self.running.insert(id, pump);
+    }
+
+    fn start(&mut self, id: DeviceId, pump: impl Future<Output = ()> + Send + 'static) {
+        self.stop(&id);
+        self.generation += 1;
+        let generation = self.generation;
+        let pumped = id.clone();
+        let task = self.pumps.spawn(async move {
+            pump.await;
+            (pumped, generation)
+        });
+        self.running.insert(id, (generation, task));
     }
 
     pub fn stop(&mut self, id: &DeviceId) {
-        if let Some(pump) = self.running.remove(id) {
+        if let Some((_, pump)) = self.running.remove(id) {
             pump.abort();
         }
     }
 
-    /// Reaps the next pump to end, with its phone, which still counts as running until stopped.
+    /// Reaps the next pump to end by itself, with its phone, which still counts as running until stopped. One that a
+    /// newer pump replaced is reaped without a word.
     pub async fn ended(&mut self) -> Option<DeviceId> {
         loop {
             match self.pumps.join_next().await? {
-                Ok(id) => return Some(id),
+                Ok((id, generation)) => {
+                    if self.running.get(&id).is_some_and(|(running, _)| *running == generation) {
+                        return Some(id);
+                    }
+                }
                 Err(join) if join.is_cancelled() => {}
                 Err(join) => log::warn!("remote control pump: {join}"),
             }
@@ -78,4 +95,27 @@ async fn pump(mut socket: crate::local::Stream, sender: MirrorSender) -> anyhow:
     }
     sender.finish().await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_pump_that_ended_before_its_replacement_does_not_count_as_the_new_one() -> anyhow::Result<()> {
+        let id = link_core::identity::Identity::generate()?.device_id();
+        let mut speakers = Remotes::default();
+        speakers.start(id.clone(), async {});
+        // The pump is done, but nobody reaped it yet.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        speakers.start(id.clone(), std::future::pending());
+        assert!(tokio::time::timeout(Duration::from_millis(100), speakers.ended()).await.is_err());
+        assert!(speakers.running(&id));
+
+        speakers.start(id.clone(), async {});
+        assert_eq!(speakers.ended().await, Some(id));
+        Ok(())
+    }
 }
