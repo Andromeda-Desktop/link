@@ -157,10 +157,13 @@ impl Client {
     }
 
     /// Tells the desktop that the phone's presenter for it opened or closed, so it stays awake meanwhile; a no-op
-    /// for desktops without `presenting`.
+    /// for desktops without `presenting`. Only an open presenter dials: a desktop forgets it with the session.
     pub async fn presenting(&self, id: DeviceId, on: bool) -> Result<(), Error> {
         let desktops = self.desktops().await?;
-        if !desktops.iter().any(|desktop| desktop.peer.id == id && desktop.peer.has(PRESENTING)) {
+        let takes = |desktop: &DesktopState| {
+            desktop.peer.id == id && desktop.peer.has(PRESENTING) && (on || desktop.link != DesktopLink::Offline)
+        };
+        if !desktops.iter().any(takes) {
             return Ok(());
         }
         self.send(id, Message::Presenting(link_proto::message::Presenting { on })).await
