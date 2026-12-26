@@ -2039,6 +2039,8 @@ dependencies = [
  "pipewire",
  "reis",
  "rustix",
+ "serde",
+ "serde_json",
  "tokio",
  "wayland-client",
  "wayland-protocols",
