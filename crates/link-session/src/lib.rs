@@ -361,6 +361,7 @@ async fn run() -> anyhow::Result<()> {
     let (mut lock_changed, mut show_locked_changed, mut access_off) = notifications.watch(&bus).await?;
     let mut keep_awake = link.proxy.receive_keep_awake_changed().await;
     let mut awake = awake::Awake::connect(&bus).await?;
+    let mut awake_server = awake.watch().await?;
     awake.set(link.proxy.keep_awake().await.unwrap_or(false)).await;
     // The portal dialog can wait for minutes; a stop must not wait for it.
     let (mut clipboard, mut input) = tokio::select! {
@@ -501,6 +502,7 @@ async fn run() -> anyhow::Result<()> {
             Some(change) = show_locked_changed.next() => notifications.set_locked(None, change.get().await.ok()).await,
             Some(change) = access_off.next() => notifications.set_access_off(change.get().await.unwrap_or_default()).await,
             Some(change) = keep_awake.next() => awake.set(change.get().await.unwrap_or(false)).await,
+            Some(server) = awake_server.next() => awake.server_changed(server.as_ref()).await,
             Some(signal) = mic_requests.next() => {
                 if let (Some(mics), Ok(args)) = (mics.as_mut(), signal.args()) {
                     mics.start(link.clone(), args.device_id.to_owned());

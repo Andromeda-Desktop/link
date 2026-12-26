@@ -2,10 +2,11 @@
 # The desktop stays awake while a phone presents or mirrors here, against a mock org.freedesktop.ScreenSaver on a
 # private bus; nothing reaches the real session. Proves: with the input grant, the phone's `presenting on` makes
 # KeepAwake true and link-session calls Inhibit; `presenting off` makes it false and link-session calls UnInhibit with
-# the same cookie; an OpenMirror stream holds the inhibit until the viewer closes it. On a desktop other than Andromeda,
+# the same cookie; an OpenMirror stream holds the inhibit until the viewer closes it; a ScreenSaver that restarts while
+# the phone presents is inhibited again, and gets its own cookie back. On a desktop other than Andromeda,
 # the phone's `ring on` makes link-session play the ring through pw-play and report ringing; `ring off` stops the
 # player and reports it stopped. Writes results.jsonl,
-# screensaver.log, session.log, hold.jsonl, and linkd.log to $OUT (default ./artifacts/link-awake).
+# screensaver.log, shell.jsonl, session.log, hold.jsonl, and linkd.log to $OUT (default ./artifacts/link-awake).
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 OUT=${OUT:-$(pwd)/artifacts/link-awake}
@@ -39,6 +40,7 @@ unset WAYLAND_DISPLAY DISPLAY
 SAVER=(-d org.freedesktop.ScreenSaver -o /org/freedesktop/ScreenSaver)
 python3 -m dbusmock -l "$OUT/screensaver.log" org.freedesktop.ScreenSaver /org/freedesktop/ScreenSaver \
   org.freedesktop.ScreenSaver 2>> "$OUT/dbus.log" &
+SAVER_PID=$!
 wait_for 10 "the mock ScreenSaver never started" gdbus introspect --session "${SAVER[@]}" > /dev/null 2>&1
 add_method() { gdbus call --session "${SAVER[@]}" -m org.freedesktop.DBus.Mock.AddMethod org.freedesktop.ScreenSaver "$@" > /dev/null; }
 add_method Inhibit ss u 'ret = dbus.UInt32(4242)'
@@ -113,6 +115,18 @@ touch "$RUNTIME/close"
 wait_for 10 "KeepAwake stayed on after the viewer closed: $(prop KeepAwake)" awake false
 wait_for 5 "no UnInhibit after the mirror" eval '(( $(calls "UnInhibit 4242") == 2 ))'
 record '{"step":"mirror-closed","keep_awake":false,"uninhibit":2}'
+
+say "presenting on"
+wait_for 5 "no Inhibit before the ScreenSaver restarts" eval '(( $(calls "Inhibit \"Andromeda Link\"") == 3 ))'
+kill "$SAVER_PID"
+python3 "$(dirname "$0")/link_shell_mock.py" "$OUT/shell.jsonl" 77 < /dev/null 2>> "$OUT/dbus.log" &
+wait_for 10 "the restarted ScreenSaver was never inhibited: $(tail -3 "$OUT/session.log")" \
+  grep -qs '"inhibit", "id": 77' "$OUT/shell.jsonl"
+say "presenting off"
+wait_for 5 "the restarted ScreenSaver never got its cookie back: $(cat "$OUT/shell.jsonl")" \
+  grep -q '"uninhibit", "id": 77' "$OUT/shell.jsonl"
+(( $(grep -c '"inhibit"' "$OUT/shell.jsonl") == 1 )) || fail "inhibited more than once: $(cat "$OUT/shell.jsonl")"
+record '{"step":"screensaver-restart","inhibit":1,"uninhibit":1}'
 
 rings() { grep -c "\"event\":\"desktop-ringing\".*\"on\":$1" "$OUT/hold.jsonl" || true; }
 say "ring on"
