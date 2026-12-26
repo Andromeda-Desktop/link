@@ -344,13 +344,15 @@ enum Command {
         spki: Spki,
         name: String,
         window: u64,
+        reply: oneshot::Sender<bool>,
     },
     PairingFailed {
         reason: String,
         window: u64,
     },
-    ReleaseWindow {
+    ClaimWindow {
         window: u64,
+        reply: oneshot::Sender<Result<(), CloseCode>>,
     },
     Connected {
         id: DeviceId,
@@ -904,13 +906,15 @@ impl Hub {
             Command::SetPaused { id, paused, reply } => drop(reply.send(self.set_paused(&id, paused))),
             Command::Admit { spki, reply } => drop(reply.send(self.admit(&spki))),
             Command::Readmit { spki, reply } => drop(reply.send(self.readmit(&spki))),
-            Command::Paired { spki, name, window } => self.paired(&spki, name, window).await,
+            Command::Paired { spki, name, window, reply } => {
+                let _ = reply.send(self.paired(&spki, name, window).await);
+            }
             Command::PairingFailed { reason, window } => {
                 if self.close_window_if(window) {
                     self.emit(Event::PairingFailed { reason }).await;
                 }
             }
-            Command::ReleaseWindow { window } => self.release_window(window),
+            Command::ClaimWindow { window, reply } => drop(reply.send(self.claim_window(window))),
             Command::Connected { id, hello, session } => self.connected(id, hello, session).await,
             Command::Disconnected { id, stable_id } => self.disconnected(id, stable_id).await,
             Command::SendText { id, to, body, reply } => self.send_text(id, to, body, reply).await,
@@ -1252,7 +1256,7 @@ impl Hub {
     /// One session per device: a newer one replaces the older, which a phone that changed networks leaves behind.
     async fn connected(&mut self, id: DeviceId, hello: Hello, session: SessionHandle) {
         let Some(peer) = self.store.peer_mut(&id) else {
-            return session.close(CloseCode::NotPaired);
+            return session.close(self.refusal(&id));
         };
         if peer.paused {
             return session.close(CloseCode::Paused);
