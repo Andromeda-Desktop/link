@@ -17,7 +17,7 @@ use link_core::transport::{Dialer, PathServer, server_endpoint};
 use link_core::wire::Connection;
 use tokio::sync::mpsc;
 
-use super::{Event, Hub, Request, Transfers};
+use super::{Event, Hub, HubHandle, Request, Transfers};
 
 /// A desktop with one paired phone, which connects as often as a test wants.
 pub struct Rig {
@@ -67,6 +67,11 @@ impl Rig {
         let (hub, _handle, _snapshots, events) =
             Hub::new(desktop.spki().clone(), store, paths, desktop_media, transfers, puncher, None);
         Self { hub, id, phone, media, events, desktop, dir }
+    }
+
+    /// A handle to the hub, whose queue stays open as long as this.
+    pub fn handle(&self) -> HubHandle {
+        self.hub.me.clone()
     }
 
     /// Dials the desktop from the phone and hands the session to the hub, as the listener does.

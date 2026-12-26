@@ -2,12 +2,14 @@
 //! when it appears, changes a property, or seeks.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use futures_util::StreamExt;
 use link_core::proto::message::{
     MAX_ARTWORK_LEN, MAX_METADATA_LEN, MAX_PLAYER_LEN, MediaCommand, MediaCommandKind, MediaPlayer, PlaybackState,
 };
 use tokio::sync::mpsc;
+use tokio::sync::mpsc::error::TrySendError;
 use zbus::fdo::{DBusProxy, PropertiesProxy};
 use zbus::message::Type;
 use zbus::names::{BusName, InterfaceName};
@@ -22,6 +24,8 @@ const PATH: &str = "/org/mpris/MediaPlayer2";
 const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
 /// Players reported to phones; more are left out.
 const MAX_PLAYERS: usize = 8;
+/// A running player answers at once; a stopped or hung one would hold up every other.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// What the daemon asks of the desktop's players.
 #[derive(Clone)]
@@ -205,11 +209,20 @@ pub fn channel() -> (DesktopMediaHandle, mpsc::Receiver<Request>) {
 }
 
 impl DesktopMediaHandle {
-    pub async fn request(&self, request: Request) {
-        if self.0.send(request).await.is_err() {
-            log::debug!("desktop media stopped");
+    /// Never waits: the hub calls it, and the players' task may itself be waiting for the hub.
+    pub fn request(&self, request: Request) {
+        match self.0.try_send(request) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) => log::warn!("the desktop's players are behind; dropped a request"),
+            Err(TrySendError::Closed(_)) => log::debug!("desktop media stopped"),
         }
     }
+}
+
+/// What a player answers, or an error once [`ANSWER_TIMEOUT`] passed.
+async fn answer<T>(call: impl Future<Output = anyhow::Result<T>>) -> anyhow::Result<T> {
+    let answered = tokio::time::timeout(ANSWER_TIMEOUT, call).await;
+    answered.unwrap_or_else(|_| Err(anyhow::anyhow!("no answer in {ANSWER_TIMEOUT:?}")))
 }
 
 struct DesktopMedia {
@@ -217,6 +230,8 @@ struct DesktopMedia {
     hub: HubHandle,
     /// By bus name.
     players: HashMap<String, Watched>,
+    /// Bus names whose last read failed, with their owners: the next signal from one reads it again.
+    unread: HashMap<String, String>,
     paused_for_call: Vec<String>,
 }
 
@@ -239,7 +254,13 @@ pub async fn run(bus: zbus::Connection, hub: HubHandle, mut requests: mpsc::Rece
     let mut owners = MessageStream::for_match_rule(owners_rule, &bus, None).await?;
     let mut changes = MessageStream::for_match_rule(changes_rule, &bus, None).await?;
     let mut seeks = MessageStream::for_match_rule(seeks_rule, &bus, None).await?;
-    let mut media = DesktopMedia { bus: bus.clone(), hub, players: HashMap::new(), paused_for_call: Vec::new() };
+    let mut media = DesktopMedia {
+        bus: bus.clone(),
+        hub,
+        players: HashMap::new(),
+        unread: HashMap::new(),
+        paused_for_call: Vec::new(),
+    };
     for name in DBusProxy::new(&bus).await?.list_names().await? {
         media.appeared(name.as_str()).await;
     }
@@ -271,6 +292,7 @@ impl DesktopMedia {
     }
 
     async fn gone(&mut self, name: &str) {
+        self.unread.remove(name);
         if let Some(watched) = self.players.remove(name) {
             self.hub.desktop_player_gone(watched.player.player).await;
         }
@@ -279,16 +301,21 @@ impl DesktopMedia {
     async fn signalled(&mut self, message: &zbus::Message) {
         let header = message.header();
         let Some(sender) = header.sender() else { return };
-        let name =
-            self.players.iter().find(|(_, watched)| watched.owner == sender.as_str()).map(|(name, _)| name.clone());
+        let read = self.players.iter().map(|(name, watched)| (name, &watched.owner));
+        let name = read.chain(&self.unread).find(|(_, owner)| *owner == sender.as_str()).map(|(name, _)| name.clone());
         if let Some(name) = name {
-            self.refresh(&name).await;
+            self.appeared(&name).await;
         }
     }
 
     async fn refresh(&mut self, name: &str) {
-        match self.read(name).await {
+        let owner = match self.owner(name).await {
+            Ok(owner) => owner,
+            Err(error) => return log::debug!("{name}: {error}"),
+        };
+        match answer(self.read(name, owner.clone())).await {
             Ok(watched) => {
+                self.unread.remove(name);
                 let changed = self.players.get(name).is_none_or(|old| old.player != watched.player);
                 let player = watched.player.clone();
                 self.players.insert(name.to_owned(), watched);
@@ -296,13 +323,20 @@ impl DesktopMedia {
                     self.hub.desktop_player(player).await;
                 }
             }
-            Err(error) => log::debug!("{name}: {error}"),
+            Err(error) => {
+                log::debug!("{name}: {error}");
+                self.unread.insert(name.to_owned(), owner);
+            }
         }
     }
 
-    async fn read(&self, name: &str) -> anyhow::Result<Watched> {
+    /// The unique name behind `name`, which the bus itself answers.
+    async fn owner(&self, name: &str) -> anyhow::Result<String> {
+        Ok(DBusProxy::new(&self.bus).await?.get_name_owner(BusName::try_from(name)?).await?.to_string())
+    }
+
+    async fn read(&self, name: &str, owner: String) -> anyhow::Result<Watched> {
         let bus_name = BusName::try_from(name)?;
-        let owner = DBusProxy::new(&self.bus).await?.get_name_owner(bus_name.clone()).await?.to_string();
         let properties = PropertiesProxy::builder(&self.bus).destination(bus_name).path(PATH).build().await?;
         let identity = properties
             .get(InterfaceName::from_static_str_unchecked("org.mpris.MediaPlayer2"), "Identity")
@@ -375,10 +409,11 @@ impl DesktopMedia {
     where
         B: serde::Serialize + zbus::zvariant::DynamicType,
     {
-        let result = async {
+        let result = answer(async {
             let proxy = Proxy::new(&self.bus, name.to_owned(), PATH, PLAYER).await?;
-            proxy.call_method(method, body).await
-        };
+            proxy.call_method(method, body).await?;
+            Ok(())
+        });
         if let Err(error) = result.await {
             log::info!("{name}: {method}: {error}");
         }
@@ -386,18 +421,18 @@ impl DesktopMedia {
 
     /// The player's position now, in microseconds.
     async fn position(&self, name: &str) -> Option<i64> {
-        let result = async {
+        let result = answer(async {
             let proxy = Proxy::new(&self.bus, name.to_owned(), PATH, PLAYER).await?;
-            proxy.get_property::<i64>("Position").await
-        };
+            Ok(proxy.get_property::<i64>("Position").await?)
+        });
         result.await.inspect_err(|error| log::info!("{name}: reading Position: {error}")).ok()
     }
 
     async fn set_volume(&self, name: &str, volume: f64) {
-        let result = async {
+        let result = answer(async {
             let proxy = Proxy::new(&self.bus, name.to_owned(), PATH, PLAYER).await?;
-            proxy.set_property("Volume", volume).await.map_err(zbus::Error::from)
-        };
+            Ok(proxy.set_property("Volume", volume).await?)
+        });
         if let Err(error) = result.await {
             log::info!("{name}: setting Volume: {error}");
         }
@@ -501,4 +536,74 @@ pub(crate) fn truncate(text: &str, max: usize) -> String {
         end -= 1;
     }
     text[..end].to_owned()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+
+    use zbus::connection::Builder;
+
+    use super::*;
+    use crate::hub::testing::Rig;
+
+    /// A playing player whose `Pause` reports the call, or never returns.
+    struct Player {
+        hangs: bool,
+        paused: mpsc::UnboundedSender<()>,
+    }
+
+    #[zbus::interface(name = "org.mpris.MediaPlayer2.Player")]
+    impl Player {
+        async fn pause(&self) {
+            if self.hangs {
+                std::future::pending::<()>().await;
+            }
+            let _ = self.paused.send(());
+        }
+
+        #[zbus(property)]
+        #[expect(clippy::unused_self, reason = "a D-Bus property reads through self")]
+        fn playback_status(&self) -> String {
+            "Playing".to_owned()
+        }
+    }
+
+    #[tokio::test]
+    #[expect(clippy::expect_used, reason = "a failed step fails the test")]
+    async fn a_player_that_never_answers_does_not_hold_up_the_others() {
+        let mut daemon = Command::new("dbus-daemon")
+            .args(["--session", "--nofork", "--print-address"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("dbus-daemon");
+        let mut address = String::new();
+        BufReader::new(daemon.stdout.take().expect("stdout")).read_line(&mut address).expect("address");
+        let address = address.trim().to_owned();
+
+        let (paused, mut heard) = mpsc::unbounded_channel();
+        let mut served = Vec::new();
+        for (name, hangs) in [("hung", true), ("good", false)] {
+            let player = Player { hangs, paused: paused.clone() };
+            let builder = Builder::address(address.as_str()).name(format!("{PREFIX}{name}")).serve_at(PATH, player);
+            served.push(builder.build().await.expect("player"));
+        }
+        let rig = Rig::new("desktop-media");
+        let hub = rig.handle();
+        let bus = Builder::address(address.as_str()).build().await.expect("bus");
+        let mut media =
+            DesktopMedia { bus, hub, players: HashMap::new(), unread: HashMap::new(), paused_for_call: Vec::new() };
+        media.appeared("org.mpris.MediaPlayer2.hung").await;
+        media.appeared("org.mpris.MediaPlayer2.good").await;
+        let read = media.players.len();
+        let handled = tokio::time::timeout(5 * ANSWER_TIMEOUT, media.handle(Request::PauseAll)).await;
+        let paused = heard.try_recv();
+        drop(daemon.kill());
+        drop(daemon.wait());
+
+        assert_eq!(read, 2);
+        assert!(handled.is_ok(), "one player held up the other");
+        assert!(paused.is_ok(), "the running player was not paused");
+    }
 }
