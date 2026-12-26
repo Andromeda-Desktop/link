@@ -72,18 +72,24 @@ impl Hub {
         true
     }
 
-    pub(super) fn release_window(&mut self, id: u64) {
-        if let Some(window) = self.window.as_mut().filter(|window| window.id == id) {
-            window.taken = false;
+    /// Lets one phone's code guess use up window `id`; until its guess arrives a connection holds nothing, so one that
+    /// never guesses keeps no other phone out.
+    pub(super) fn claim_window(&mut self, id: u64) -> Result<(), CloseCode> {
+        match self.window.as_mut().filter(|window| window.id == id) {
+            Some(window) if window.taken => Err(CloseCode::Busy),
+            Some(window) => {
+                window.taken = true;
+                Ok(())
+            }
+            None => Err(CloseCode::NotPaired),
         }
     }
 
     pub(super) fn admit(&mut self, spki: &Spki) -> Admission {
         let id = spki.device_id();
-        if let Some(index) = self.store.revoked.iter().position(|revoked| *revoked == id) {
-            self.store.revoked.remove(index);
-            self.save();
-            return Admission::Reject(CloseCode::Unpaired);
+        if self.store.revoked.contains(&id) {
+            // It may be here to pair again, which only its hello says; any other session of it ends in `connected`.
+            return if self.window.is_some() { Admission::Session } else { Admission::Reject(self.refusal(&id)) };
         }
         if self.store.peer(&id).is_some_and(|peer| peer.paused) {
             return Admission::Reject(CloseCode::Paused);
@@ -91,7 +97,17 @@ impl Hub {
         if self.store.peer(&id).is_some() {
             return Admission::Session;
         }
-        self.take_window(&id)
+        self.offer_window(&id)
+    }
+
+    /// Why an unknown phone gets no session: one that was unpaired here while it was away is told so, once.
+    pub(super) fn refusal(&mut self, id: &DeviceId) -> CloseCode {
+        let Some(index) = self.store.revoked.iter().position(|revoked| revoked == id) else {
+            return CloseCode::NotPaired;
+        };
+        self.store.revoked.remove(index);
+        self.save();
+        CloseCode::Unpaired
     }
 
     /// A known phone that forgot this desktop and pairs again: the open window admits it as a new pairing.
@@ -100,32 +116,35 @@ impl Hub {
         if self.store.peer(&id).is_some_and(|peer| peer.paused) {
             return Admission::Reject(CloseCode::Paused);
         }
-        self.take_window(&id)
+        self.offer_window(&id)
     }
 
-    fn take_window(&mut self, id: &DeviceId) -> Admission {
-        match &mut self.window {
+    fn offer_window(&self, id: &DeviceId) -> Admission {
+        match &self.window {
             Some(window) if window.taken => Admission::Reject(CloseCode::Busy),
             Some(window) => {
                 log::info!("{id}: pairing attempt on window {}", window.id);
-                window.taken = true;
                 Admission::Pair(Attempt { secrets: window.secrets.clone(), window: window.id })
             }
             None => Admission::Reject(CloseCode::NotPaired),
         }
     }
 
-    pub(super) async fn paired(&mut self, spki: &Spki, name: String, window: u64) {
+    /// Stores the phone that proved `window`'s code; false when the user cancelled the window or it ran out or was
+    /// replaced meanwhile, so nothing was stored.
+    pub(super) async fn paired(&mut self, spki: &Spki, name: String, window: u64) -> bool {
+        if self.window.as_ref().is_none_or(|open| open.id != window) {
+            log::info!("{}: the pairing window closed before it finished", spki.device_id());
+            return false;
+        }
         let mut peer = Peer::new(spki, name.clone());
         peer.touch();
         let id = peer.id.clone();
         self.store.upsert(peer);
         self.save();
         log::info!("paired {id} ({name:?})");
-        if self.close_window_if(window) {
-            self.emit(Event::PairingFinished { id, name }).await;
-        } else {
-            self.refresh();
-        }
+        self.close_window();
+        self.emit(Event::PairingFinished { id, name }).await;
+        true
     }
 }

@@ -72,17 +72,18 @@ impl HubHandle {
         self.request(|reply| Command::Readmit { spki, reply }).await.unwrap_or(Admission::Reject(CloseCode::Busy))
     }
 
-    pub async fn paired(&self, spki: Spki, name: String, window: u64) {
-        self.tell(Command::Paired { spki, name, window }).await;
+    /// Stores a phone that proved the code of `window`; false when that window is no longer open.
+    pub async fn paired(&self, spki: Spki, name: String, window: u64) -> bool {
+        self.request(|reply| Command::Paired { spki, name, window, reply }).await.unwrap_or(false)
     }
 
     pub async fn pairing_failed(&self, reason: String, window: u64) {
         self.tell(Command::PairingFailed { reason, window }).await;
     }
 
-    /// Frees window `window` for the next attempt: the last one failed before it could guess the code.
-    pub async fn release_window(&self, window: u64) {
-        self.tell(Command::ReleaseWindow { window }).await;
+    /// Takes `window` for one code guess, or says why the phone is refused.
+    pub async fn claim_window(&self, window: u64) -> Result<(), CloseCode> {
+        self.request(|reply| Command::ClaimWindow { window, reply }).await.unwrap_or(Err(CloseCode::Busy))
     }
 
     pub async fn connected(&self, id: DeviceId, hello: Hello, session: SessionHandle) {
