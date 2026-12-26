@@ -292,7 +292,7 @@ mod tests {
         hub.serve_remote(id.clone(), first).await.expect("serving remote control");
         assert!(hub.remotes.running(&id));
         assert!(remote_control(&hub, &id), "DeviceInfo shows the phone in remote control");
-        assert!(stopped(&mut events).is_empty());
+        assert_eq!(stopped(&mut events), Vec::new());
 
         hub.stop_remote(&id, "stopped on the desktop").await;
         assert!(!hub.remotes.running(&id));
