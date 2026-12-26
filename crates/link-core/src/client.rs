@@ -491,7 +491,10 @@ impl ClientActor {
                 self.slot_event(slot::Event::IdleChanged).await;
             }
             Command::Appeared { address } => self.appeared(&address),
-            Command::Forget { id, reply } => drop(reply.send(self.forget(&id))),
+            Command::Forget { id, reply } => {
+                let forgotten = self.forget(&id).await;
+                drop(reply.send(forgotten));
+            }
             Command::Desktops { reply } => drop(reply.send(self.desktops())),
             Command::SetStatus { status } => {
                 let before = self.status.map(|status| status.network);
@@ -558,16 +561,13 @@ impl ClientActor {
         }
     }
 
-    fn forget(&mut self, id: &DeviceId) -> Result<(), Error> {
+    async fn forget(&mut self, id: &DeviceId) -> Result<(), Error> {
         self.outbox.forget(id.clone());
         self.retries.remove(id);
-        self.controlled_by.remove(id);
-        self.status_to.remove(id);
         self.standby.remove(id);
-        self.relayed.remove(id);
-        self.sharing_asks.retain(|(peer, _)| peer != id);
         if let Some(handle) = self.sessions.remove(id) {
             handle.close(CloseCode::Done);
+            self.session_over(id, "unpaired".to_owned()).await;
         }
         self.phone.forget(id)
     }
@@ -1552,6 +1552,22 @@ mod tests {
         .await;
         actor.sessions.insert(id.clone(), phone_s);
         (actor, id, desk_s, desk_events, events)
+    }
+
+    /// Unpairing a connected desktop ends what ran over its session as a lost session does: the hotspot serving it
+    /// stops, and the app hears of the end.
+    #[tokio::test]
+    async fn unpairing_ends_the_session_and_the_hotspot_under_it() {
+        let dir = std::env::temp_dir().join(format!("link-client-unpair-{}", std::process::id()));
+        let (mut actor, id, _desk, _desk_events, mut events) = with_session(&dir).await;
+        actor.set_mirroring(&id, true);
+        actor.on_hotspot.insert(id.clone());
+        actor.slot = Slot::Up { peer: id.clone(), kind: Kind::Hotspot, idle_at: None };
+        assert!(actor.forget(&id).await.is_ok());
+        assert_eq!(actor.slot, Slot::Idle, "the hotspot stayed up");
+        assert!(!actor.is_busy(&id) && actor.on_hotspot.is_empty());
+        assert!(matches!(events.try_recv(), Ok(ClientEvent::Disconnected { id: from, .. }) if from == id));
+        drop(std::fs::remove_dir_all(&dir));
     }
 
     /// With the app away, a finished transfer closes the session unless the phone still mirrors over it.
