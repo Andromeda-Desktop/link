@@ -791,7 +791,16 @@ namespace linkapp {
     if (&window == m_window) releaseWindow();
   }
 
+  void LinkApp::windowSurfaceLost(AppWindow& window) {
+    if (&window == m_window) releaseSurface();
+  }
+
   void LinkApp::releaseWindow() {
+    releaseSurface();
+    m_window = nullptr;
+  }
+
+  void LinkApp::releaseSurface() {
     forgetSceneNodes();
     m_searchInput = nullptr;
     m_dropSurface = nullptr;
@@ -803,7 +812,9 @@ namespace linkapp {
     }
     m_mirrorRetired.clear();
     m_sky.reset();
-    m_window = nullptr;
+    // The window cancelled its animations: a fade they left halfway ends here.
+    m_bandFadeAnim = 0;
+    m_bandFade = 1.0F;
   }
 
   void LinkApp::forgetSceneNodes() {
@@ -816,6 +827,7 @@ namespace linkapp {
     m_feedList = {};
     m_conversationList = nullptr;
     m_pageSearchInput = nullptr;
+    m_commandDrag = {};
   }
 
   LinkApp::DropCue LinkApp::dropCueHere() const {

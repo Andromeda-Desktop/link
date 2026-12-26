@@ -273,6 +273,7 @@ namespace linkapp {
   protected:
     AppWindow& createWindow() override;
     void windowClosed(AppWindow& window) override;
+    void windowSurfaceLost(AppWindow& window) override;
     // "page" with a page name ("messages") shows that page.
     void action(const std::string& name, const std::vector<std::string>& parameter, const std::string& activationToken) override;
 
@@ -288,6 +289,8 @@ namespace linkapp {
     void forgetSceneNodes();
     // Drops what the closed window's scene, surface and renderer held; the window object itself is still alive.
     void releaseWindow();
+    // The same for a window that opens again after a compositor restart: m_window stays.
+    void releaseSurface();
     // The shown page's own content, inside the sheet.
     [[nodiscard]] std::unique_ptr<Node> pageBody(Renderer& renderer, float width, float height);
     std::unique_ptr<Node> waiting(Renderer& renderer, float width, float height);
