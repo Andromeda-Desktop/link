@@ -499,10 +499,12 @@ impl TransferActor {
         }
     }
 
+    /// Either side may end a transfer while the other's message about it is on its way, so one about a transfer this
+    /// side does not hold with `peer` is dropped; one a held transfer does not allow is an error.
     async fn on_control(&mut self, peer: &DeviceId, message: Message) -> Result<(), Error> {
         match message {
             Message::Offer(offer) => self.on_offer(peer, offer).await,
-            Message::OfferReply(reply) => self.on_reply(peer, &reply),
+            Message::OfferReply(reply) => self.on_reply(peer, &reply).await,
             Message::Resume(resume) => {
                 self.on_resume(peer, resume.transfer).await;
                 Ok(())
@@ -659,9 +661,14 @@ impl TransferActor {
         self.send_to(peer, Message::ResumeAt(at)).await;
     }
 
-    fn on_reply(&mut self, peer: &DeviceId, reply: &OfferReply) -> Result<(), Error> {
+    async fn on_reply(&mut self, peer: &DeviceId, reply: &OfferReply) -> Result<(), Error> {
         let Some(out) = self.outgoing.get_mut(&reply.transfer).filter(|out| out.peer == *peer) else {
-            return Err(Error::Unexpected("offer-reply"));
+            log::info!("{peer}: offer-reply for transfer {}, which is over", reply.transfer);
+            // An offer that ran out of time here ended without a word, and its receiver now waits for the files.
+            if reply.accepted {
+                self.send_to(peer, Message::Cancel(TransferRef { transfer: reply.transfer })).await;
+            }
+            return Ok(());
         };
         let state = out.state.as_mut().ok_or(Error::Unexpected("offer-reply"))?;
         if let Some(reason) = state.on_reply(reply)? {
@@ -678,7 +685,8 @@ impl TransferActor {
 
     fn on_resume_at(&mut self, peer: &DeviceId, at: &ResumeAt) -> Result<(), Error> {
         let Some(out) = self.outgoing.get_mut(&at.transfer).filter(|out| out.peer == *peer) else {
-            return Err(Error::Unexpected("resume-at"));
+            log::info!("{peer}: resume-at for transfer {}, which is over", at.transfer);
+            return Ok(());
         };
         let state = out.state.as_mut().ok_or(Error::Unexpected("resume-at"))?;
         out.queue = state.on_resume_at(at)?.into();
@@ -691,7 +699,8 @@ impl TransferActor {
 
     fn on_file_done(&mut self, peer: &DeviceId, done: &FileDone) -> Result<(), Error> {
         let Some(out) = self.outgoing.get_mut(&done.transfer).filter(|out| out.peer == *peer) else {
-            return Err(Error::Unexpected("file-done"));
+            log::info!("{peer}: file-done for transfer {}, which is over", done.transfer);
+            return Ok(());
         };
         let state = out.state.as_mut().ok_or(Error::Unexpected("file-done"))?;
         let outcome = state.on_file_done(done)?;
@@ -709,17 +718,17 @@ impl TransferActor {
 
     /// A file's digest, after its last byte; the file is checked now if its bytes all arrived, else when they do.
     async fn on_file_hash(&mut self, peer: &DeviceId, hash: FileHash) -> Result<(), Error> {
-        let unexpected = Error::Unexpected("file-hash");
         let Some(incoming) = self.incoming.get_mut(&hash.transfer).filter(|incoming| incoming.record.peer == *peer)
         else {
-            return Err(unexpected);
+            log::info!("{peer}: file-hash for transfer {}, which is over", hash.transfer);
+            return Ok(());
         };
         let record = incoming.record.file_mut(hash.file).ok_or(Error::Unexpected("file-hash"))?;
         if record.done.is_some() || record.sha256 == hash.sha256 {
             return Ok(());
         }
         if !record.sha256.is_empty() {
-            return Err(unexpected);
+            return Err(Error::Unexpected("file-hash"));
         }
         record.sha256 = hash.sha256;
         let digest = incoming.unverified.remove(&hash.file);
@@ -1422,6 +1431,72 @@ async fn sleep_until(deadline: Option<Instant>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[expect(clippy::expect_used, reason = "a failed step fails the test")]
+    fn actor(dir: &std::path::Path) -> (TransferActor, mpsc::UnboundedReceiver<TransferEvent>) {
+        std::fs::create_dir_all(dir).expect("dir");
+        let (_handle, actor, events) = transfers(Inbox::new(dir.to_owned(), dir).expect("inbox"));
+        (actor, events)
+    }
+
+    #[expect(clippy::expect_used, reason = "a failed step fails the test")]
+    fn device() -> DeviceId {
+        crate::identity::Identity::generate().expect("key").device_id()
+    }
+
+    fn offer(id: TransferId, files: u64) -> Offer {
+        let file = |id| FileMeta { id, name: format!("f{id}"), size: 3, mime: String::new(), sha256: Vec::new() };
+        Offer { transfer: id, files: (0..files).map(file).collect() }
+    }
+
+    /// An outgoing transfer of `files` files, which `peer` has accepted.
+    fn sending(peer: &DeviceId, id: TransferId, files: u64) -> Out {
+        let offer = offer(id, files);
+        let mut state = Outgoing::new(&offer);
+        assert_eq!(state.on_reply(&OfferReply { transfer: id, accepted: true, reason: None }), Ok(None));
+        Out {
+            peer: peer.clone(),
+            sources: HashMap::new(),
+            offer: Some(offer),
+            state: Some(state),
+            deadline: None,
+            created: Instant::now(),
+            queue: VecDeque::new(),
+            running: HashMap::new(),
+            sent: HashMap::new(),
+            last_progress: None,
+            late_hash: false,
+        }
+    }
+
+    /// What the peer sent about a transfer before it learnt that this side ended it is dropped, since an error closes
+    /// the session and everything else on it; a message a running transfer does not allow still is one.
+    #[tokio::test]
+    async fn messages_about_an_ended_transfer_are_dropped() {
+        let dir = std::env::temp_dir().join(format!("link-transfer-late-{}", std::process::id()));
+        let (mut actor, _events) = actor(&dir);
+        let (peer, other, id) = (device(), device(), TransferId([1; 16]));
+        let done = |file| Message::FileDone(FileDone { transfer: id, file, ok: true });
+        let late = [
+            done(0),
+            Message::OfferReply(OfferReply { transfer: id, accepted: true, reason: None }),
+            Message::OfferReply(declined(id)),
+            Message::ResumeAt(ResumeAt { transfer: id, offsets: Vec::new() }),
+            Message::FileHash(FileHash { transfer: id, file: 0, sha256: vec![0; 32] }),
+        ];
+        actor.outgoing.insert(id, sending(&peer, id, 2));
+        for message in late.clone() {
+            let kind = message.kind();
+            assert!(actor.on_control(&other, message).await.is_ok(), "{kind} about another device's transfer");
+        }
+        assert!(actor.on_control(&peer, done(7)).await.is_err(), "a result for a file the transfer lacks");
+        assert!(actor.cancel(id, true).await);
+        for message in late {
+            let kind = message.kind();
+            assert!(actor.on_control(&peer, message).await.is_ok(), "{kind} after the cancel");
+        }
+        drop(std::fs::remove_dir_all(&dir));
+    }
 
     /// A file send that ends with the connection keeps the accepted transfer for the reconnect's resume; any other
     /// failure ends the transfer as failed, so it never stays accepted with an unfinished file on a live session.
