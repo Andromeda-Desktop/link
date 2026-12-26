@@ -240,6 +240,18 @@ impl LinkClient {
         let joined = self.runtime.spawn(work).await.map_err(|_| stopped())?;
         Ok(joined?)
     }
+
+    /// [`Self::run`] for `work` that stops when the app cancels the call.
+    pub(super) async fn run_while_wanted<T: Send + 'static>(
+        &self,
+        work: impl Future<Output = Result<T, link_core::Error>> + Send + 'static,
+    ) -> Result<T, LinkError> {
+        // Dropping the set aborts its task.
+        let mut task = tokio::task::JoinSet::new();
+        task.spawn_on(work, self.runtime.handle());
+        let joined = task.join_next().await.ok_or_else(stopped)?.map_err(|_| stopped())?;
+        Ok(joined?)
+    }
 }
 
 impl From<client::DesktopLink> for DesktopLink {
