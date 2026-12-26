@@ -38,6 +38,9 @@ pub use clip::{ClipBytes, ClipPeer, LocalClip};
 pub const CONSENT_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long an unfinished transfer is kept for a resume.
 pub const KEEP: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long after its session is lost a peer with an open transfer still counts as busy, so a phone redials it in the
+/// background. The transfer itself is kept for [`KEEP`] and resumes in whatever session comes next.
+const REDIAL_FOR: Duration = Duration::from_secs(10 * 60);
 /// How long a sender has to resume an accepted transfer once its new session starts. It asks at the start of the
 /// session, so one that stays silent lost the transfer, as when its process restarted: only the receiver keeps
 /// transfers on disk.
@@ -80,7 +83,8 @@ pub enum TransferEvent {
     Progress { id: TransferId, bytes: u64, total: u64 },
     /// `files` holds what an incoming transfer published.
     Finished { id: TransferId, peer: DeviceId, incoming: bool, status: Status, files: Vec<ReceivedFile> },
-    /// Whether any transfer with `peer` is open; a phone keeps its session alive while one is.
+    /// Whether any transfer with `peer` is open, on a session or shortly after losing one; a phone keeps its session
+    /// alive, or redials it, meanwhile.
     Busy { peer: DeviceId, busy: bool },
     /// A peer's clipboard changed; pull it with [`TransferHandle::pull_clip`]. `text` is inline, set at once.
     ClipOffered { from: DeviceId, id: u64, mimes: Vec<String>, size: u64, text: Option<String> },
@@ -226,6 +230,8 @@ pub struct TransferActor {
     ticks: mpsc::Receiver<Tick>,
     next_seq: u64,
     busy: HashSet<DeviceId>,
+    /// Busy peers whose session was lost, and when they stop counting as busy.
+    away: HashMap<DeviceId, Instant>,
     clips: Clips,
     /// Each peer's latest mirror, which takes its later video streams.
     mirrors: HashMap<(DeviceId, crate::mirror::VideoKind), crate::mirror::MirrorParts>,
@@ -249,6 +255,7 @@ pub fn transfers(inbox: Inbox) -> (TransferHandle, TransferActor, mpsc::Unbounde
         ticks,
         next_seq: 0,
         busy: HashSet::new(),
+        away: HashMap::new(),
         clips: Clips::default(),
         mirrors: HashMap::new(),
     };
@@ -460,8 +467,10 @@ impl TransferActor {
     }
 
     async fn attach(&mut self, peer: DeviceId, session: SessionHandle) {
-        self.sessions.insert(peer.clone(), session);
         self.expire();
+        self.sessions.insert(peer.clone(), session);
+        self.away.remove(&peer);
+        self.update_busy(&peer);
         for incoming in self.incoming.values_mut().filter(|incoming| incoming.record.peer == peer) {
             incoming.resume_by = incoming.state.is_accepted().then(|| Instant::now() + RESUME_TIMEOUT);
         }
@@ -486,6 +495,7 @@ impl TransferActor {
             return;
         }
         self.sessions.remove(peer);
+        self.away.insert(peer.clone(), Instant::now() + REDIAL_FOR);
         self.mirrors.retain(|(id, _), _| id != peer);
         for incoming in self.incoming.values_mut().filter(|incoming| incoming.record.peer == *peer) {
             incoming.resume_by = None;
@@ -509,6 +519,9 @@ impl TransferActor {
             .collect();
         for id in pending {
             self.finish_incoming(id, Status::Cancelled);
+        }
+        if !self.busy.contains(peer) {
+            self.away.remove(peer);
         }
     }
 
@@ -1109,11 +1122,12 @@ impl TransferActor {
     fn next_deadline(&self) -> Option<Instant> {
         let incoming = self.incoming.values().flat_map(|incoming| [incoming.deadline, incoming.resume_by]).flatten();
         let outgoing = self.outgoing.values().filter_map(|out| out.deadline);
-        incoming.chain(outgoing).chain(self.clips.next_deadline()).min()
+        let away = self.away.values().copied();
+        incoming.chain(outgoing).chain(away).chain(self.next_expiry()).chain(self.clips.next_deadline()).min()
     }
 
     /// Unanswered offers: the receiver declines them, the sender gives up. Accepted transfers whose sender did not
-    /// resume them end on both sides.
+    /// resume them end on both sides, and those no session came back for expire.
     async fn deadlines(&mut self) {
         self.clip_deadlines();
         let now = Instant::now();
@@ -1145,18 +1159,43 @@ impl TransferActor {
         for id in unanswered {
             self.finish_outgoing(id, Status::Failed);
         }
+        let given_up: Vec<DeviceId> =
+            self.away.iter().filter(|(_, until)| **until <= now).map(|(peer, _)| peer.clone()).collect();
+        for peer in given_up {
+            log::info!("{peer}: not back for its transfer; no longer waiting for it");
+            self.away.remove(&peer);
+            self.update_busy(&peer);
+        }
+        self.expire();
     }
 
-    /// Drops transfers older than [`KEEP`].
+    /// When the next transfer without a session is older than [`KEEP`].
+    fn next_expiry(&self) -> Option<Instant> {
+        let out = self.outgoing.values().filter(|out| !self.sessions.contains_key(&out.peer));
+        let incoming = self.incoming.values().filter(|incoming| !self.sessions.contains_key(&incoming.record.peer));
+        let left = incoming.map(|incoming| Instant::now() + kept_for(&incoming.record));
+        out.map(|out| out.created + KEEP).chain(left).min()
+    }
+
+    /// Drops transfers older than [`KEEP`] whose peer has no session.
     fn expire(&mut self) {
-        let old_out: Vec<TransferId> =
-            self.outgoing.iter().filter(|(_, out)| out.created.elapsed() > KEEP).map(|(id, _)| *id).collect();
+        let old_out: Vec<TransferId> = self
+            .outgoing
+            .iter()
+            .filter(|(_, out)| !self.sessions.contains_key(&out.peer) && out.created.elapsed() >= KEEP)
+            .map(|(id, _)| *id)
+            .collect();
         for id in old_out {
             self.finish_outgoing(id, Status::Failed);
         }
-        let cutoff = inbox::now().saturating_sub(KEEP.as_secs());
-        let old_in: Vec<TransferId> =
-            self.incoming.iter().filter(|(_, incoming)| incoming.record.created < cutoff).map(|(id, _)| *id).collect();
+        let old_in: Vec<TransferId> = self
+            .incoming
+            .iter()
+            .filter(|(_, incoming)| {
+                !self.sessions.contains_key(&incoming.record.peer) && kept_for(&incoming.record).is_zero()
+            })
+            .map(|(id, _)| *id)
+            .collect();
         for id in old_in {
             self.finish_incoming(id, Status::Failed);
         }
@@ -1209,8 +1248,9 @@ impl TransferActor {
     }
 
     fn update_busy(&mut self, peer: &DeviceId) {
-        let busy = self.outgoing.values().any(|out| out.peer == *peer)
+        let open = self.outgoing.values().any(|out| out.peer == *peer)
             || self.incoming.values().any(|incoming| incoming.record.peer == *peer);
+        let busy = open && (self.sessions.contains_key(peer) || self.away.contains_key(peer));
         let changed = if busy { self.busy.insert(peer.clone()) } else { self.busy.remove(peer) };
         if changed {
             self.emit(TransferEvent::Busy { peer: peer.clone(), busy });
@@ -1438,6 +1478,11 @@ fn frame_len(message: &Message) -> usize {
     Envelope::new(0, message.clone()).to_cbor().len()
 }
 
+/// How much longer an incoming transfer is kept; at most [`KEEP`], also when the clock was set back since.
+fn kept_for(record: &Record) -> Duration {
+    Duration::from_secs(record.created.saturating_add(KEEP.as_secs()).saturating_sub(inbox::now())).min(KEEP)
+}
+
 fn declined(id: TransferId) -> OfferReply {
     OfferReply { transfer: id, accepted: false, reason: Some(RefuseReason::Declined) }
 }
@@ -1557,6 +1602,54 @@ mod tests {
             }
         }
         assert_eq!(ended, [(lost, Status::Failed)]);
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    /// A peer that lost its session with a transfer open counts as busy for a while, then no more; the transfer waits
+    /// on, counts again in the next session, and expires on its own when none comes.
+    #[tokio::test]
+    async fn a_transfer_without_a_session_stops_counting_as_busy_and_expires() {
+        let dir = std::env::temp_dir().join(format!("link-transfer-away-{}", std::process::id()));
+        let (mut actor, mut events) = actor(&dir);
+        let (peer, id) = (device(), TransferId([1; 16]));
+        let mut busy_or_ended = || {
+            let mut out = Vec::new();
+            while let Ok(event) = events.try_recv() {
+                match event {
+                    TransferEvent::Busy { busy, .. } => out.push(if busy { "busy" } else { "idle" }),
+                    TransferEvent::Finished { status, .. } => out.push(status.as_str()),
+                    _ => {}
+                }
+            }
+            out
+        };
+        let (first, second) = (mute_session(&peer).await, mute_session(&peer).await);
+        tokio::time::pause();
+        actor.outgoing.insert(id, sending(&peer, id, 1));
+        for session in [first, second] {
+            let stable_id = session.stable_id();
+            actor.attach(peer.clone(), session).await;
+            assert_eq!(busy_or_ended(), ["busy"], "in a session");
+            actor.detach(&peer, stable_id);
+            assert!(busy_or_ended().is_empty(), "not redialled after losing the session");
+            assert_eq!(actor.next_deadline(), Some(Instant::now() + REDIAL_FOR));
+            tokio::time::advance(REDIAL_FOR).await;
+            actor.deadlines().await;
+            assert_eq!(busy_or_ended(), ["idle"], "after {REDIAL_FOR:?} without a session");
+        }
+        assert!(actor.outgoing.contains_key(&id), "a transfer the next session could resume is gone");
+        let expiry = actor.next_deadline();
+        assert!(expiry.is_some_and(|at| at > Instant::now()), "{expiry:?}");
+        tokio::time::advance(KEEP).await;
+        actor.deadlines().await;
+        assert_eq!(busy_or_ended(), ["failed"], "after {KEEP:?}");
+        assert_eq!(actor.next_deadline(), None);
+        let mut old = receiving(&peer, id, 1);
+        old.record.created -= KEEP.as_secs();
+        actor.incoming.insert(id, old);
+        assert!(actor.next_deadline().is_some_and(|at| at <= Instant::now()));
+        actor.deadlines().await;
+        assert!(actor.incoming.is_empty(), "an incoming transfer outlived {KEEP:?}");
         drop(std::fs::remove_dir_all(&dir));
     }
 
