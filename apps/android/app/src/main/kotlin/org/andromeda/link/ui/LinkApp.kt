@@ -324,7 +324,7 @@ fun LinkApp(
                     Screen.Remote, Screen.Presenter ->
                         desktopId?.let { id ->
                             RemoteScreen(
-                                viewModel(key = "remote-$id") { RemoteViewModel(container.repository, id) },
+                                viewModel(key = "remote-$id") { RemoteViewModel(container.repository, container.presenting, id) },
                                 start = if (current == Screen.Remote) RemoteMode.Pad else RemoteMode.Present,
                                 onBack = { screen = remoteFrom },
                                 onScreen = {
@@ -337,7 +337,7 @@ fun LinkApp(
                         desktopId?.let { id ->
                             ViewerScreen(
                                 viewModel(key = "viewer-$id") { ViewerViewModel(container.repository, id) },
-                                viewModel(key = "remote-$id") { RemoteViewModel(container.repository, id) },
+                                viewModel(key = "remote-$id") { RemoteViewModel(container.repository, container.presenting, id) },
                                 onBack = { screen = viewerFrom },
                             )
                         }
