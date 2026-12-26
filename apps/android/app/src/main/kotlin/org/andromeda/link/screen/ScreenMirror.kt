@@ -105,7 +105,7 @@ class ScreenMirror(
     ) {
         Log.i(TAG, "$desktopId asks for the capture: $mode")
         if (ScreenCapture.running) {
-            refuse(desktopId, "the phone is already mirroring", mode)
+            refuse(desktopId, BUSY, mode)
             return
         }
         // The request is only a notification; when it cannot show, the desktop would wait in vain.
@@ -186,6 +186,16 @@ class ScreenMirror(
         notifications.notify(CONTROL_NOTIFICATION, notification)
     }
 
+    /** Turns [desktopId]'s request down while the one projection is taken; false when it is free. */
+    fun refuseWhileCapturing(
+        desktopId: String,
+        mode: CaptureMode,
+    ): Boolean {
+        val start = captureStart(ScreenCapture.current, Capture(desktopId, mode))
+        if (start == CaptureStart.Refuse) refuse(desktopId, BUSY, mode)
+        return start != CaptureStart.Start
+    }
+
     fun refuse(
         desktopId: String,
         reason: String,
@@ -226,6 +236,7 @@ class ScreenMirror(
         // The desktop gives up after 60 s.
         const val REQUEST_TIMEOUT_MS = 60_000L
         private const val TAG = "ScreenMirror"
+        private const val BUSY = "the phone is already mirroring"
 
         // The helper polls for Link every 3 s.
         private const val HELPER_WAIT_MS = 5_000L
