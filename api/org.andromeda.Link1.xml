@@ -449,6 +449,12 @@
       <arg name="device_id" type="s" direction="in"/>
       <arg name="id" type="s" direction="in"/>
     </method>
+    <!-- Every phone notification on show, a phone's oldest first, each as NotificationPosted's arguments without alert:
+         (device_id, id, app, title, text, icon, actions, replies). For a client that starts, or whose notification
+         server restarted, after they were signalled. -->
+    <method name="LiveNotifications">
+      <arg name="notifications" type="a(sssssaya(ssb)as)" direction="out"/>
+    </method>
     <!-- A phone notification to show, or a change to one on show (same id). icon is PNG, empty when absent;
          actions are (id, label, reply), reply meaning the action takes text. An identical re-post is not signalled. -->
     <signal name="NotificationPosted">

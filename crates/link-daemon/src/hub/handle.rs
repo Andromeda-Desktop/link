@@ -1,8 +1,8 @@
 use super::watch;
 use super::{
     Admission, AskFailure, Checkup, CloseCode, Command, DesktopStatus, DeviceId, Feature, Gate, Hello, HubHandle,
-    MediaPlayer, RemoteStream, Route, SYSTEM_TIMEOUT, Sent, SessionHandle, Share, Source, Spki, StoredCommand,
-    SystemCommand, TransferHandle, TransferId, browse, oneshot,
+    MediaPlayer, NotificationPosted, RemoteStream, Route, SYSTEM_TIMEOUT, Sent, SessionHandle, Share, Source, Spki,
+    StoredCommand, SystemCommand, TransferHandle, TransferId, browse, oneshot,
 };
 
 impl HubHandle {
@@ -248,6 +248,11 @@ impl HubHandle {
 
     pub async fn set_grant(&self, id: DeviceId, feature: String, granted: bool) -> bool {
         self.request(|reply| Command::SetGrant { id, feature, granted, reply }).await.unwrap_or(false)
+    }
+
+    /// Every phone notification on show, a phone's oldest first.
+    pub async fn live_notifications(&self) -> Vec<(DeviceId, NotificationPosted)> {
+        self.request(|reply| Command::LiveNotifications { reply }).await.unwrap_or_default()
     }
 
     /// Connected devices holding the clipboard grant.
