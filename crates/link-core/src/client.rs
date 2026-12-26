@@ -151,7 +151,7 @@ enum Command {
     },
     Pair {
         target: PairTarget,
-        reply: oneshot::Sender<Result<Peer, Error>>,
+        reply: PairReply,
     },
     Session {
         id: DeviceId,
@@ -297,6 +297,8 @@ pub struct ClientActor {
     /// Dials off the actor, at most one per desktop: a desktop that does not answer takes seconds to give up on.
     dials: JoinSet<(DeviceId, Result<phone::Opened, Error>)>,
     dialing: HashMap<DeviceId, redial::Dial>,
+    /// Pairings off the actor, each with who waits for it.
+    pairings: JoinSet<(PairReply, Result<phone::Opened, Error>)>,
     /// The phone's group or hotspot, for one desktop at a time.
     slot: Slot,
     /// Desktops whose live session runs over the phone's hotspot.
@@ -315,6 +317,9 @@ pub struct ClientActor {
     /// Unanswered `sharing-ask`s per desktop and feature, so a repeated ask emits nothing until answered.
     sharing_asks: HashSet<(DeviceId, String)>,
 }
+
+/// Answers who asked to pair.
+type PairReply = oneshot::Sender<Result<Peer, Error>>;
 
 struct Ended {
     id: DeviceId,
@@ -381,6 +386,7 @@ pub fn client(phone: Phone, inbox: Inbox) -> (Client, ClientActor, mpsc::Unbound
         probe_round: 0,
         dials: JoinSet::new(),
         dialing: HashMap::new(),
+        pairings: JoinSet::new(),
         slot: Slot::Idle,
         on_hotspot: HashSet::new(),
         starting: JoinSet::new(),
@@ -454,6 +460,10 @@ impl ClientActor {
                         self.dial_failed(join.id());
                     }
                 },
+                Some(joined) = self.pairings.join_next() => match joined {
+                    Ok((reply, opened)) => self.paired(reply, opened).await,
+                    Err(join) => log::warn!("pairing task: {join}"),
+                },
                 Some(Ok((id, stable_id))) = self.usb_ends.join_next() => self.usb_ended(id, stable_id).await,
                 Some(joined) = self.probes.join_next() => match joined {
                     Ok((id, reached)) => self.probed(id, reached).await,
@@ -466,10 +476,7 @@ impl ClientActor {
 
     async fn handle(&mut self, command: Command) {
         match command {
-            Command::Pair { target, reply } => {
-                let result = self.pair(target).await;
-                drop(reply.send(result));
-            }
+            Command::Pair { target, reply } => self.pair(target, reply),
             Command::Session { id, reply } => self.session_for(&id, reply),
             Command::Live { id, reply } => {
                 drop(reply.send(self.sessions.get(&id).filter(|handle| handle.is_live()).cloned()));
@@ -1428,6 +1435,45 @@ mod tests {
         let opens = bluetooth.opens.lock().expect("opens").clone();
         assert_eq!(opens.get("AA:BB:CC:DD:EE:0B"), Some(&2), "two commands for one desktop: {opens:?}");
         assert_eq!(opens.get("AA:BB:CC:DD:EE:0C"), Some(&2), "the other desktop: {opens:?}");
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    /// A pairing that hangs blocks no other command, and ends when nobody waits for it any more.
+    #[tokio::test]
+    #[expect(clippy::expect_used, reason = "a failed step fails the test")]
+    async fn a_hanging_pairing_blocks_no_other_command_and_ends_with_its_caller() {
+        let dir = std::env::temp_dir().join(format!("link-client-pairing-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let phone = Phone::new(
+            crate::identity::Identity::generate().expect("key"),
+            dir.join("store.json"),
+            "phone".to_owned(),
+            None,
+        )
+        .expect("phone");
+        let (client, mut actor, _events) = client(phone, Inbox::new(dir.clone(), &dir).expect("inbox"));
+        let silent = tokio::net::UdpSocket::bind("127.0.0.1:0").await.expect("a desktop that never answers");
+        let candidates = vec![silent.local_addr().expect("address")];
+        let target = move || PairTarget::Code { code: "123456".to_owned(), candidates: candidates.clone() };
+        let quick = Duration::from_secs(1);
+
+        let (reply, caller) = oneshot::channel();
+        actor.pair(target(), reply);
+        drop(caller);
+        let ended = tokio::time::timeout(quick, actor.pairings.join_next()).await.expect("outlived its caller");
+        let (_, opened) = ended.expect("a pairing").expect("join");
+        assert!(matches!(opened, Err(Error::Stopped)));
+
+        tokio::spawn(actor.run());
+        let pairing = tokio::spawn({
+            let client = client.clone();
+            async move { client.pair(target()).await }
+        });
+        let packet = tokio::time::timeout(quick, silent.recv_from(&mut [0; 2048])).await;
+        packet.expect("the pairing sent nothing").expect("the pairing's first packet");
+        tokio::time::timeout(quick, client.desktops()).await.expect("waited for the pairing").expect("desktops");
+        assert!(!pairing.is_finished());
+        pairing.abort();
         drop(std::fs::remove_dir_all(&dir));
     }
 
