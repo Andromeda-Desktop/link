@@ -23,6 +23,7 @@ pub async fn run() -> anyhow::Result<()> {
     let mut removed = link.proxy.receive_notification_removed().await?;
     let mut clip_offered = link.proxy.receive_clipboard_offered().await?;
     let mut remote_input = link.proxy.receive_remote_input().await?;
+    let mut input_over = link.proxy.receive_remote_input_ended().await?;
     let mut media_keys = link.proxy.receive_media_key().await?;
     let mut ring_requests = link.proxy.receive_ring_requested().await?;
     let mut ring = ring::Ring::default();
@@ -99,6 +100,11 @@ pub async fn run() -> anyhow::Result<()> {
             },
             Some(signal) = remote_input.next() => {
                 on_remote_input(&signal, &mut input, &mut held, |dx, dy| screen_target.point(dx, dy))?;
+            }
+            Some(signal) = input_over.next() => {
+                let Ok(args) = signal.args() else { continue };
+                let point = |dx, dy| screen_target.point(dx, dy);
+                input_ended(Some(args.id), &mut remote_input, &mut input, &mut held, point)?;
             }
             result = pump_input(&mut input) => result.context("the input backend stopped")?,
             Some(signal) = ring_requests.next() => {
