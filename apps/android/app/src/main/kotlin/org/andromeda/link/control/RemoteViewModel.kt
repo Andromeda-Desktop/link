@@ -65,6 +65,7 @@ interface RemoteActions {
 
 class RemoteViewModel(
     private val repository: LinkRepository,
+    private val presenter: Presenting,
     private val desktopId: String,
 ) : ViewModel(),
     RemoteActions {
@@ -212,7 +213,7 @@ class RemoteViewModel(
 
     /** The presenter opened or closed: the desktop stays awake meanwhile. Runs even as the view model clears. */
     fun presenting(on: Boolean) {
-        viewModelScope.launch(NonCancellable) { repository.setPresenting(desktopId, on) }
+        viewModelScope.launch(NonCancellable) { presenter.set(desktopId, on) }
     }
 
     fun failureShown() {

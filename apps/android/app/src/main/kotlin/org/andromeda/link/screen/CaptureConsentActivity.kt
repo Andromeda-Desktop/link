@@ -35,6 +35,13 @@ class CaptureConsentActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (savedInstanceState != null) return
+        // Another request may have been allowed since this one's notification came up.
+        val desktop = intent.getStringExtra(ScreenMirror.EXTRA_DESKTOP)
+        val mode = CaptureMode.of(intent.getStringExtra(ScreenCapture.EXTRA_MODE))
+        if (desktop != null && (application as LinkApplication).container.screen.refuseWhileCapturing(desktop, mode)) {
+            finish()
+            return
+        }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             askCapture()
         } else {
