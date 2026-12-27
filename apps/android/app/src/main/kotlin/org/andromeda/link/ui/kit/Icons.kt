@@ -20,6 +20,7 @@ object Icons {
         )
     }
     val Folder by lazy { icon("folder", "M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z") }
+    val Apps by lazy { icon("apps", "M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z") }
     val Msg by lazy { icon("msg", "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z") }
     val Screen by lazy { icon("screen", "M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1 -2 2h-8a2 2 0 0 1 -2 -2v-16a2 2 0 0 1 2 -2z M9 18h6") }
     val Term by lazy { icon("term", "m4 17 6-5-6-5M12 19h8") }

@@ -266,6 +266,7 @@ pub(super) fn describe(peer: &Peer, link: DesktopLink, bluetooth: bool) -> Deskt
         speaker,
         mic,
         webcam,
+        apps,
         ..
     } = peer.grants;
     Desktop {
@@ -288,6 +289,7 @@ pub(super) fn describe(peer: &Peer, link: DesktopLink, bluetooth: bool) -> Deskt
             speaker,
             mic,
             webcam,
+            apps,
         },
         bluetooth_address: peer.bluetooth.clone(),
         bt_pairing: peer.bt_pairing,

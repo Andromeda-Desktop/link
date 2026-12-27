@@ -152,6 +152,8 @@ pub struct Sharing {
     pub mic: bool,
     /// The desktop may ask for this phone's camera as a webcam; off after pairing.
     pub webcam: bool,
+    /// The desktop may see which apps this phone has and copy them; off after pairing.
+    pub apps: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -168,6 +170,7 @@ pub enum Feature {
     Speaker,
     Mic,
     Webcam,
+    Apps,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -230,7 +233,7 @@ pub enum LinkEvent {
         desktop_id: String,
         live: bool,
     },
-    /// The desktop asks to turn on `feature` (only `"browse"`) for this desktop; answer with
+    /// The desktop asks to turn on `feature` (`"browse"` or `"apps"`) for this desktop; answer with
     /// [`LinkClient::answer_sharing`].
     SharingAsked {
         desktop_id: String,
@@ -904,6 +907,43 @@ pub trait PhoneLibrary: Send + Sync {
     fn trash(&self, path: String) -> bool;
 }
 
+/// The apps the phone's launcher shows; called off the main thread. `icon` is a PNG at most `px` on its longer side, or
+/// None.
+#[uniffi::export(with_foreign)]
+pub trait PhoneApps: Send + Sync {
+    fn list(&self) -> Vec<InstalledApp>;
+    fn icon(&self, package: String, px: u16) -> Option<Vec<u8>>;
+}
+
+/// `files` are the paths of its base APK and split APKs.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct InstalledApp {
+    pub package: String,
+    pub name: String,
+    pub version: String,
+    pub version_code: i64,
+    pub files: Vec<String>,
+}
+
+struct Apps(Arc<dyn PhoneApps>);
+
+impl link_core::apps::Apps for Apps {
+    fn list(&self) -> Vec<link_core::apps::App> {
+        let app = |app: InstalledApp| link_core::apps::App {
+            package: app.package,
+            name: app.name,
+            version: app.version,
+            version_code: app.version_code,
+            files: app.files.into_iter().map(PathBuf::from).collect(),
+        };
+        self.0.list().into_iter().map(app).collect()
+    }
+
+    fn icon(&self, package: &str, px: u16) -> Option<Vec<u8>> {
+        self.0.icon(package.to_owned(), px)
+    }
+}
+
 /// A photo or video; `mtime` in Unix seconds.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct LibraryItem {
@@ -1116,16 +1156,18 @@ impl LinkClient {
     }
 
     /// What a desktop whose browse switch is on sees: folders by name (`Storage` while the app has All files access)
-    /// and, with `library`, a `Photos` root of albums.
+    /// and, with `library`, a `Photos` root of albums; and, with `apps`, what one whose apps switch is on sees.
     pub async fn set_browse_roots(
         &self,
         roots: Vec<BrowseRoot>,
         library: Option<Arc<dyn PhoneLibrary>>,
+        apps: Option<Arc<dyn PhoneApps>>,
     ) -> Result<(), LinkError> {
         let roots = link_core::browse::Roots::new(
             roots.into_iter().map(|root| (root.name, PathBuf::from(root.path))).collect(),
             library.map(|library| Arc::new(Library(library)) as Arc<dyn link_core::browse::Library>),
-        );
+        )
+        .with_apps(apps.map(|apps| Arc::new(Apps(apps)) as Arc<dyn link_core::apps::Apps>));
         let client = self.client.clone();
         self.run(async move { client.set_browse_roots(roots).await }).await
     }
@@ -1243,6 +1285,7 @@ impl LinkClient {
             Feature::Speaker => store::Feature::Speaker,
             Feature::Mic => store::Feature::Mic,
             Feature::Webcam => store::Feature::Webcam,
+            Feature::Apps => store::Feature::Apps,
         };
         self.run(async move { client.set_sharing(id, feature, on).await }).await
     }

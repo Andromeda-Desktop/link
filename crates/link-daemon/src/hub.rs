@@ -19,7 +19,7 @@ use link_core::outbox::{self, Outbox, OutboxActor, Seen, Sent};
 use link_core::path::LinkKind;
 use link_core::proto::CloseCode;
 use link_core::proto::message::{
-    CALLS, CAMERA, CAN_CONTROL, CAN_INPUT, CAN_TERMINAL, CAPABILITIES, CLIP_CLOCK, CLIP_ITEMS, CONTROL, Call,
+    APPS, CALLS, CAMERA, CAN_CONTROL, CAN_INPUT, CAN_TERMINAL, CAPABILITIES, CLIP_CLOCK, CLIP_ITEMS, CONTROL, Call,
     CallState, Capabilities, DesktopStatus, FEATURE, FS_STAT, FS_WRITE, Facing, FsRefusal, Hello, Hotspot, HotspotEnd,
     HotspotJoined, LATE_HASH, MAX_SYSTEM_ERROR_LEN, MESSAGES, MediaPlayer, Message, MessagesRefusal,
     NotificationPosted, NotificationPull, PHONE_TOGGLES, PHOTOS_PAGE, PHOTOS_RECENT, PhotoMedia, PhotoRefusal, Ping,
@@ -1323,9 +1323,15 @@ impl Hub {
         let Some(session) = self.sessions.get(&id).filter(|session| session.is_live()).cloned() else {
             return drop(reply.send(Err(browse::Failure::NotConnected)));
         };
-        // The phone answers a text's picture part under Messages (phone_requires), every other request under Browse.
-        let needs =
-            if matches!(request, browse::Request::TextPart { .. }) { Feature::Messages } else { Feature::Browse };
+        // The phone answers a text's picture part under Messages (phone_requires), its apps under Apps, every other
+        // request under Browse.
+        let needs = match &request {
+            browse::Request::TextPart { .. } => Feature::Messages,
+            request => request.path().map_or(Feature::Browse, link_core::browse::path_feature),
+        };
+        if needs == Feature::Apps && !self.phone_has(&id, APPS) {
+            return drop(reply.send(Err(browse::Failure::Refused(FsRefusal::NotFound))));
+        }
         if !self.shares(&id, needs) {
             return drop(reply.send(Err(browse::Failure::Refused(FsRefusal::NotAllowed))));
         }
@@ -1524,13 +1530,15 @@ impl Hub {
     }
 
     async fn ask_sharing(&self, id: &DeviceId, feature: String) -> Result<(), AskFailure> {
-        if feature != Feature::Browse.as_str() {
-            return Err(AskFailure::Rejected);
-        }
+        let needs = match Feature::parse(&feature) {
+            Some(Feature::Browse) => SHARING_ASK,
+            Some(Feature::Apps) => APPS,
+            _ => return Err(AskFailure::Rejected),
+        };
         let Some(session) = self.sessions.get(id).filter(|session| session.is_live()) else {
             return Err(AskFailure::NotConnected);
         };
-        if !self.phone_has(id, SHARING_ASK) {
+        if !self.phone_has(id, needs) {
             return Err(AskFailure::Update);
         }
         session.send(Message::SharingAsk(SharingAsk { feature })).await.map_err(|error| match error {

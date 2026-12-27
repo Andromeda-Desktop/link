@@ -92,9 +92,11 @@
       <arg name="total" type="u" direction="out"/>
       <arg name="photos" type="a(sstbu)" direction="out"/>
     </method>
-    <!-- Asks the user on the phone to turn on feature for this desktop; only "browse" (Files, which Photos needs).
+    <!-- Asks the user on the phone to turn on feature for this desktop: "browse" (Files, which Photos needs) or
+         "apps" (what the phone's Apps folder shows, see ListFiles).
          Returns once the phone has the question; the answer comes as SharingAnswered. Errors: .NotConnected without
-         a live session, .Refused with "update" when the phone's Link cannot ask (no feature:sharing-ask), .Rejected
+         a live session, .Refused with "update" when the phone's Link cannot ask (no feature:sharing-ask; for
+         "apps", no feature:apps), .Rejected
          for any other feature. -->
     <method name="AskSharing">
       <arg name="device_id" type="s" direction="in"/>

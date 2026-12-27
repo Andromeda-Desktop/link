@@ -347,6 +347,7 @@ private fun Grants(
                         ) { Pill(stringResource(R.string.settings_turn_on), onAllFiles) }
                     }
                 }
+                add { Toggle(Feature.Apps, R.string.device_open_apps, Icons.Apps) }
                 add { Toggle(Feature.Screen, R.string.device_open_screen, Icons.Screen) }
                 if (sharing.screen && !controlEnabled) {
                     add {

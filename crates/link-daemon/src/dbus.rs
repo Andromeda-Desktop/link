@@ -617,12 +617,12 @@ impl Link {
         Ok((total, rows))
     }
 
-    /// Asks the user on the phone to turn on `feature` for this desktop; only `"browse"`.
+    /// Asks the user on the phone to turn on `feature` for this desktop: `"browse"` or `"apps"`.
     async fn ask_sharing(&self, device_id: String, feature: String) -> Result<(), LinkError> {
         let id = DeviceId::parse(&device_id).map_err(|_| LinkError::Rejected("not a device id".to_owned()))?;
         match self.hub.ask_sharing(id, feature).await {
             Ok(()) => Ok(()),
-            Err(AskFailure::Rejected) => Err(LinkError::Rejected("only browse may be asked".to_owned())),
+            Err(AskFailure::Rejected) => Err(LinkError::Rejected("only browse and apps may be asked".to_owned())),
             Err(AskFailure::NotConnected) => Err(LinkError::NotConnected(format!("{device_id} is not connected"))),
             Err(AskFailure::Update) => Err(LinkError::Refused("update".to_owned())),
             Err(AskFailure::Failed(reason)) => Err(LinkError::Failed(reason)),

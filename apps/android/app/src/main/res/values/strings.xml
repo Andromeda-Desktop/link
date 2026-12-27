@@ -383,6 +383,7 @@
     <string name="device_can_open">%1$s can open</string>
     <string name="device_control">Control</string>
     <string name="device_open_files">Files on this phone</string>
+    <string name="device_open_apps">Apps on this phone</string>
     <string name="device_open_screen">This phone\'s screen</string>
     <string name="device_control_system">Control system</string>
     <string name="device_control_system_hint">Volume, brightness, lock, sleep, Do not disturb</string>
@@ -397,6 +398,8 @@
     <string name="device_bt_away">Connect over Wi-Fi once to pair Bluetooth</string>
     <string name="sharing_ask_files_title">%1$s wants to open your files</string>
     <string name="sharing_ask_files_body">Turns on Files on this phone for %1$s.</string>
+    <string name="sharing_ask_apps_title">%1$s wants to see your apps</string>
+    <string name="sharing_ask_apps_body">%1$s can then list the apps on this phone and copy them, to run them there. What is in them stays here.</string>
     <string name="sharing_ask_allow">Allow</string>
     <string name="sharing_ask_deny">Don\'t allow</string>
     <string name="device_touchpad_hint">Use this phone as the desktop\'s mouse and keyboard</string>
