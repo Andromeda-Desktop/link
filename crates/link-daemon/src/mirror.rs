@@ -129,9 +129,11 @@ impl Capture {
 #[derive(Default)]
 pub struct Mirrors {
     waiting: HashMap<DeviceId, (Ask, Instant)>,
-    /// Each running pump's stop, which ends it with [`MIRROR_END`].
-    running: HashMap<DeviceId, oneshot::Sender<()>>,
-    pumps: JoinSet<DeviceId>,
+    /// Each running pump's generation and its stop, which ends it with [`MIRROR_END`].
+    running: HashMap<DeviceId, (u64, oneshot::Sender<()>)>,
+    /// A stopped pump may end after the phone's next one started, so each returns its generation too.
+    pumps: JoinSet<(DeviceId, u64)>,
+    generation: u64,
     wifi: WifiPower,
     /// Wi-Fi power save stays with the screen mirrors' instance, which runs its helper.
     kind: Kind,
@@ -204,7 +206,7 @@ impl Mirrors {
     /// The phone stopped: a waiting request is refused with its reason, a running mirror ends.
     pub fn stopped(&mut self, id: &DeviceId, reason: Option<String>) {
         self.fail(id, Failure::Refused(reason.unwrap_or_else(|| "the phone stopped mirroring".to_owned())));
-        if let Some(stop) = self.running.remove(id) {
+        if let Some((_, stop)) = self.running.remove(id) {
             let _ = stop.send(());
             self.changed = true;
         }
@@ -243,31 +245,46 @@ impl Mirrors {
         }
         let id = from.clone();
         let (stop, stopped) = oneshot::channel();
-        self.pumps.spawn(async move {
+        self.start(from, stop, async move {
             if let Err(error) = pump(&mut receiver, ours, stopped, lag).await {
                 log::info!("{id}: mirroring ended: {error}");
             }
             receiver.stop();
-            id
         });
-        self.running.insert(from, stop);
         self.wifi_awake(true);
     }
 
-    /// The next pump to end, with its phone, which is told to stop in case the viewer closed first.
+    fn start(&mut self, id: DeviceId, stop: oneshot::Sender<()>, pump: impl Future<Output = ()> + Send + 'static) {
+        self.generation += 1;
+        let generation = self.generation;
+        let pumped = id.clone();
+        self.pumps.spawn(async move {
+            pump.await;
+            (pumped, generation)
+        });
+        self.running.insert(id, (generation, stop));
+    }
+
+    /// The phone of the next pump to end by itself; it is told to stop in case the viewer closed first. A pump that
+    /// was stopped says nothing about the phone's present stream.
     pub async fn ended(&mut self) -> Option<DeviceId> {
-        let id = match self.pumps.join_next().await? {
-            Ok(id) => id,
-            Err(join) => {
-                if !join.is_cancelled() {
-                    log::warn!("mirror pump: {join}");
+        loop {
+            let (id, generation) = match self.pumps.join_next().await? {
+                Ok(ended) => ended,
+                Err(join) => {
+                    if !join.is_cancelled() {
+                        log::warn!("mirror pump: {join}");
+                    }
+                    continue;
                 }
-                return None;
+            };
+            if self.running.get(&id).is_some_and(|(running, _)| *running == generation) {
+                self.running.remove(&id);
+                self.changed = true;
+                self.wifi_awake(self.active());
+                return Some(id);
             }
-        };
-        self.changed |= self.running.remove(&id).is_some();
-        self.wifi_awake(self.active());
-        Some(id)
+        }
     }
 }
 
@@ -408,6 +425,26 @@ mod tests {
 
     fn ms(ms: u64) -> Duration {
         Duration::from_millis(ms)
+    }
+
+    #[tokio::test]
+    async fn a_stopped_pump_that_ends_late_leaves_the_next_one_running() -> anyhow::Result<()> {
+        let id = link_core::identity::Identity::generate()?.device_id();
+        let mut mics = Mirrors::capture(Capture::Mic);
+        // The first pump waits on its viewer when the phone stops, and ends only after the second has started.
+        let (first_ends, first) = oneshot::channel::<()>();
+        let (second_ends, second) = oneshot::channel::<()>();
+        mics.start(id.clone(), oneshot::channel().0, async { first.await.unwrap_or_default() });
+        mics.stopped(&id, None);
+        mics.start(id.clone(), oneshot::channel().0, async { second.await.unwrap_or_default() });
+
+        drop(first_ends);
+        assert!(tokio::time::timeout(ms(100), mics.ended()).await.is_err(), "the first pump ended the second");
+        assert_eq!(mics.state(&id), Some("on"));
+        drop(second_ends);
+        assert_eq!(mics.ended().await, Some(id.clone()));
+        assert_eq!(mics.state(&id), None);
+        Ok(())
     }
 
     #[test]

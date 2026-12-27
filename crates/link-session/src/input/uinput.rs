@@ -23,14 +23,16 @@ const TOOLS: [KeyCode; SLOTS] = [
 /// Which phone finger each slot holds, and the tracking ids handed out so far.
 #[derive(Default)]
 pub struct Slots {
+    /// The phone whose fingers are down.
+    phone: Option<String>,
     held: [Option<u8>; SLOTS],
     tracking: i32,
 }
 
 impl Slots {
     /// The evdev events, before `SYN_REPORT`, that move the device from its last frame to `contacts`: every finger
-    /// down now as (id, x, y).
-    pub fn frame(&mut self, contacts: &[(u8, u32, u32)]) -> Vec<(u16, u16, i32)> {
+    /// `phone` has down now as (id, x, y).
+    pub fn frame(&mut self, phone: &str, contacts: &[(u8, u32, u32)]) -> Vec<(u16, u16, i32)> {
         let mut events = Vec::new();
         let contacts = &contacts[..contacts.len().min(SLOTS)];
         for (slot, held) in self.held.iter_mut().enumerate() {
@@ -58,6 +60,7 @@ impl Slots {
             }
         }
         let down = self.held.iter().flatten().count();
+        self.phone = (down > 0).then(|| phone.to_owned());
         events.push((EV_KEY, KeyCode::BTN_TOUCH.0, i32::from(down > 0)));
         for (fingers, tool) in TOOLS.iter().enumerate() {
             events.push((EV_KEY, tool.0, i32::from(down == fingers + 1)));
@@ -67,6 +70,12 @@ impl Slots {
             events.push((EV_ABS, Abs::ABS_Y.0, y));
         }
         events
+    }
+
+    /// The events that lift the fingers `phone` left down, or any phone's for None.
+    pub fn lift(&mut self, phone: Option<&str>) -> Option<Vec<(u16, u16, i32)>> {
+        let left = self.phone.take_if(|held_by| phone.is_none_or(|phone| held_by == phone))?;
+        Some(self.frame(&left, &[]))
     }
 }
 
@@ -106,13 +115,19 @@ impl Touchpad {
         Ok(Self { device, slots: Slots::default() })
     }
 
-    pub fn touch(&mut self, contacts: &[(u8, u32, u32)]) -> std::io::Result<()> {
-        let events: Vec<InputEvent> = self
-            .slots
-            .frame(contacts)
-            .into_iter()
-            .map(|(kind, code, value)| InputEvent::new(kind, code, value))
-            .collect();
+    pub fn touch(&mut self, phone: &str, contacts: &[(u8, u32, u32)]) -> std::io::Result<()> {
+        let events = self.slots.frame(phone, contacts);
+        self.emit(events)
+    }
+
+    /// Lifts the fingers `phone` left down, or any phone's for None.
+    pub fn lift(&mut self, phone: Option<&str>) -> std::io::Result<()> {
+        self.slots.lift(phone).map_or(Ok(()), |events| self.emit(events))
+    }
+
+    fn emit(&mut self, events: Vec<(u16, u16, i32)>) -> std::io::Result<()> {
+        let events: Vec<InputEvent> =
+            events.into_iter().map(|(kind, code, value)| InputEvent::new(kind, code, value)).collect();
         self.device.emit(&events)
     }
 }
@@ -128,17 +143,33 @@ mod tests {
     #[test]
     fn a_second_finger_gets_its_own_slot_and_lifting_frees_it() {
         let mut slots = Slots::default();
-        slots.frame(&[(3, 100, 200)]);
-        let two = slots.frame(&[(3, 110, 200), (7, 500, 600)]);
+        slots.frame("a", &[(3, 100, 200)]);
+        let two = slots.frame("a", &[(3, 110, 200), (7, 500, 600)]);
         assert_eq!(value(&two, EV_KEY, KeyCode::BTN_TOOL_DOUBLETAP.0), Some(1));
         assert_eq!(value(&two, EV_KEY, KeyCode::BTN_TOOL_FINGER.0), Some(0));
         assert_eq!(value(&two, EV_ABS, Abs::ABS_MT_SLOT.0), Some(1));
         assert_eq!(value(&two, EV_ABS, Abs::ABS_X.0), Some(110));
-        let lifted = slots.frame(&[(7, 500, 600)]);
+        let lifted = slots.frame("a", &[(7, 500, 600)]);
         assert_eq!(lifted[..2], [(EV_ABS, Abs::ABS_MT_SLOT.0, 0), (EV_ABS, Abs::ABS_MT_TRACKING_ID.0, -1)]);
         assert_eq!(value(&lifted, EV_KEY, KeyCode::BTN_TOOL_FINGER.0), Some(1));
-        let none = slots.frame(&[]);
+        let none = slots.frame("a", &[]);
         assert_eq!(value(&none, EV_KEY, KeyCode::BTN_TOUCH.0), Some(0));
         assert_eq!(value(&none, EV_ABS, Abs::ABS_MT_TRACKING_ID.0), Some(-1));
+    }
+
+    #[test]
+    fn the_fingers_of_a_phone_that_goes_lift_and_another_phone_s_stay() {
+        let mut slots = Slots::default();
+        slots.frame("a", &[(1, 100, 200), (2, 300, 200), (3, 500, 200)]);
+        assert_eq!(slots.lift(Some("b")), None);
+        let lifted = slots.lift(Some("a")).unwrap_or_default();
+        assert_eq!(value(&lifted, EV_KEY, KeyCode::BTN_TOUCH.0), Some(0));
+        assert_eq!(value(&lifted, EV_KEY, KeyCode::BTN_TOOL_TRIPLETAP.0), Some(0));
+        assert_eq!(lifted.iter().filter(|event| **event == (EV_ABS, Abs::ABS_MT_TRACKING_ID.0, -1)).count(), 3);
+        assert_eq!(slots.lift(None), None, "nothing is left to lift");
+        slots.frame("a", &[(1, 100, 200)]);
+        slots.frame("b", &[(1, 100, 200)]);
+        assert_eq!(slots.lift(Some("a")), None);
+        assert!(slots.lift(None).is_some());
     }
 }

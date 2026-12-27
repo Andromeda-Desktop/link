@@ -26,6 +26,8 @@ mod ring;
 #[cfg(target_os = "linux")]
 mod screen;
 #[cfg(target_os = "linux")]
+mod shown;
+#[cfg(target_os = "linux")]
 mod speaker;
 #[cfg_attr(target_os = "macos", path = "macos/system.rs")]
 #[cfg_attr(windows, path = "windows/system.rs")]
@@ -38,10 +40,8 @@ mod volume;
 #[path = "windows/mod.rs"]
 mod win;
 
-#[cfg(target_os = "linux")]
 use anyhow::Context;
-#[cfg(target_os = "linux")]
-use futures_util::StreamExt;
+use futures_util::{FutureExt, StreamExt};
 #[cfg(target_os = "linux")]
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -96,6 +96,71 @@ async fn pump_input(input: &mut Option<input::Backend>) -> anyhow::Result<()> {
     match input {
         Some(input) => input.pump().await,
         None => std::future::pending().await,
+    }
+}
+
+/// Runs a phone's input; the daemon sends it only from devices holding the input grant. `point` finds a remote-control
+/// point on the shown monitor.
+fn on_remote_input(
+    signal: &link_api::RemoteInput,
+    input: &mut Option<input::Backend>,
+    held: &mut input::Held,
+    point: impl Fn(i32, i32) -> Option<input::Point>,
+) -> anyhow::Result<()> {
+    let (Ok(args), Some(backend)) = (signal.args(), input.as_mut()) else { return Ok(()) };
+    let action = match args.action {
+        "point" => point(args.dx, args.dy).map(input::Action::Point),
+        action => input::Action::parse(action, args.dx, args.dy, args.detail.to_owned()),
+    };
+    let Some(action) = action else {
+        // Unknown here, or a point outside a shared monitor.
+        log::debug!("remote input {} ignored", args.action);
+        return Ok(());
+    };
+    held.run(backend, args.device_id, action).context("the input backend stopped")
+}
+
+/// `phone` sends no more input, or no phone does for None: the buttons it left down are released. The input it sent
+/// before runs first: select takes ready streams in any order, and a press read after this would stay down.
+fn input_ended(
+    phone: Option<&str>,
+    remote_input: &mut link_api::RemoteInputStream,
+    input: &mut Option<input::Backend>,
+    held: &mut input::Held,
+    point: impl Fn(i32, i32) -> Option<input::Point>,
+) -> anyhow::Result<()> {
+    while let Some(Some(signal)) = remote_input.next().now_or_never() {
+        on_remote_input(&signal, input, held, &point)?;
+    }
+    match input {
+        Some(backend) => held.release(backend, phone).context("the input backend stopped"),
+        None => Ok(()),
+    }
+}
+
+/// Feeds a phone's fingers to the touchpad; the daemon sends them only from devices holding the input grant.
+#[cfg(target_os = "linux")]
+fn on_remote_touch(
+    signal: &link_api::RemoteTouch,
+    touchpad: &mut Option<input::uinput::Touchpad>,
+) -> anyhow::Result<()> {
+    let (Ok(args), Some(pad)) = (signal.args(), touchpad.as_mut()) else { return Ok(()) };
+    pad.touch(args.device_id, &args.contacts).context("the uinput touchpad stopped")
+}
+
+/// [`input_ended`] for the touchpad: the fingers left down lift.
+#[cfg(target_os = "linux")]
+fn touch_ended(
+    phone: Option<&str>,
+    remote_touch: &mut link_api::RemoteTouchStream,
+    touchpad: &mut Option<input::uinput::Touchpad>,
+) -> anyhow::Result<()> {
+    while let Some(Some(signal)) = remote_touch.next().now_or_never() {
+        on_remote_touch(&signal, touchpad)?;
+    }
+    match touchpad {
+        Some(pad) => pad.lift(phone).context("the uinput touchpad stopped"),
+        None => Ok(()),
     }
 }
 
@@ -282,9 +347,11 @@ async fn run() -> anyhow::Result<()> {
     let mut invoked = notifications.proxy.receive_signal("ActionInvoked").await?;
     let mut replied = notifications.proxy.receive_signal("NotificationReplied").await?;
     let mut closed = notifications.proxy.receive_signal("NotificationClosed").await?;
+    let mut notification_server = notifications.proxy.receive_owner_changed().await?;
     let mut clip_offered = link.proxy.receive_clipboard_offered().await?;
     let mut remote_input = link.proxy.receive_remote_input().await?;
     let mut remote_touch = link.proxy.receive_remote_touch().await?;
+    let mut input_over = link.proxy.receive_remote_input_ended().await?;
     let mut remote_requested = link.proxy.receive_remote_control_requested().await?;
     let mut remote_stopped = link.proxy.receive_remote_control_stopped().await?;
     let mut system_commands = link.proxy.receive_system_command().await?;
@@ -296,8 +363,10 @@ async fn run() -> anyhow::Result<()> {
     let mut terminate = signal(SignalKind::terminate())?;
     let mut daemon_owner = link.proxy.inner().receive_owner_changed().await?;
     let (mut lock_changed, mut show_locked_changed, mut access_off) = notifications.watch(&bus).await?;
+    notifications.catch_up().await;
     let mut keep_awake = link.proxy.receive_keep_awake_changed().await;
     let mut awake = awake::Awake::connect(&bus).await?;
+    let mut awake_server = awake.watch().await?;
     awake.set(link.proxy.keep_awake().await.unwrap_or(false)).await;
     // The portal dialog can wait for minutes; a stop must not wait for it.
     let (mut clipboard, mut input) = tokio::select! {
@@ -324,6 +393,7 @@ async fn run() -> anyhow::Result<()> {
     if let Some(speakers) = speakers.as_mut() {
         speakers.refresh().await;
     }
+    let mut held = input::Held::default();
     let mut touchpad = attempt("uinput touchpad", input::uinput::Touchpad::open().map(Some).map_err(Into::into));
     let optional = [
         (clipboard.is_some(), "clipboard"),
@@ -369,6 +439,7 @@ async fn run() -> anyhow::Result<()> {
                     notifications.closed(shown, reason).await;
                 }
             }
+            Some(server) = notification_server.next() => notifications.server_changed(server.as_ref()).await,
             Some(signal) = clip_offered.next() => {
                 // The daemon forwards only offers from devices holding the clipboard grant.
                 let Ok(args) = signal.args() else { continue };
@@ -405,28 +476,14 @@ async fn run() -> anyhow::Result<()> {
             }
             () = &mut replaced => anyhow::bail!("an upgrade replaced andromeda-link-session; exiting to run the new one"),
             Some(signal) = remote_input.next() => {
-                // The daemon sends it only from devices holding the input grant.
-                let Ok(args) = signal.args() else { continue };
-                let Some(backend) = input.as_mut() else { continue };
-                let action = args.action;
-                if action == "point" {
-                    match screen_target.point(args.dx, args.dy) {
-                        Some(point) => backend.run(input::Action::Point(point)).context("the input backend stopped")?,
-                        None => log::debug!("a point outside a shared monitor ignored"),
-                    }
-                    continue;
-                }
-                match input::Action::parse(action, args.dx, args.dy, args.detail.to_owned()) {
-                    Some(action) => backend.run(action).context("the input backend stopped")?,
-                    None => log::debug!("remote input {action} ignored"),
-                }
+                on_remote_input(&signal, &mut input, &mut held, |dx, dy| screen_target.point(dx, dy))?;
             }
-            Some(signal) = remote_touch.next() => {
-                // The daemon sends it only from devices holding the input grant.
+            Some(signal) = remote_touch.next() => on_remote_touch(&signal, &mut touchpad)?,
+            Some(signal) = input_over.next() => {
                 let Ok(args) = signal.args() else { continue };
-                if let Some(pad) = touchpad.as_mut() {
-                    pad.touch(&args.contacts).context("the uinput touchpad stopped")?;
-                }
+                let point = |dx, dy| screen_target.point(dx, dy);
+                input_ended(Some(args.id), &mut remote_input, &mut input, &mut held, point)?;
+                touch_ended(Some(args.id), &mut remote_touch, &mut touchpad)?;
             }
             result = pump_input(&mut input) => result.context("the input backend stopped")?,
             Some(signal) = remote_requested.next() => {
@@ -457,6 +514,7 @@ async fn run() -> anyhow::Result<()> {
             Some(change) = show_locked_changed.next() => notifications.set_locked(None, change.get().await.ok()).await,
             Some(change) = access_off.next() => notifications.set_access_off(change.get().await.unwrap_or_default()).await,
             Some(change) = keep_awake.next() => awake.set(change.get().await.unwrap_or(false)).await,
+            Some(server) = awake_server.next() => awake.server_changed(server.as_ref()).await,
             Some(signal) = mic_requests.next() => {
                 if let (Some(mics), Ok(args)) = (mics.as_mut(), signal.args()) {
                     mics.start(link.clone(), args.device_id.to_owned());
@@ -477,11 +535,17 @@ async fn run() -> anyhow::Result<()> {
                     speakers.refresh().await;
                 }
             }
-            // A restarted daemon starts with no capabilities and no status; a stopped one keeps nothing awake.
-            Some(owner) = daemon_owner.next() => match owner {
-                Some(_) => report(&link, &capabilities, volume.as_ref(), &system).await,
-                None => awake.set(false).await,
-            },
+            // A restarted daemon starts with no capabilities, no status and no phone's input; a stopped one keeps
+            // nothing awake.
+            Some(owner) = daemon_owner.next() => {
+                let point = |dx, dy| screen_target.point(dx, dy);
+                input_ended(None, &mut remote_input, &mut input, &mut held, point)?;
+                touch_ended(None, &mut remote_touch, &mut touchpad)?;
+                match owner {
+                    Some(_) => report(&link, &capabilities, volume.as_ref(), &system).await,
+                    None => awake.set(false).await,
+                }
+            }
             _ = terminate.recv() => return Ok(()),
             _ = tokio::signal::ctrl_c() => return Ok(()),
         }

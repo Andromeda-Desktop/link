@@ -10,8 +10,8 @@ use futures_util::StreamExt;
 use tokio::signal::unix::{SignalKind, signal};
 
 use crate::{
-    attempt, awake, clipboard, input, link, next_clipboard, on_clipboard, pump_input, report, report_status, ring,
-    system, system_command, volume, volume_changed,
+    attempt, awake, clipboard, input, input_ended, link, next_clipboard, on_clipboard, on_remote_input, pump_input,
+    report, report_status, ring, system, system_command, volume, volume_changed,
 };
 
 #[expect(clippy::too_many_lines, reason = "one select arm per event source")]
@@ -23,6 +23,7 @@ pub async fn run() -> anyhow::Result<()> {
     let mut removed = link.proxy.receive_notification_removed().await?;
     let mut clip_offered = link.proxy.receive_clipboard_offered().await?;
     let mut remote_input = link.proxy.receive_remote_input().await?;
+    let mut input_over = link.proxy.receive_remote_input_ended().await?;
     let mut media_keys = link.proxy.receive_media_key().await?;
     let mut ring_requests = link.proxy.receive_ring_requested().await?;
     let mut ring = ring::Ring::default();
@@ -34,6 +35,7 @@ pub async fn run() -> anyhow::Result<()> {
     let mut notifications = notify::Notifications::connect(link.clone());
     let mut clipboard = clipboard::Backend::native();
     let mut input = input::Backend::native();
+    let mut held = input::Held::default();
     for (what, backend) in [
         ("clipboard", clipboard.as_ref().map(clipboard::Backend::name)),
         ("input", input.as_ref().map(input::Backend::name)),
@@ -97,19 +99,12 @@ pub async fn run() -> anyhow::Result<()> {
                 Err(error) => return Err(error.context("the clipboard backend stopped")),
             },
             Some(signal) = remote_input.next() => {
+                on_remote_input(&signal, &mut input, &mut held, |dx, dy| screen_target.point(dx, dy))?;
+            }
+            Some(signal) = input_over.next() => {
                 let Ok(args) = signal.args() else { continue };
-                let Some(backend) = input.as_mut() else { continue };
-                if args.action == "point" {
-                    match screen_target.point(args.dx, args.dy) {
-                        Some(point) => backend.run(input::Action::Point(point)).context("the input backend stopped")?,
-                        None => log::debug!("a point outside a shared display ignored"),
-                    }
-                    continue;
-                }
-                match input::Action::parse(args.action, args.dx, args.dy, args.detail.to_owned()) {
-                    Some(action) => backend.run(action).context("the input backend stopped")?,
-                    None => log::debug!("remote input {} ignored", args.action),
-                }
+                let point = |dx, dy| screen_target.point(dx, dy);
+                input_ended(Some(args.id), &mut remote_input, &mut input, &mut held, point)?;
             }
             result = pump_input(&mut input) => result.context("the input backend stopped")?,
             Some(signal) = ring_requests.next() => {
@@ -157,7 +152,10 @@ pub async fn run() -> anyhow::Result<()> {
             },
             () = system.changed() => report_status(&link, volume.as_ref(), &system).await,
             Some(change) = keep_awake.next() => awake.set(change.get().await.unwrap_or(false)),
-            () = daemon.closed() => anyhow::bail!("andromeda-linkd closed the connection"),
+            () = daemon.closed() => {
+                input_ended(None, &mut remote_input, &mut input, &mut held, |dx, dy| screen_target.point(dx, dy))?;
+                anyhow::bail!("andromeda-linkd closed the connection");
+            }
             _ = terminate.recv() => return Ok(()),
             _ = tokio::signal::ctrl_c() => return Ok(()),
         }

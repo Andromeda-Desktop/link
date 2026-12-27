@@ -24,10 +24,13 @@ use crate::dbus::PATH;
 const PORT: u16 = 4718;
 /// Android gives up on an unanswered offer after about a minute.
 const CONSENT_TIMEOUT: Duration = Duration::from_secs(60);
+/// Connections served at once; more wait in the kernel's backlog.
+const MAX_CONNECTIONS: usize = 32;
 const ADAPTER: &str = "/org/bluez/hci0";
 /// An owner that does not call `StartDiscovery` again within this time stops owning discovery.
 const DISCOVERY_LIMIT: Duration = Duration::from_secs(120);
 
+/// `Finished` ends an `Offer`; a connection that ends before it makes one has no event.
 #[derive(Clone)]
 pub enum Event {
     Offer { id: u64, offer: Offer },
@@ -90,8 +93,8 @@ pub struct QuickShare {
     offers_tx: mpsc::Sender<(u64, Offer, oneshot::Sender<bool>)>,
     offers: mpsc::Receiver<(u64, Offer, oneshot::Sender<bool>)>,
     pending: HashMap<u64, oneshot::Sender<bool>>,
-    /// Per open connection, the sender as `mark_origin` takes it: url, and the name its offer gave.
-    origins: HashMap<u64, (String, String)>,
+    /// Per open connection, the sender as `mark_origin` takes it: url, and the name its offer gave once it made one.
+    origins: HashMap<u64, (String, Option<String>)>,
     connections: JoinSet<(u64, link_quickshare::Result<Outcome>)>,
     discovery: Option<Discovery>,
     /// Who wants discovery, and until when; discovery runs while this is not empty.
@@ -174,15 +177,17 @@ impl QuickShare {
                     }
                     Err(error) => log::error!("quick share send task: {error}"),
                 },
-                accepted = accept(self.visible.as_ref()) => match accepted {
-                    Ok((stream, remote)) => self.spawn(stream, remote),
-                    Err(error) => log::warn!("quick share accept: {error}"),
-                },
-                Some((id, offer, decide)) = self.offers.recv() => {
-                    self.pending.insert(id, decide);
-                    if let Some((_, name)) = self.origins.get_mut(&id) {
-                        name.clone_from(&offer.sender);
+                accepted = accept(self.visible.as_ref()), if self.connections.len() < MAX_CONNECTIONS => {
+                    match accepted {
+                        Ok((stream, remote)) => self.spawn(stream, remote),
+                        Err(error) => log::warn!("quick share accept: {error}"),
                     }
+                }
+                Some((id, offer, decide)) = self.offers.recv() => {
+                    // The sender may have left before its offer was read here.
+                    let Some((_, name)) = self.origins.get_mut(&id) else { continue };
+                    *name = Some(offer.sender.clone());
+                    self.pending.insert(id, decide);
                     self.emit(Event::Offer { id, offer }).await;
                 }
                 Some(joined) = self.connections.join_next() => match joined {
@@ -212,7 +217,9 @@ impl QuickShare {
             let ble = Ble::advertise(ADAPTER).await.inspect_err(|e| log::warn!("quick share BLE hint: {e}")).ok();
             log::info!("quick share visible on port {port} as {:?}", self.own.name);
             self.visible = Some(Visible { listener, _mdns: mdns, _ble: ble });
-            std::fs::write(&self.marker, b"").map_err(|e| e.to_string())?;
+            if let Err(error) = std::fs::write(&self.marker, b"") {
+                log::warn!("quick share: hidden again after a restart: {}: {error}", self.marker.display());
+            }
         } else {
             self.visible = None;
             log::info!("quick share hidden");
@@ -318,7 +325,7 @@ impl QuickShare {
         let id = self.next_id;
         self.next_id += 1;
         log::info!("quick share: connection {id} from {remote}");
-        self.origins.insert(id, (format!("quickshare://{}", remote.ip()), String::new()));
+        self.origins.insert(id, (format!("quickshare://{}", remote.ip()), None));
         let offers = self.offers_tx.clone();
         let dir = self.downloads.clone();
         self.connections.spawn(async move {
@@ -335,11 +342,18 @@ impl QuickShare {
 
     async fn finished(&mut self, id: u64, outcome: link_quickshare::Result<Outcome>) {
         self.pending.remove(&id);
-        let origin = self.origins.remove(&id).unwrap_or_default();
+        let (url, name) = self.origins.remove(&id).unwrap_or_default();
+        let Some(name) = name else {
+            // The user was never asked, so there is nothing to tell them.
+            return match outcome {
+                Ok(_) => log::info!("quick share: connection {id} ended without an offer"),
+                Err(error) => log::info!("quick share: connection {id} ended without an offer: {error}"),
+            };
+        };
         let event = match outcome {
             Ok(Outcome::Received { files, texts }) => {
                 for file in &files {
-                    crate::save::mark_origin(file, &origin.0, &origin.1);
+                    crate::save::mark_origin(file, &url, &name);
                 }
                 Event::Finished { id, status: "received", files, texts, error: String::new() }
             }
@@ -535,7 +549,7 @@ impl Interface {
     #[zbus(signal)]
     async fn send_finished(emitter: &SignalEmitter<'_>, id: u64, status: &str, error: &str) -> zbus::Result<()>;
 
-    /// `status` is received, declined, cancelled, or failed; `texts` are (kind, text).
+    /// The end of an offer. `status` is received, declined, cancelled, or failed; `texts` are (kind, text).
     #[zbus(signal)]
     async fn finished(
         emitter: &SignalEmitter<'_>,
@@ -617,6 +631,62 @@ mod tests {
 
     async fn stopped(nearby: &mut Nearby, within: Duration) -> anyhow::Result<()> {
         tokio::time::timeout(within, nearby.wait_for(Vec::is_empty)).await??;
+        Ok(())
+    }
+
+    /// Both ends of a connection over loopback.
+    async fn connected() -> anyhow::Result<(tokio::net::TcpStream, tokio::net::TcpStream, std::net::SocketAddr)> {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let sender = tokio::net::TcpStream::connect(listener.local_addr()?).await?;
+        let (stream, remote) = listener.accept().await?;
+        Ok((sender, stream, remote))
+    }
+
+    #[tokio::test]
+    async fn only_a_connection_that_made_an_offer_reports_its_end() -> anyhow::Result<()> {
+        let dir = std::env::temp_dir().join(format!("link-qs-offer-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let file = dir.join("note.txt");
+        std::fs::write(&file, b"note")?;
+        let (mut qs, handle, _watches, mut events) = QuickShare::new("test", &dir, dir.join("downloads"), None)?;
+
+        let (closed, stream, remote) = connected().await?;
+        drop(closed);
+        qs.spawn(stream, remote);
+        // Its failure is reaped before the real sender comes.
+        while let Some(joined) = qs.connections.join_next().await {
+            let (id, outcome) = joined?;
+            qs.finished(id, outcome).await;
+        }
+        assert!(events.try_recv().is_err(), "a connection without an offer was reported");
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let address = listener.local_addr()?;
+        let outgoing = Outgoing::open(&file).await?;
+        let sender = tokio::spawn(async move {
+            let phone = Endpoint::new("Phone", DEVICE_LAPTOP)?;
+            send::send(address, &phone, vec![outgoing], &Hostile::default(), |_| {}).await
+        });
+        let (stream, remote) = listener.accept().await?;
+        qs.spawn(stream, remote);
+        tokio::spawn(qs.run());
+        let Some(Event::Offer { id: offered, offer }) = events.recv().await else { anyhow::bail!("no offer") };
+        assert_eq!(offer.sender, "Phone");
+        handle.decide(offered, false).await;
+        let Some(Event::Finished { id, status, .. }) = events.recv().await else { anyhow::bail!("no end") };
+        assert_eq!((id, status), (offered, "declined"));
+        assert!(matches!(sender.await??, SendOutcome::Rejected(_)));
+        drop(std::fs::remove_dir_all(&dir));
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_that_sends_nothing_is_dropped() -> anyhow::Result<()> {
+        let (_silent, stream, _) = connected().await?;
+        let dir = std::env::temp_dir();
+        let received = receive::receive(stream, &dir, |_| async { false });
+        let ended = tokio::time::timeout(Duration::from_secs(60), received).await?;
+        assert!(matches!(ended, Err(link_quickshare::Error::Timeout)));
         Ok(())
     }
 

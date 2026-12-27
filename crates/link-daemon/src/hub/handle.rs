@@ -1,8 +1,8 @@
 use super::watch;
 use super::{
     Admission, AskFailure, Checkup, CloseCode, Command, DesktopStatus, DeviceId, Feature, Gate, Hello, HubHandle,
-    MediaPlayer, RemoteStream, Route, SYSTEM_TIMEOUT, Sent, SessionHandle, Share, Source, Spki, StoredCommand,
-    SystemCommand, TransferHandle, TransferId, browse, oneshot,
+    MediaPlayer, NotificationPosted, RemoteStream, Route, SYSTEM_TIMEOUT, Sent, SessionHandle, Share, Source, Spki,
+    StoredCommand, SystemCommand, TransferHandle, TransferId, browse, oneshot,
 };
 
 impl HubHandle {
@@ -72,17 +72,18 @@ impl HubHandle {
         self.request(|reply| Command::Readmit { spki, reply }).await.unwrap_or(Admission::Reject(CloseCode::Busy))
     }
 
-    pub async fn paired(&self, spki: Spki, name: String, window: u64) {
-        self.tell(Command::Paired { spki, name, window }).await;
+    /// Stores a phone that proved the code of `window`; false when that window is no longer open.
+    pub async fn paired(&self, spki: Spki, name: String, window: u64) -> bool {
+        self.request(|reply| Command::Paired { spki, name, window, reply }).await.unwrap_or(false)
     }
 
     pub async fn pairing_failed(&self, reason: String, window: u64) {
         self.tell(Command::PairingFailed { reason, window }).await;
     }
 
-    /// Frees window `window` for the next attempt: the last one failed before it could guess the code.
-    pub async fn release_window(&self, window: u64) {
-        self.tell(Command::ReleaseWindow { window }).await;
+    /// Takes `window` for one code guess, or says why the phone is refused.
+    pub async fn claim_window(&self, window: u64) -> Result<(), CloseCode> {
+        self.request(|reply| Command::ClaimWindow { window, reply }).await.unwrap_or(Err(CloseCode::Busy))
     }
 
     pub async fn connected(&self, id: DeviceId, hello: Hello, session: SessionHandle) {
@@ -247,6 +248,11 @@ impl HubHandle {
 
     pub async fn set_grant(&self, id: DeviceId, feature: String, granted: bool) -> bool {
         self.request(|reply| Command::SetGrant { id, feature, granted, reply }).await.unwrap_or(false)
+    }
+
+    /// Every phone notification on show, a phone's oldest first.
+    pub async fn live_notifications(&self) -> Vec<(DeviceId, NotificationPosted)> {
+        self.request(|reply| Command::LiveNotifications { reply }).await.unwrap_or_default()
     }
 
     /// Connected devices holding the clipboard grant.
