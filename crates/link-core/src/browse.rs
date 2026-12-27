@@ -1,5 +1,5 @@
 //! The phone answering the desktop's browse requests: listings, single entries, reads, and thumbnails under the folders
-//! the app gives and its photo library, and writes and deletes inside those folders. See "Browsing" in
+//! the app gives, its photo library and its apps' files, and writes and deletes inside those folders. See "Browsing" in
 //! `ARCHITECTURE.md`.
 
 use std::fs;
@@ -14,7 +14,9 @@ use link_proto::message::{
     fs_path_valid,
 };
 
+use crate::apps::{APPS, Apps, INDEX, Shelf};
 use crate::session::SessionHandle;
+use crate::store::Feature;
 use crate::sys;
 
 /// Browse requests one desktop may have in flight; more are answered `busy`.
@@ -56,11 +58,23 @@ pub struct LibraryItem {
     pub mtime: u64,
 }
 
-/// What the desktop sees at `/`: folders by name, and [`PHOTOS`] when there is a library.
+/// What the desktop sees at `/`: folders by name, [`PHOTOS`] when there is a library, and [`APPS`] when there are apps
+/// and its apps switch is on.
 #[derive(Clone, Default)]
 pub struct Roots {
     folders: Vec<(String, PathBuf)>,
     library: Option<Arc<dyn Library>>,
+    apps: Option<Arc<Shelf>>,
+}
+
+/// The switch that governs what is at `path`.
+pub fn path_feature(path: &str) -> Feature {
+    if top(path) == APPS { Feature::Apps } else { Feature::Browse }
+}
+
+/// The name right under `/` that `path` starts with.
+fn top(path: &str) -> &str {
+    path.strip_prefix('/').unwrap_or(path).split('/').next().unwrap_or_default()
 }
 
 /// What a browse path names.
@@ -68,17 +82,36 @@ enum Target<'a> {
     Top,
     Albums(&'a dyn Library),
     Album(&'a dyn Library, String),
+    Apps(&'a Shelf),
+    App(&'a Shelf, String),
+    Index(&'a Shelf),
     /// A file or folder on disk.
     Path(PathBuf),
 }
 
 impl Roots {
     pub fn new(folders: Vec<(String, PathBuf)>, library: Option<Arc<dyn Library>>) -> Self {
-        Self { folders, library }
+        Self { folders, library, apps: None }
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.folders.is_empty() && self.library.is_none()
+    #[must_use]
+    pub fn with_apps(mut self, apps: Option<Arc<dyn Apps>>) -> Self {
+        self.apps = apps.map(|apps| Arc::new(Shelf::new(apps)));
+        self
+    }
+
+    /// Nothing for a desktop to see at `path`.
+    pub fn is_empty(&self, path: &str) -> bool {
+        match path_feature(path) {
+            Feature::Apps => self.apps.is_none(),
+            _ => self.folders.is_empty() && self.library.is_none(),
+        }
+    }
+
+    /// The same for a desktop whose apps switch is off.
+    #[must_use]
+    pub fn without_apps(self) -> Self {
+        Self { apps: None, ..self }
     }
 
     /// What `path` names. A folder root's files must stay inside it once symlinks are resolved.
@@ -100,6 +133,19 @@ impl Roots {
                     .ok_or(FsRefusal::NotFound),
             };
         }
+        if root == APPS {
+            let apps = self.apps.as_deref().ok_or(FsRefusal::NotFound)?;
+            let Some(rest) = parts.next() else { return Ok(Target::Apps(apps)) };
+            return match rest.split_once('/') {
+                None if rest == INDEX => Ok(Target::Index(apps)),
+                None => Ok(Target::App(apps, rest.to_owned())),
+                Some((package, name)) => apps
+                    .files(package)
+                    .and_then(|files| files.into_iter().find(|(file, _)| file == name))
+                    .map(|(_, path)| Target::Path(path))
+                    .ok_or(FsRefusal::NotFound),
+            };
+        }
         let (_, base) = self.folders.iter().find(|(name, _)| name == root).ok_or(FsRefusal::NotFound)?;
         let base = base.canonicalize().map_err(|error| refusal(&error))?;
         let target = match parts.next() {
@@ -115,7 +161,8 @@ impl Roots {
         match self.resolve(path)? {
             Target::Top => {
                 let photos = self.library.as_ref().map(|_| folder(PHOTOS));
-                Ok(self.folders.iter().map(|(name, _)| folder(name)).chain(photos).collect())
+                let apps = self.apps.as_ref().map(|_| folder(APPS));
+                Ok(self.folders.iter().map(|(name, _)| folder(name)).chain(photos).chain(apps).collect())
             }
             Target::Albums(library) => {
                 Ok(library.albums().iter().filter(|name| named(name)).map(|name| folder(name)).collect())
@@ -123,6 +170,18 @@ impl Roots {
             Target::Album(library, name) => {
                 Ok(library.album(&name).into_iter().filter(|item| named(&item.name)).map(entry).collect())
             }
+            Target::Apps(apps) => {
+                Ok(apps.packages().iter().filter(|name| named(name)).map(|name| folder(name)).collect())
+            }
+            Target::App(apps, package) => {
+                let files = apps.files(&package).ok_or(FsRefusal::NotFound)?;
+                let entry = |(name, path): (String, PathBuf)| {
+                    let metadata = fs::metadata(path).ok()?;
+                    named(&name).then(|| FsEntry { name, dir: false, size: metadata.len(), mtime: mtime(&metadata) })
+                };
+                Ok(files.into_iter().filter_map(entry).collect())
+            }
+            Target::Index(_) => Err(FsRefusal::NotAFolder),
             Target::Path(dir) => entries(&dir),
         }
     }
@@ -155,11 +214,17 @@ impl Roots {
         let name = path.rsplit('/').next().filter(|name| !name.is_empty()).ok_or(FsRefusal::NotAFile)?;
         match self.resolve(path)? {
             Target::Top => Err(FsRefusal::NotAFile),
-            Target::Albums(_) => Ok(FsEntry { name: name.to_owned(), dir: true, size: 0, mtime: 0 }),
+            Target::Albums(_) | Target::Apps(_) => Ok(FsEntry { name: name.to_owned(), dir: true, size: 0, mtime: 0 }),
             Target::Album(library, album) if library.albums().contains(&album) => {
                 Ok(FsEntry { name: album, dir: true, size: 0, mtime: 0 })
             }
-            Target::Album(..) => Err(FsRefusal::NotFound),
+            Target::App(apps, package) if apps.files(&package).is_some() => {
+                Ok(FsEntry { name: package, dir: true, size: 0, mtime: 0 })
+            }
+            Target::Album(..) | Target::App(..) => Err(FsRefusal::NotFound),
+            Target::Index(apps) => {
+                Ok(FsEntry { name: name.to_owned(), dir: false, size: apps.index().len() as u64, mtime: 0 })
+            }
             Target::Path(path) => {
                 let metadata = fs::metadata(path).map_err(|error| refusal(&error))?;
                 Ok(FsEntry {
@@ -177,7 +242,7 @@ impl Roots {
     fn writable(&self, path: &str) -> Result<PathBuf, FsRefusal> {
         let (parent, name) = path.rsplit_once('/').ok_or(FsRefusal::NotFound)?;
         let root = parent.strip_prefix('/').unwrap_or(parent).split('/').next().unwrap_or_default();
-        if !named(name) || root.is_empty() || (root == PHOTOS && self.library.is_some()) {
+        if !named(name) || root.is_empty() || root == APPS || (root == PHOTOS && self.library.is_some()) {
             return Err(FsRefusal::Denied);
         }
         match self.resolve(parent)? {
@@ -255,6 +320,19 @@ pub async fn answer(roots: Roots, session: SessionHandle, request: Message) {
     }
 }
 
+/// The path a browse request is about; None for one about the photo library as a whole.
+pub fn request_path(message: &Message) -> Option<&str> {
+    match message {
+        Message::FsList(FsList { path, .. })
+        | Message::FsStat(FsStat { path, .. })
+        | Message::FsRead(FsRead { path, .. })
+        | Message::FsThumb(FsThumb { path, .. })
+        | Message::FsWrite(FsWrite { path, .. })
+        | Message::FsDelete(FsDelete { path, .. }) => Some(path),
+        _ => None,
+    }
+}
+
 /// The `req` of a browse request; None for any other message.
 pub fn request_id(message: &Message) -> Option<u64> {
     match message {
@@ -324,6 +402,9 @@ fn mtime(metadata: &fs::Metadata) -> u64 {
 
 /// The `fs-data` frames answering `read`, the last one marked; a read at or past the end is one empty last frame.
 fn reading(roots: &Roots, read: &FsRead) -> Vec<Message> {
+    if let Ok(Target::Index(apps)) = roots.resolve(&read.path) {
+        return frames(read.req, read.offset, &apps.read_index(read.offset, read.len as usize));
+    }
     let file = roots.file(&read.path).and_then(|path| fs::File::open(path).map_err(|error| refusal(&error)));
     let file = match file {
         Ok(file) => file,
@@ -344,9 +425,12 @@ fn reading(roots: &Roots, read: &FsRead) -> Vec<Message> {
 }
 
 fn thumbnail(roots: &Roots, thumb: &FsThumb) -> Vec<Message> {
-    let picture = roots.file(&thumb.path).and_then(|path| {
-        roots.library.as_ref().and_then(|library| library.thumbnail(&path, thumb.px)).ok_or(FsRefusal::NotFound)
-    });
+    let picture = match roots.resolve(&thumb.path) {
+        Ok(Target::App(apps, package)) => apps.icon(&package, thumb.px).ok_or(FsRefusal::NotFound),
+        _ => roots.file(&thumb.path).and_then(|path| {
+            roots.library.as_ref().and_then(|library| library.thumbnail(&path, thumb.px)).ok_or(FsRefusal::NotFound)
+        }),
+    };
     match picture {
         Ok(png) if png.len() <= MAX_FS_READ as usize => frames(thumb.req, 0, &png),
         Ok(_) => vec![error(thumb.req, FsRefusal::Io)],
@@ -412,6 +496,34 @@ mod tests {
 
     fn roots(photos: Option<Vec<(&'static str, &'static str, u64)>>) -> Roots {
         Roots::new(Vec::new(), Some(Arc::new(Photos(photos))))
+    }
+
+    #[test]
+    #[expect(clippy::expect_used, clippy::panic, reason = "a failed step fails the test")]
+    fn apps_are_folders_of_their_files_with_an_icon_and_an_index() {
+        use crate::apps::tests::{One, apk};
+        let dir = std::env::temp_dir().join(format!("link-browse-apps-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("temp dir");
+        let roots = Roots::default().with_apps(Some(Arc::new(One(vec![apk(&dir, "base.apk", &["a"])]))));
+        let names = |path| roots.list(path).map(|entries| entries.into_iter().map(|e| e.name).collect::<Vec<_>>());
+        assert_eq!(names("/"), Ok(vec![APPS.to_owned()]));
+        assert_eq!(names("/Apps"), Ok(vec!["org.example.notes".to_owned()]));
+        assert_eq!(names("/Apps/org.example.notes"), Ok(vec!["base.apk".to_owned()]));
+        assert_eq!(names("/Apps/org.example.other"), Err(FsRefusal::NotFound));
+        assert_eq!(roots.file("/Apps/org.example.notes/base.apk"), Ok(dir.join("base.apk")));
+        assert_eq!(roots.file("/Apps/org.example.notes/../../../etc/passwd").err(), Some(FsRefusal::NotFound));
+        let index = roots.stat("/Apps/.index.json").expect("the index");
+        let read = FsRead { req: 1, path: "/Apps/.index.json".to_owned(), offset: 0, len: MAX_FS_READ };
+        let [Message::FsData(data)] = &reading(&roots, &read)[..] else { panic!("one answer") };
+        assert_eq!((data.data.len() as u64, data.last), (index.size, true));
+        let icon = |path: &str| thumbnail(&roots, &FsThumb { req: 1, path: path.to_owned(), px: 64 });
+        assert!(matches!(&icon("/Apps/org.example.notes")[..], [Message::FsData(data)] if data.data == b"\x89PNG"));
+        assert_eq!(roots.writable("/Apps/org.example.notes/base.apk"), Err(FsRefusal::Denied));
+        assert_eq!(roots.delete("/Apps/org.example.notes/base.apk"), Err(FsRefusal::Denied));
+        let off = roots.clone().without_apps();
+        assert_eq!((off.list("/"), off.list("/Apps").err()), (Ok(Vec::new()), Some(FsRefusal::NotFound)));
+        assert_eq!((path_feature("/Apps/x"), path_feature("/Appsy")), (Feature::Apps, Feature::Browse));
+        fs::remove_dir_all(dir).expect("clean up");
     }
 
     #[test]

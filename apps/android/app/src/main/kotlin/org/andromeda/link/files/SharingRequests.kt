@@ -20,8 +20,8 @@ import org.andromeda.link.notifications.Channels
 import org.andromeda.link.notifications.NotificationId
 
 /**
- * Desktops' requests to turn on Files (`browse`) on this phone. Always posts/refreshes a notification (until answered)
- * and opens [SharingAskActivity] directly when Link is in the foreground.
+ * Desktops' requests to turn on Files (`browse`) or Apps (`apps`) on this phone. Always posts/refreshes a notification
+ * (until answered) and opens [SharingAskActivity] directly when Link is in the foreground.
  */
 class SharingRequests(
     private val context: Context,
@@ -39,7 +39,8 @@ class SharingRequests(
                     intent: Intent,
                 ) {
                     val desktopId = intent.getStringExtra(EXTRA_DESKTOP) ?: return
-                    answer(desktopId, allowed = false)
+                    val feature = intent.getStringExtra(EXTRA_FEATURE) ?: return
+                    answer(desktopId, feature, allowed = false)
                 }
             }
         ContextCompat.registerReceiver(context, receiver, IntentFilter(ACTION_DENY), ContextCompat.RECEIVER_NOT_EXPORTED)
@@ -48,19 +49,20 @@ class SharingRequests(
 
     fun answer(
         desktopId: String,
+        feature: String,
         allowed: Boolean,
     ) {
-        notifications.cancel(desktopId, NOTIFICATION_ID)
+        notifications.cancel(tag(desktopId, feature), NOTIFICATION_ID)
         scope.launch {
             if (allowed) updateBrowseRoots()
             repository
-                .answerSharing(desktopId, FEATURE_BROWSE, allowed)
+                .answerSharing(desktopId, feature, allowed)
                 .onFailure { Log.i(TAG, "answering sharing for $desktopId: ${it.message}") }
         }
     }
 
     private fun onAsk(ask: SharingAsk) {
-        if (ask.feature != FEATURE_BROWSE) {
+        if (ask.feature !in FEATURES) {
             scope.launch {
                 repository
                     .answerSharing(ask.desktopId, ask.feature, false)
@@ -69,41 +71,44 @@ class SharingRequests(
             return
         }
         val foreground = visible()
-        val posted = notify(ask.desktopId, refuseIfOff = !foreground)
+        val posted = notify(ask, refuseIfOff = !foreground)
         if (foreground) {
             val started =
                 runCatching {
-                    context.startActivity(SharingAskActivity.intent(context, ask.desktopId, asked = false))
+                    context.startActivity(SharingAskActivity.intent(context, ask, asked = false))
                 }.isSuccess
-            if (!started && !posted) answer(ask.desktopId, allowed = false)
+            if (!started && !posted) answer(ask.desktopId, ask.feature, allowed = false)
         }
     }
 
     private fun notify(
-        desktopId: String,
+        ask: SharingAsk,
         refuseIfOff: Boolean,
     ): Boolean {
         val channel = notifications.getNotificationChannel(Channels.TRANSFERS)
         if (!notifications.areNotificationsEnabled() || channel?.importance == NotificationManager.IMPORTANCE_NONE) {
-            if (refuseIfOff) answer(desktopId, allowed = false)
+            if (refuseIfOff) answer(ask.desktopId, ask.feature, allowed = false)
             return false
         }
-        val name = desktopName(repository, desktopId)
-        val open = activityIntent(desktopId, asked = false, code = 0)
-        val allow = activityIntent(desktopId, asked = true, code = 1)
+        val name = desktopName(repository, ask.desktopId)
+        val open = activityIntent(ask, asked = false, code = 0)
+        val allow = activityIntent(ask, asked = true, code = 1)
         val deny =
             PendingIntent.getBroadcast(
                 context,
-                requestCode(desktopId, 2),
-                Intent(ACTION_DENY).setPackage(context.packageName).putExtra(EXTRA_DESKTOP, desktopId),
+                requestCode(ask, 2),
+                Intent(ACTION_DENY)
+                    .setPackage(context.packageName)
+                    .putExtra(EXTRA_DESKTOP, ask.desktopId)
+                    .putExtra(EXTRA_FEATURE, ask.feature),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
         val notification =
             NotificationCompat
                 .Builder(context, Channels.TRANSFERS)
                 .setSmallIcon(R.drawable.ic_stat_link)
-                .setContentTitle(context.getString(R.string.sharing_ask_files_title, name))
-                .setContentText(context.getString(R.string.sharing_ask_files_body, name))
+                .setContentTitle(context.getString(titleOf(ask.feature), name))
+                .setContentText(context.getString(bodyOf(ask.feature), name))
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setCategory(NotificationCompat.CATEGORY_CALL)
                 .setContentIntent(open)
@@ -111,26 +116,31 @@ class SharingRequests(
                 .addAction(0, context.getString(R.string.sharing_ask_allow), allow)
                 .addAction(0, context.getString(R.string.sharing_ask_deny), deny)
                 .build()
-        notifications.notify(desktopId, NOTIFICATION_ID, notification)
+        notifications.notify(tag(ask.desktopId, ask.feature), NOTIFICATION_ID, notification)
         return true
     }
 
     private fun activityIntent(
-        desktopId: String,
+        ask: SharingAsk,
         asked: Boolean,
         code: Int,
     ): PendingIntent =
         PendingIntent.getActivity(
             context,
-            requestCode(desktopId, code),
-            SharingAskActivity.intent(context, desktopId, asked),
+            requestCode(ask, code),
+            SharingAskActivity.intent(context, ask, asked),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
     private fun requestCode(
-        desktopId: String,
+        ask: SharingAsk,
         slot: Int,
-    ): Int = desktopId.hashCode() * 31 + slot
+    ): Int = ask.hashCode() * 31 + slot
+
+    private fun tag(
+        desktopId: String,
+        feature: String,
+    ) = "$desktopId/$feature"
 
     private fun visible() =
         ActivityManager.RunningAppProcessInfo().let {
@@ -141,8 +151,14 @@ class SharingRequests(
     companion object {
         const val EXTRA_DESKTOP = "desktop"
         private const val TAG = "SharingRequests"
-        private const val FEATURE_BROWSE = "browse"
+        const val EXTRA_FEATURE = "feature"
+        const val FEATURE_APPS = "apps"
+        private val FEATURES = setOf("browse", FEATURE_APPS)
         private const val ACTION_DENY = "org.andromeda.link.SHARING_DENY"
         private val NOTIFICATION_ID = NotificationId.SharingAsk.id
+
+        fun titleOf(feature: String) = if (feature == FEATURE_APPS) R.string.sharing_ask_apps_title else R.string.sharing_ask_files_title
+
+        fun bodyOf(feature: String) = if (feature == FEATURE_APPS) R.string.sharing_ask_apps_body else R.string.sharing_ask_files_body
     }
 }

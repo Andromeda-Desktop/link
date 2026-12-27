@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU16, Ordering};
 
 use link_proto::message::{
-    BT_LE, BT_PAIRING, CALLS, CAMERA, CAPABILITIES, CLIP_CLOCK, CLIP_ITEMS, CONTROL, FEATURE, FS_STAT, FS_WRITE,
+    APPS, BT_LE, BT_PAIRING, CALLS, CAMERA, CAPABILITIES, CLIP_CLOCK, CLIP_ITEMS, CONTROL, FEATURE, FS_STAT, FS_WRITE,
     HEARTBEAT, HEARTBEAT_ON_DEMAND, Hello, Hotspot, LATE_HASH, MESSAGES, MIC, MIRROR_CODECS, MIRROR_LAG, Message,
     PAIRING, PHONE_TOGGLES, PHOTOS_PAGE, PHOTOS_RECENT, PairMethod, SHARE_OUTBOX, SHARING_ASK, SOUND, SPEAKER, SYSTEM,
     SYSTEM_CONTROL, TEXTS_MMS, USB, WEBCAM, bluetooth_address, public_address, relay_entry,
@@ -293,6 +293,7 @@ impl Phone {
     fn hello(&self) -> Hello {
         let features = [
             FS_STAT,
+            APPS,
             FS_WRITE,
             CAMERA,
             PHOTOS_RECENT,

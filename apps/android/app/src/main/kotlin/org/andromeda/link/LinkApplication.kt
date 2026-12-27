@@ -24,6 +24,7 @@ import org.andromeda.link.clipboard.LogAccess
 import org.andromeda.link.clipboard.ScreenshotWatcher
 import org.andromeda.link.control.PhoneSpeaker
 import org.andromeda.link.control.Presenting
+import org.andromeda.link.core.data.InstalledApps
 import org.andromeda.link.core.data.LinkRepository
 import org.andromeda.link.core.data.MediaAccess
 import org.andromeda.link.core.data.MediaLibrary
@@ -102,6 +103,7 @@ class AppContainer(
     val files = PhoneFiles(application)
     val sharingRequests = SharingRequests(application, repository, ::updateBrowseRoots, scope)
     private val library = MediaLibrary(application) { showTrashPrompt(application, it) }
+    private val installedApps = InstalledApps(application)
     private val contacts = PhoneContacts(application) { scope.launch { repository.contactsChanged() } }
     private val texts = PhoneTexts(application) { scope.launch { repository.textsChanged() } }
     private val callLog = PhoneCallLog(application) { scope.launch { repository.callsChanged() } }
@@ -169,7 +171,7 @@ class AppContainer(
     private suspend fun updateBrowseRoots() {
         val roots = if (files.allFiles()) mapOf("Storage" to files.root.absolutePath) else emptyMap()
         val library = library.takeIf { files.mediaAccess() != MediaAccess.None }
-        repository.setBrowseRoots(roots, library)
+        repository.setBrowseRoots(roots, library, installedApps)
     }
 }
 

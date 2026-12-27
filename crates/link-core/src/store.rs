@@ -94,13 +94,15 @@ pub enum Feature {
     Mic,
     /// The desktop may ask for the phone's camera as a webcam; a phone-side switch, off after pairing.
     Webcam,
+    /// The desktop may see which apps the phone has and copy them; a phone-side switch, off after pairing.
+    Apps,
     /// The phone may view, type in, open and close Andromeda Terminal sessions; a desktop-side switch, off after
     /// pairing.
     Terminal,
 }
 
 /// One switch per feature and paired device, all on after pairing but `screen`, `messages`, `input`,
-/// `system`, `dnd_sync`, `nearby`, `mic`, `webcam`, and `terminal`. A store from before a feature gets its value after pairing.
+/// `system`, `dnd_sync`, `nearby`, `mic`, `webcam`, `apps`, and `terminal`. A store from before a feature gets its value after pairing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 #[expect(clippy::struct_excessive_bools, reason = "one independent switch per feature")]
@@ -122,6 +124,7 @@ pub struct Grants {
     pub speaker: bool,
     pub mic: bool,
     pub webcam: bool,
+    pub apps: bool,
     pub terminal: bool,
 }
 
@@ -145,13 +148,14 @@ impl Default for Grants {
             speaker: true,
             mic: false,
             webcam: false,
+            apps: false,
             terminal: false,
         }
     }
 }
 
 impl Feature {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::Clipboard,
         Self::Files,
         Self::Notifications,
@@ -169,6 +173,7 @@ impl Feature {
         Self::Speaker,
         Self::Mic,
         Self::Webcam,
+        Self::Apps,
         Self::Terminal,
     ];
 
@@ -191,6 +196,7 @@ impl Feature {
             Self::Speaker => "speaker",
             Self::Mic => "mic",
             Self::Webcam => "webcam",
+            Self::Apps => "apps",
             Self::Terminal => "terminal",
         }
     }
@@ -205,14 +211,8 @@ impl Feature {
 /// sending.
 pub fn phone_requires(message: &Message) -> Option<Feature> {
     match message {
-        Message::FsList(_)
-        | Message::FsStat(_)
-        | Message::FsRead(_)
-        | Message::FsThumb(_)
-        | Message::PhotosRecent(_)
-        | Message::FsWrite(_)
-        | Message::FsDelete(_)
-        | Message::PhotoRequest(_) => Some(Feature::Browse),
+        Message::PhotosRecent(_) | Message::PhotoRequest(_) => Some(Feature::Browse),
+        message if let Some(path) = crate::browse::request_path(message) => Some(crate::browse::path_feature(path)),
         Message::ContactsList(_) | Message::TextsList(_) | Message::TextPartThumb(_) | Message::TextSend(_) => {
             Some(Feature::Messages)
         }
@@ -302,6 +302,7 @@ impl Grants {
             Feature::Speaker => self.speaker,
             Feature::Mic => self.mic,
             Feature::Webcam => self.webcam,
+            Feature::Apps => self.apps,
             Feature::Terminal => self.terminal,
         }
     }
@@ -325,6 +326,7 @@ impl Grants {
             Feature::Speaker => &mut self.speaker,
             Feature::Mic => &mut self.mic,
             Feature::Webcam => &mut self.webcam,
+            Feature::Apps => &mut self.apps,
             Feature::Terminal => &mut self.terminal,
         };
         *flag = on;
