@@ -227,13 +227,6 @@ impl ClientActor {
             return;
         }
         let Some(handle) = self.sessions.remove(&id) else { return };
-        self.sharing_asks.retain(|(peer, _)| *peer != id);
-        self.relayed.remove(&id);
-        self.controlled_by.remove(&id);
-        self.status_to.remove(&id);
-        self.mirroring.remove(&id);
-        self.on_hotspot.remove(&id);
-        self.slot_event(slot::Event::SessionEnded { peer: id.clone() }).await;
         let reason = match &result {
             Ok(()) => "done".to_owned(),
             Err(error) => error.to_string(),
@@ -243,14 +236,26 @@ impl ClientActor {
         {
             handle.close(close_code_for(error));
         }
-        log::info!("{id}: disconnected: {reason}");
-        self.emit(ClientEvent::Disconnected { id: id.clone(), reason });
+        self.session_over(&id, reason).await;
         let unpaired = result.as_ref().is_err_and(|error| self.closed_by_desktop(&id, error));
         let paused = matches!(result, Err(Error::Closed(CloseCode::Paused)));
         if !unpaired && (self.wants(&id) || paused) {
             let retry = self.retry_after(Instant::now(), FIRST_RETRY, paused);
             self.retries.insert(id, retry);
         }
+    }
+
+    /// Drops what lived only as long as `id`'s session, which just left `sessions`, and tells the app.
+    pub(super) async fn session_over(&mut self, id: &DeviceId, reason: String) {
+        self.sharing_asks.retain(|(peer, _)| peer != id);
+        self.relayed.remove(id);
+        self.controlled_by.remove(id);
+        self.status_to.remove(id);
+        self.mirroring.remove(id);
+        self.on_hotspot.remove(id);
+        self.slot_event(slot::Event::SessionEnded { peer: id.clone() }).await;
+        log::info!("{id}: disconnected: {reason}");
+        self.emit(ClientEvent::Disconnected { id: id.clone(), reason });
     }
 
     pub(super) fn retry_due(&mut self) {
