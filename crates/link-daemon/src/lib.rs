@@ -157,12 +157,13 @@ async fn run() -> anyhow::Result<()> {
         async move {
             #[cfg_attr(not(target_os = "linux"), expect(unused_mut, reason = "only BlueZ takes LE channels"))]
             let mut bluetooth = bluetooth::Bluetooth::start().await;
+            let accept = bluetooth.unbonded();
             #[cfg(target_os = "linux")]
             {
-                bluetooth.le = l2cap::start(socket, bluetooth.on_radio()).await;
+                bluetooth.le = l2cap::start(socket, bluetooth.on_radio(), accept.subscribe()).await;
             }
             if let Some(address) = &bluetooth.address {
-                hub.set_bluetooth(address.clone(), bluetooth.unbonded(), bluetooth.pairing_beacon()).await;
+                hub.set_bluetooth(address.clone(), accept, bluetooth.pairing_beacon()).await;
             }
             drop(bluetooth_ready.send(bluetooth));
         }
