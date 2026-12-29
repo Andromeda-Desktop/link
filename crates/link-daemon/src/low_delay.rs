@@ -3,8 +3,12 @@
 //! full after every picture; `GStreamer` decoders then output a picture only when the next one arrives. One more
 //! slot lets them output at once.
 
-/// Rewrites each SPS in an Annex B access unit so the picture buffer has a free slot. Other units stay as they are.
+/// Rewrites each SPS in an Annex B access unit so the picture buffer has a free slot. Other units stay as they are. The
+/// result is built in one pass, so a unit full of headers costs no more than its size.
 pub fn rewrite(unit: &mut Vec<u8>) {
+    let mut out = Vec::new();
+    // `unit` up to here is in `out`.
+    let mut copied = 0;
     let mut at = 0;
     while let Some((start, end)) = next_nal(unit, at) {
         at = end;
@@ -12,9 +16,13 @@ pub fn rewrite(unit: &mut Vec<u8>) {
             continue;
         }
         let Some(sps) = free_slot(&unescape(&unit[start..end])) else { continue };
-        let sps = escape(&sps);
-        at = start + sps.len();
-        unit.splice(start..end, sps);
+        out.extend_from_slice(&unit[copied..start]);
+        out.extend_from_slice(&escape(&sps));
+        copied = end;
+    }
+    if copied > 0 {
+        out.extend_from_slice(&unit[copied..]);
+        *unit = out;
     }
 }
 
@@ -332,6 +340,15 @@ mod tests {
         let mut unit = vec![0, 0, 1, 0x41, 9, 0, 0, 1];
         rewrite(&mut unit);
         assert_eq!(unit, [0, 0, 1, 0x41, 9, 0, 0, 1]);
+    }
+
+    #[test]
+    fn every_sps_of_a_unit_gets_a_free_slot_and_the_bytes_between_stay() {
+        let mut one = hex(PHONE);
+        rewrite(&mut one);
+        let mut many = hex(PHONE).repeat(1000);
+        rewrite(&mut many);
+        assert!(many == one.repeat(1000));
     }
 
     #[test]
