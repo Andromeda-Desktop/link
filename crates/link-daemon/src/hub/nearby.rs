@@ -3,6 +3,9 @@ use super::{
     Message, Nearby, NearbyKind, Parked, SPARE_TIMEOUT, SessionHandle, Source, Waiting, hotspot, oneshot, total_size,
 };
 
+/// How long a phone whose network was refused is not asked about again.
+const REFUSAL: std::time::Duration = std::time::Duration::from_secs(60);
+
 impl Hub {
     /// The Link device a send is for, when its session runs over Bluetooth and the files are worth the hotspot.
     pub(super) fn needs_hotspot(&self, device: &str, sources: &[Source]) -> Option<DeviceId> {
@@ -19,6 +22,7 @@ impl Hub {
         };
         match (asked, work) {
             (Ok(()), work) => {
+                self.expect_network(&peer);
                 let deadline = Instant::now() + link_core::hotspot::UPGRADE_TIMEOUT;
                 self.waiting.push(Waiting { peer, work, deadline });
             }
@@ -33,9 +37,16 @@ impl Hub {
             return;
         }
         log::info!("{id}: asking for the phone's hotspot to browse");
+        self.expect_network(id);
         if let Err(error) = session.send(Message::HotspotRequest).await {
             log::info!("{id}: asking for the hotspot: {error}");
         }
+    }
+
+    /// Notes that this desktop asked `id` for a network, so the next group it names answers that.
+    fn expect_network(&mut self, id: &DeviceId) {
+        self.hotspot_due.insert(id.clone(), Instant::now() + link_core::hotspot::UPGRADE_TIMEOUT);
+        self.hotspot_refused.remove(id);
     }
 
     pub(super) async fn send_waiting(&mut self, id: &DeviceId) {
@@ -84,7 +95,7 @@ impl Hub {
     }
 
     /// Joins the phone's Wi-Fi Direct group off the actor, like a hotspot. Without a spare Wi-Fi interface the desktop
-    /// leaves its own network for it, so the shell asks first, as for the hotspot.
+    /// leaves its own network for it, so the shell asks first, as for the hotspot and for a group nobody here asked for.
     pub(super) async fn join_wifi_direct(&mut self, id: DeviceId, group: Hotspot) {
         let on_bluetooth = self.sessions.get(&id).is_some_and(SessionHandle::on_bluetooth);
         if !on_bluetooth || self.nearby.contains_key(&id) {
@@ -105,7 +116,8 @@ impl Hub {
         });
     }
 
-    /// Joins the group on a spare interface beside this desktop's network, or without one asks to leave that network.
+    /// Joins the group on a spare interface beside this desktop's network, or without one asks to leave that network. A
+    /// group this desktop did not request is asked about either way: the phone alone does not pick its networks.
     pub(super) async fn join_group(&mut self, id: DeviceId, group: Hotspot, spare: Option<crate::wifi_direct::Spare>) {
         if !matches!(self.nearby.get(&id), Some(Nearby::Joining { kind: NearbyKind::Group, .. })) {
             if let Some(spare) = spare {
@@ -113,10 +125,29 @@ impl Hub {
             }
             return log::info!("{id}: dropping a Wi-Fi Direct group nobody waits for");
         }
+        let requested = self.hotspot_due.remove(&id).is_some_and(|until| Instant::now() < until);
         if let Some(spare) = spare {
-            log::info!("{id}: joining the phone's Wi-Fi Direct group {:?} beside this desktop's network", group.ssid);
+            let answered = if requested || self.store.peer(&id).is_some_and(|peer| peer.grants.nearby) {
+                None
+            } else {
+                let what = format!("join the phone's group {:?} beside this desktop's network", group.ssid);
+                Some(self.ask_hotspot(&id, &group.ssid, &what).await)
+            };
             self.joining.spawn(async move {
-                let joined = crate::wifi_direct::join(spare, &group.ssid, &group.passphrase, group.mhz).await;
+                let allowed = match answered {
+                    Some(answered) => matches!(tokio::time::timeout(HOTSPOT_ASK_TIMEOUT, answered).await, Ok(Ok(true))),
+                    None => true,
+                };
+                let joined = if allowed {
+                    log::info!(
+                        "{id}: joining the phone's Wi-Fi Direct group {:?} beside this desktop's network",
+                        group.ssid
+                    );
+                    crate::wifi_direct::join(spare, &group.ssid, &group.passphrase, group.mhz).await
+                } else {
+                    crate::wifi_direct::release(spare).await;
+                    Err(HOTSPOT_DECLINED.to_owned())
+                };
                 JoinStep::Joined { id, kind: NearbyKind::Group, joined }
             });
             return;
@@ -171,6 +202,11 @@ impl Hub {
             let _ = answer.send(true);
             return answered;
         }
+        if self.hotspot_refused.get(id).is_some_and(|until| Instant::now() < *until) {
+            log::info!("{id}: not asking again whether to {what}");
+            let _ = answer.send(false);
+            return answered;
+        }
         log::info!("{id}: asking whether to {what}");
         if let Some(Nearby::Joining { asked, .. }) = self.nearby.get_mut(id) {
             *asked = Some((answer, ssid.to_owned()));
@@ -204,6 +240,9 @@ impl Hub {
             return;
         };
         self.nearby.remove(&id);
+        if asked.is_some() && joined.as_ref().is_err_and(|reason| reason == HOTSPOT_DECLINED) {
+            self.hotspot_refused.insert(id.clone(), Instant::now() + REFUSAL);
+        }
         if asked.is_some() {
             self.emit(Event::HotspotAsk { id: id.clone(), ssid: String::new() }).await;
         }
@@ -249,5 +288,46 @@ impl Hub {
             hotspot::leave(&active).await;
             self.emit(Event::Hotspot { id: id.clone(), ssid: None }).await;
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[expect(clippy::expect_used, reason = "a failed step fails the test")]
+mod tests {
+    use super::super::testing::{Rig, events};
+    use super::{Event, HOTSPOT_DECLINED, Hotspot, Nearby, NearbyKind};
+    use crate::wifi_direct::Spare;
+
+    /// Whether the user is asked before the desktop joins `rig`'s phone's group on a spare interface.
+    async fn asked(rig: &mut Rig) -> bool {
+        let group = Hotspot { ssid: "DIRECT-ab".to_owned(), passphrase: "group pass".to_owned().into(), mhz: None };
+        let id = rig.id.clone();
+        rig.hub.nearby.insert(id.clone(), Nearby::Joining { kind: NearbyKind::Group, asked: None });
+        rig.hub.join_group(id, group, Some(Spare::Added("linktest0".to_owned()))).await;
+        events(rig).iter().any(|event| matches!(event, Event::HotspotAsk { ssid, .. } if ssid == "DIRECT-ab"))
+    }
+
+    #[tokio::test]
+    async fn a_group_this_desktop_did_not_request_waits_for_the_user() {
+        let mut rig = Rig::new("nearby-unasked");
+        assert!(asked(&mut rig).await);
+        let id = rig.id.clone();
+        rig.hub.expect_network(&id);
+        assert!(!asked(&mut rig).await, "the desktop asked for it");
+        assert!(asked(&mut rig).await, "one request covers one group");
+        rig.hub.store.peer_mut(&id).expect("paired").grants.nearby = true;
+        assert!(!asked(&mut rig).await, "the user allows this phone's networks");
+    }
+
+    #[tokio::test]
+    async fn a_refused_phone_is_not_asked_about_again_at_once() {
+        let mut rig = Rig::new("nearby-refused");
+        let id = rig.id.clone();
+        assert!(asked(&mut rig).await);
+        rig.hub.hotspot_joined(id.clone(), NearbyKind::Group, Err(HOTSPOT_DECLINED.to_owned())).await;
+        assert!(!asked(&mut rig).await, "the same phone right after a no");
+        rig.hub.expect_network(&id);
+        rig.hub.hotspot_due.clear();
+        assert!(asked(&mut rig).await, "this desktop wants a network now");
     }
 }

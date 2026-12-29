@@ -118,6 +118,8 @@ def main() -> int:
                 "key_mgmt": settings["802-11-wireless-security"]["key-mgmt"],
                 "autoconnect": settings["connection"]["autoconnect"],
                 "persist": options.get("persist"),
+                "ipv4": settings["ipv4"],
+                "ipv6": settings["ipv6"],
                 "fails": failing,
                 **({"stuck": stuck} if group else {}),
             })

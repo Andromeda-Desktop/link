@@ -6,9 +6,10 @@
 #
 # Proves:
 # 1. A phone send over 1 MiB to a desktop whose hello lists feature:wifi-direct-join creates a group instead of the
-#    hotspot: the phone sends the group's credentials, the desktop, its Wi-Fi idle, joins that SSID with that
-#    passphrase as a volatile, not autoconnected profile without asking, the session moves (via "wifi-direct"), and
-#    8 MiB arrives with a matching SHA-256. No hotspot starts and D-Bus signals no Hotspot or HotspotRequested.
+#    hotspot: the phone sends the group's credentials, the desktop, its Wi-Fi idle, asks the user about a group it did
+#    not request (HotspotRequested), joins that SSID with that passphrase as a volatile, not autoconnected profile
+#    that takes no route and no DNS server from the phone, the session moves (via "wifi-direct"), and 8 MiB arrives
+#    with a matching SHA-256. No hotspot starts. A SendFiles of the desktop then joins a group without asking.
 # 2. A desktop SendFiles over 1 MiB while the desktop's Wi-Fi has a connection of its own and no second interface can
 #    be added: the desktop asks the user (HotspotRequested with the group's SSID) before it leaves its network, joins
 #    once allowed, and 8 MiB reaches the phone over the group. With the nearby grant ("Always Allow") it joins
@@ -113,16 +114,25 @@ del join["t"]
 assert join == {"call": "add-and-activate", "device": "/org/freedesktop/NetworkManager/Devices/2",
                 "specific": "/org/freedesktop/NetworkManager/AccessPoint/1", "ssid": sys.argv[2],
                 "psk": "group pass 1", "key_mgmt": "wpa-psk", "autoconnect": False, "persist": "volatile",
-                "fails": False, "stuck": False}, join
+                "ipv4": {"method": "auto", "never-default": True, "ignore-auto-routes": True, "ignore-auto-dns": True},
+                "ipv6": {"method": "disabled"}, "fails": False, "stuck": False}, join
 PY
-! signalled Hotspot || fail "D-Bus signalled Hotspot for a group joined beside the desktop's network"
-! signalled HotspotRequested || fail "the desktop asked to leave a Wi-Fi it was not on"
+grep -qx "$GROUP" "$OUT/asks.txt" || fail "the desktop joined a group it did not request without asking"
 record '{"step":"phone-send-joins-group","path":"idle-wifi","bytes":8388608,"sha256_match":true,"hotspot_started":false}'
 
 wait_for 90 "the phone never ended the idle group" grep -q "wifi-direct stopped" "$OUT/hold.log"
 wait_for 10 "the desktop did not leave the group" eval '[[ $(nm_calls deactivate) == 1 ]]'
 wait_for 20 "the phone was not back on Bluetooth after the group" eval '[[ $(last_via) == bluetooth ]]'
 record '{"step":"idle-group-ends-back-on-bluetooth"}'
+
+ASKS=$(wc -l < "$OUT/asks.txt")
+python3 "$ROOT/tests/e2e/link_send_files.py" "$ID" "$RUNTIME/src/group.bin" > /dev/null || fail "SendFiles on idle Wi-Fi"
+wait_for 60 "the desktop's 8 MiB never reached the phone over its own group" test -f "$PHONE_DL/group.bin"
+[[ $(wc -l < "$OUT/asks.txt") == "$ASKS" ]] || fail "the desktop asked about the group it requested itself"
+record '{"step":"desktop-send-joins-group","path":"idle-wifi"}'
+rm "$PHONE_DL/group.bin"
+wait_for 90 "the desktop's group never ended" eval '[[ $(nm_calls deactivate) == 2 ]]'
+wait_for 20 "the phone was not back on Bluetooth after the desktop's group" eval '[[ $(last_via) == bluetooth ]]'
 
 touch "$RUNTIME/nm-fail-wifi-busy"
 JOINS=$(nm_calls add-and-activate)
@@ -131,10 +141,10 @@ python3 "$ROOT/tests/e2e/link_send_files.py" "$ID" "$RUNTIME/src/group.bin" > /d
 wait_for 60 "the desktop's 8 MiB never reached the phone over the group" test -f "$PHONE_DL/group.bin"
 [[ $(sha "$RUNTIME/src/group.bin") == $(sha "$PHONE_DL/group.bin") ]] || fail "the desktop's file differs on the phone"
 (( $(nm_calls add-and-activate) > JOINS )) || fail "the desktop's send did not join a group"
-grep -qx "$GROUP" "$OUT/asks.txt" || fail "the desktop left its Wi-Fi for the group without asking"
+(( $(wc -l < "$OUT/asks.txt") > ASKS )) || fail "the desktop left its Wi-Fi for the group without asking"
 grep -q "no spare Wi-Fi interface" "$OUT/linkd.log" || fail "the desktop did not look for a second interface first"
 record '{"step":"desktop-send-asks-then-joins-group","path":"leave-wifi","bytes":8388608,"sha256_match":true}'
-wait_for 90 "the second group never ended" eval '[[ $(nm_calls deactivate) == 2 ]]'
+wait_for 90 "the second group never ended" eval '[[ $(nm_calls deactivate) == 3 ]]'
 wait_for 20 "the phone was not back on Bluetooth after the second group" eval '[[ $(last_via) == bluetooth ]]'
 
 # "Always Allow": the nearby grant leaves the desktop's Wi-Fi without a question, and says so.
@@ -147,7 +157,7 @@ wait_for 60 "the granted 8 MiB never reached the phone" test -f "$PHONE_DL/group
 [[ $(wc -l < "$OUT/asks.txt") == "$ASKS" ]] || fail "the desktop asked although the phone has the nearby grant"
 (( $(grep -c "member=Hotspot\$" "$OUT/signals.txt") > HOTSPOTS )) || fail "D-Bus did not signal Hotspot for the granted join"
 record '{"step":"nearby-grant-joins-without-asking"}'
-wait_for 90 "the third group never ended" eval '[[ $(nm_calls deactivate) == 3 ]]'
+wait_for 90 "the third group never ended" eval '[[ $(nm_calls deactivate) == 4 ]]'
 wait_for 20 "the phone was not back on Bluetooth after the third group" eval '[[ $(last_via) == bluetooth ]]'
 link SetGrant "'$ID'" nearby false > /dev/null || fail "SetGrant nearby false"
 rm "$RUNTIME/nm-fail-wifi-busy"
@@ -162,7 +172,7 @@ grep -q '"fails": true' "$OUT/nm.jsonl" || fail "the desktop did not try the fai
 grep -q "hotspot started" "$OUT/hold.log" || fail "the phone did not start its hotspot after the group failed"
 record '{"step":"failed-group-falls-back-to-hotspot","bytes":8388608,"sha256_match":true}'
 
-wait_for 90 "the fallback hotspot never ended" eval '[[ $(nm_calls deactivate) == 5 ]]'
+wait_for 90 "the fallback hotspot never ended" eval '[[ $(nm_calls deactivate) == 6 ]]'
 wait_for 20 "the phone was not back on Bluetooth after the fallback hotspot" eval '[[ $(last_via) == bluetooth ]]'
 kill "$HOLD"
 wait "$HOLD" || true

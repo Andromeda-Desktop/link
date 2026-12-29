@@ -122,7 +122,8 @@ join = next(call for call in calls if call["call"] == "add-and-activate")
 assert join == {"call": "add-and-activate", "device": "/org/freedesktop/NetworkManager/Devices/2",
                 "specific": "/org/freedesktop/NetworkManager/AccessPoint/1", "ssid": "AndromedaTest",
                 "psk": "secret pass 1", "key_mgmt": "wpa-psk", "autoconnect": False, "persist": "volatile",
-                "fails": False}, join
+                "ipv4": {"method": "auto", "never-default": True, "ignore-auto-routes": True, "ignore-auto-dns": True},
+                "ipv6": {"method": "disabled"}, "fails": False}, join
 PY
 wait_for 60 "the phone's 32 MiB never reached the desktop" test -f "$DOWNLOADS/up.bin"
 [[ $(sha "$RUNTIME/src/up.bin") == $(sha "$DOWNLOADS/up.bin") ]] || fail "the phone's file differs on the desktop"

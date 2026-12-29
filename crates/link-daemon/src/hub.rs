@@ -594,6 +594,10 @@ pub struct Hub {
     waiting: Vec<Waiting>,
     /// Phones on Bluetooth already asked for their hotspot by browsing, which does not wait for it.
     hotspot_asked: HashSet<DeviceId>,
+    /// Until when a group a phone names answers this desktop's own request for one.
+    hotspot_due: HashMap<DeviceId, Instant>,
+    /// Until when a phone whose network was not wanted is not asked about again; it goes from its group to its hotspot.
+    hotspot_refused: HashMap<DeviceId, Instant>,
     browsing: browse::Browsing,
     /// Phones whose `adb reverse` reaches this desktop's USB listener; a phone that connects meanwhile gets usb-ready.
     usb_cables: usize,
@@ -749,6 +753,8 @@ impl Hub {
             beacon: None,
             waiting: Vec::new(),
             hotspot_asked: HashSet::new(),
+            hotspot_due: HashMap::new(),
+            hotspot_refused: HashMap::new(),
             browsing: browse::Browsing::default(),
             usb_cables: 0,
             features: HashMap::new(),
@@ -1783,6 +1789,7 @@ impl Hub {
     async fn end_session(&mut self, id: &DeviceId) {
         self.end_streams(id).await;
         self.hotspot_asked.remove(id);
+        self.hotspot_due.remove(id);
         self.browsing.disconnected(id);
         self.messages.disconnected(id);
         self.mirrors.fail(id, crate::mirror::Failure::NotConnected);
