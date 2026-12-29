@@ -20,6 +20,8 @@ use crate::bluetooth::{ADAPTER_RETRY, Adapter};
 /// Above any QUIC packet, so one SDU always holds one packet.
 const MTU: u16 = 2048;
 const BACKLOG: i32 = 4;
+const PSM_TRIES: usize = 10;
+const PSM_RETRY: std::time::Duration = std::time::Duration::from_millis(500);
 const ADAPTER: &str = "/org/bluez/hci0";
 const ADVERTISEMENT_PATH: &str = "/org/andromeda/Link1/Advertisement";
 /// E2E only: a Unix `SOCK_SEQPACKET` socket stands in for L2CAP, so the link path runs without radios.
@@ -43,7 +45,7 @@ impl MessageLink for L2cap {
 
 /// Accepts links on the test socket when one is set, else on the radio when `radio` (`BlueZ` took the RFCOMM
 /// profile). Logs and gives up when neither works: RFCOMM still carries Bluetooth. Returns whether it listens.
-pub fn start(socket: Arc<PathSocket>, radio: bool) -> bool {
+pub async fn start(socket: Arc<PathSocket>, radio: bool) -> bool {
     if let Some(path) = std::env::var_os(TEST_SOCKET) {
         return test_listen(path.as_ref(), socket)
             .inspect_err(|error| log::error!("the test L2CAP socket: {error}"))
@@ -52,7 +54,16 @@ pub fn start(socket: Arc<PathSocket>, radio: bool) -> bool {
     if !radio {
         return false;
     }
-    let listener = match listen() {
+    let mut listening = listen();
+    // A linkd that just gave up the RFCOMM profile may hold the PSM a moment longer.
+    for _ in 0..PSM_TRIES {
+        if !listening.as_ref().is_err_and(|error| error.kind() == io::ErrorKind::AddrInUse) {
+            break;
+        }
+        tokio::time::sleep(PSM_RETRY).await;
+        listening = listen();
+    }
+    let listener = match listening {
         Ok(listener) => listener,
         Err(error) => {
             log::info!("Bluetooth LE unavailable: {error}");

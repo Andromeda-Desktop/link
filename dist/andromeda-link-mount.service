@@ -3,6 +3,7 @@ Description=Andromeda Link, connected phones' files at ~/Phone
 PartOf=andromeda-session.target
 After=andromeda-session.target andromeda-linkd.service
 Wants=andromeda-linkd.service
+ConditionUser=!@system
 
 [Service]
 Slice=background.slice

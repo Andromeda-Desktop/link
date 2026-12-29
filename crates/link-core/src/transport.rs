@@ -104,6 +104,9 @@ pub fn path_server_endpoint(identity: &Identity, socket: Arc<PathSocket>) -> Res
     )?)
 }
 
+/// The desktop's UDP port. Unassigned at IANA; the ufw profile `Andromeda Link` opens it.
+pub const DEFAULT_PORT: u16 = 4717;
+
 /// The desktop's endpoint on a [`PathSocket`] bound to `addr`, so phones reach it over UDP and message links alike.
 pub struct PathServer {
     pub endpoint: quinn::Endpoint,
@@ -116,9 +119,8 @@ pub struct PathServer {
 impl PathServer {
     pub fn bind(identity: &Identity, addr: SocketAddr) -> Result<Self, Error> {
         let config = server_config(identity)?;
-        let udp = std::net::UdpSocket::bind(addr)?;
-        let puncher = Puncher(Arc::new(udp.try_clone()?));
-        let socket = PathSocket::new(udp)?;
+        let socket = PathSocket::new(std::net::UdpSocket::bind(addr)?)?;
+        let puncher = Puncher(socket.clone());
         let endpoint = path_server_endpoint(identity, socket.clone())?;
         Ok(Self { endpoint, puncher, socket, config, client: client_config(identity)? })
     }
@@ -155,19 +157,16 @@ impl PathServer {
 /// Sends from the server's own socket, so a stateful firewall in front of it takes a peer's dial from an address it
 /// was sent to for a reply.
 #[derive(Clone)]
-pub struct Puncher(Arc<std::net::UdpSocket>);
+pub struct Puncher(Arc<PathSocket>);
 
 impl Puncher {
-    /// One byte to each address: not QUIC, so the peer's endpoint drops it.
+    /// One byte to each address from each port the peer may dial: not QUIC, so the peer's endpoint drops it.
     pub fn punch(&self, addresses: &[SocketAddr]) {
-        let dual_stack = self.0.local_addr().is_ok_and(|local| local.is_ipv6());
-        for &addr in addresses {
-            let to = match addr {
-                SocketAddr::V4(v4) if dual_stack => SocketAddr::new(v4.ip().to_ipv6_mapped().into(), v4.port()),
-                addr => addr,
-            };
-            if let Err(error) = self.0.send_to(&[0], to) {
-                log::info!("punching toward {addr}: {error}");
+        for udp in self.0.raw() {
+            for &addr in addresses {
+                if let Err(error) = udp.send_to(&[0], self.0.native(addr)) {
+                    log::info!("punching toward {addr}: {error}");
+                }
             }
         }
     }

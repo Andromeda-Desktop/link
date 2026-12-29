@@ -11,7 +11,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::os::fd::{AsFd, OwnedFd};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::task::{Context, Poll, Waker, ready};
 use std::time::{Duration, Instant};
 
@@ -348,25 +348,46 @@ impl Shared {
 /// Where the last send that would block went, so the poller waits for room there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Blocked {
-    Udp,
+    /// The first UDP socket, or the added one.
+    Udp { added: bool },
     /// A batch of `packets` did not fit link `id`'s queue.
-    Link {
-        id: LinkId,
-        packets: usize,
-    },
+    Link { id: LinkId, packets: usize },
+}
+
+struct Udp {
+    socket: Arc<dyn AsyncUdpSocket>,
+    /// The same socket, for packets quinn does not send.
+    raw: std::net::UdpSocket,
+}
+
+impl Udp {
+    fn new(udp: std::net::UdpSocket) -> io::Result<Self> {
+        let runtime = quinn::default_runtime().ok_or_else(|| io::Error::other("no async runtime"))?;
+        Ok(Self { raw: udp.try_clone()?, socket: runtime.wrap_udp_socket(udp)? })
+    }
+}
+
+/// Where a UDP peer last sent to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SentTo {
+    /// The local address, where the platform reports it. quinn keeps a server connection's first local address for
+    /// good (quinn-proto 0.11), which no longer exists once the desktop's network changes under a migrated phone.
+    local: Option<IpAddr>,
+    /// The socket: [`PathSocket::added`] when true, else the first.
+    added: bool,
 }
 
 pub struct PathSocket {
-    udp: Arc<dyn AsyncUdpSocket>,
-    /// The same socket, for packets quinn does not send.
-    raw: std::net::UdpSocket,
+    udp: Udp,
+    /// A second socket on a better port ([`PathSocket::listen_also`]). Peers that sent to the first keep it.
+    added: OnceLock<Udp>,
+    /// The endpoint's task, waiting for a packet with no added socket to wait on.
+    receiver: Mutex<Option<Waker>>,
     shared: Arc<Shared>,
     inbound_tx: mpsc::Sender<(SocketAddr, Vec<u8>)>,
     inbound: Mutex<mpsc::Receiver<(SocketAddr, Vec<u8>)>>,
     blocked: Mutex<Blocked>,
-    /// The local address each UDP peer last sent to. quinn keeps a server connection's first local address for good
-    /// (quinn-proto 0.11), which no longer exists once the desktop's network changes under a migrated phone.
-    replies_from: Mutex<HashMap<SocketAddr, IpAddr>>,
+    replies_from: Mutex<HashMap<SocketAddr, SentTo>>,
 }
 
 impl fmt::Debug for PathSocket {
@@ -424,22 +445,37 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 impl PathSocket {
     pub fn new(udp: std::net::UdpSocket) -> io::Result<Arc<Self>> {
-        let runtime = quinn::default_runtime().ok_or_else(|| io::Error::other("no async runtime"))?;
         let (inbound_tx, inbound) = mpsc::channel(INBOUND);
         Ok(Arc::new(Self {
-            raw: udp.try_clone()?,
-            udp: runtime.wrap_udp_socket(udp)?,
+            udp: Udp::new(udp)?,
+            added: OnceLock::new(),
+            receiver: Mutex::default(),
             shared: Arc::default(),
             inbound_tx,
             inbound: Mutex::new(inbound),
-            blocked: Mutex::new(Blocked::Udp),
+            blocked: Mutex::new(Blocked::Udp { added: false }),
             replies_from: Mutex::new(HashMap::new()),
         }))
     }
 
+    /// Listens on `udp` too, once, and names its address as this socket's own from now on. It must be of the first
+    /// socket's address family. Connections over the first socket go on.
+    pub fn listen_also(&self, udp: std::net::UdpSocket) -> io::Result<()> {
+        self.added.set(Udp::new(udp)?).map_err(|_| io::Error::from(io::ErrorKind::AlreadyExists))?;
+        if let Some(receiver) = lock(&self.receiver).take() {
+            receiver.wake();
+        }
+        Ok(())
+    }
+
+    /// The sockets for packets quinn does not send.
+    pub(crate) fn raw(&self) -> impl Iterator<Item = &std::net::UdpSocket> {
+        std::iter::once(&self.udp).chain(self.added.get()).map(|udp| &udp.raw)
+    }
+
     /// `addr` as the UDP socket takes it: a dual-stack socket sends to IPv4 peers at IPv4-mapped addresses.
-    fn native(&self, addr: SocketAddr) -> SocketAddr {
-        match (addr, self.udp.local_addr()) {
+    pub(crate) fn native(&self, addr: SocketAddr) -> SocketAddr {
+        match (addr, self.udp.socket.local_addr()) {
             (SocketAddr::V4(v4), Ok(SocketAddr::V6(_))) => SocketAddr::new(v4.ip().to_ipv6_mapped().into(), v4.port()),
             _ => addr,
         }
@@ -451,7 +487,7 @@ impl PathSocket {
     pub fn open_toward(&self, addresses: &[SocketAddr], ttl: u8) {
         for &addr in addresses {
             for _ in 0..3 {
-                if let Err(error) = send_with_ttl(&self.raw, self.native(addr), ttl) {
+                if let Err(error) = send_with_ttl(&self.added.get().unwrap_or(&self.udp).raw, self.native(addr), ttl) {
                     log::info!("opening toward {addr}: {error}");
                     break;
                 }
@@ -836,40 +872,59 @@ impl Controller for PathController {
 }
 
 impl PathSocket {
-    /// The source for a packet to `peer`: the address `peer` last sent to, where quinn asks for one.
-    fn reply_from(&self, peer: SocketAddr, asked: Option<IpAddr>) -> Option<IpAddr> {
-        asked.map(|asked| lock(&self.replies_from).get(&canonical(peer)).copied().unwrap_or(asked))
+    /// Sends to the UDP peer `to` from where it last sent to: that socket, and that address where quinn asks for one.
+    /// A new peer hears from the added socket when there is one.
+    fn send_udp(&self, to: SocketAddr, transmit: &Transmit) -> io::Result<()> {
+        let sent_to = lock(&self.replies_from).get(&canonical(to)).copied();
+        let added = self.added.get().filter(|_| sent_to.is_none_or(|sent_to| sent_to.added));
+        let local = sent_to.and_then(|sent_to| sent_to.local);
+        let result = added.unwrap_or(&self.udp).socket.try_send(&Transmit {
+            destination: to,
+            src_ip: transmit.src_ip.map(|asked| local.unwrap_or(asked)),
+            ..*transmit
+        });
+        if result.as_ref().is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock) {
+            *lock(&self.blocked) = Blocked::Udp { added: added.is_some() };
+        }
+        result
+    }
+
+    /// Receives from either UDP socket; true for the added one.
+    fn poll_udp(
+        &self,
+        cx: &mut Context,
+        bufs: &mut [IoSliceMut<'_>],
+        meta: &mut [RecvMeta],
+    ) -> Poll<io::Result<(usize, bool)>> {
+        if self.added.get().is_none() {
+            // Registered before the check below, so a socket added in between still wakes this task.
+            *lock(&self.receiver) = Some(cx.waker().clone());
+        }
+        if let Some(added) = self.added.get()
+            && let Poll::Ready(received) = added.socket.poll_recv(cx, bufs, meta)
+        {
+            return Poll::Ready(received.map(|received| (received, true)));
+        }
+        self.udp.socket.poll_recv(cx, bufs, meta).map_ok(|received| (received, false))
     }
 }
 
 impl AsyncUdpSocket for PathSocket {
     fn create_io_poller(self: Arc<Self>) -> Pin<Box<dyn UdpPoller>> {
-        let udp = self.udp.clone().create_io_poller();
-        Box::pin(PathPoller { socket: self, udp })
+        let udp = self.udp.socket.clone().create_io_poller();
+        Box::pin(PathPoller { socket: self, udp, added: None })
     }
 
     fn try_send(&self, transmit: &Transmit) -> io::Result<()> {
         let via = lock(&self.shared.routes).to.get(&canonical(transmit.destination)).copied();
-        let result = match via {
-            Some(Hop::Link(id)) => {
-                // A link that ends here drops its routes too, so the next send goes elsewhere.
-                return self.shared.slot(id).map_or(Ok(()), |slot| self.send_link(id, &slot, transmit));
-            }
-            Some(Hop::Udp(addr)) => self.udp.try_send(&Transmit {
-                destination: self.native(addr),
-                src_ip: self.reply_from(addr, transmit.src_ip),
-                ..*transmit
-            }),
+        match via {
+            // A link that ends here drops its routes too, so the next send goes elsewhere.
+            Some(Hop::Link(id)) => self.shared.slot(id).map_or(Ok(()), |slot| self.send_link(id, &slot, transmit)),
+            Some(Hop::Udp(addr)) => self.send_udp(self.native(addr), transmit),
             // Its link ended; no UDP route leads there.
-            None if is_link_address(transmit.destination) => return Ok(()),
-            None => self
-                .udp
-                .try_send(&Transmit { src_ip: self.reply_from(transmit.destination, transmit.src_ip), ..*transmit }),
-        };
-        if result.as_ref().is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock) {
-            *lock(&self.blocked) = Blocked::Udp;
+            None if is_link_address(transmit.destination) => Ok(()),
+            None => self.send_udp(transmit.destination, transmit),
         }
-        result
     }
 
     fn poll_recv(
@@ -891,18 +946,18 @@ impl AsyncUdpSocket for PathSocket {
             *first = RecvMeta { addr, len, stride: len, ..RecvMeta::default() };
             return Poll::Ready(Ok(1));
         }
-        let received = ready!(self.udp.poll_recv(cx, bufs, meta))?;
+        let (received, added) = ready!(self.poll_udp(cx, bufs, meta))?;
         {
             let mut replies_from = lock(&self.replies_from);
             for meta in meta.iter().take(received) {
-                let Some(local) = meta.dst_ip else { continue };
+                let sent_to = SentTo { local: meta.dst_ip, added };
                 let peer = canonical(meta.addr);
-                if replies_from.get(&peer) != Some(&local) {
+                if replies_from.get(&peer) != Some(&sent_to) {
                     // Each address a phone sends from adds one entry; old ones are only stale.
                     if replies_from.len() >= 256 {
                         replies_from.clear();
                     }
-                    replies_from.insert(peer, local);
+                    replies_from.insert(peer, sent_to);
                 }
             }
         }
@@ -918,25 +973,27 @@ impl AsyncUdpSocket for PathSocket {
     }
 
     fn local_addr(&self) -> io::Result<SocketAddr> {
-        self.udp.local_addr()
+        self.added.get().unwrap_or(&self.udp).socket.local_addr()
     }
 
     fn max_transmit_segments(&self) -> usize {
-        self.udp.max_transmit_segments().min(QUEUE)
+        self.udp.socket.max_transmit_segments().min(QUEUE)
     }
 
     fn max_receive_segments(&self) -> usize {
-        self.udp.max_receive_segments()
+        self.udp.socket.max_receive_segments()
     }
 
     fn may_fragment(&self) -> bool {
-        self.udp.may_fragment()
+        self.udp.socket.may_fragment()
     }
 }
 
 struct PathPoller {
     socket: Arc<PathSocket>,
     udp: Pin<Box<dyn UdpPoller>>,
+    /// Made at the first send the added socket blocks.
+    added: Option<Pin<Box<dyn UdpPoller>>>,
 }
 
 impl fmt::Debug for PathPoller {
@@ -955,7 +1012,14 @@ impl UdpPoller for PathPoller {
             *lock(&slot.writable) = Some(cx.waker().clone());
             return if slot.tx.capacity() >= packets { Poll::Ready(Ok(())) } else { Poll::Pending };
         }
-        self.udp.as_mut().poll_writable(cx)
+        let this = &mut *self;
+        if blocked == (Blocked::Udp { added: true })
+            && let Some(added) = this.socket.added.get()
+        {
+            let poller = this.added.get_or_insert_with(|| added.socket.clone().create_io_poller());
+            return poller.as_mut().poll_writable(cx);
+        }
+        this.udp.as_mut().poll_writable(cx)
     }
 }
 
@@ -1036,6 +1100,46 @@ mod tests {
         assert_eq!(got, TOTAL);
         assert!(seen_link, "the desktop never saw the connection on the link");
         assert_eq!(last.port(), phone_socket.local_addr()?.port(), "the connection did not move back to UDP");
+        Ok(())
+    }
+
+    /// A server that adds a port takes new dials there, names it as its own, and keeps the connections on the first.
+    #[tokio::test]
+    async fn an_added_port_takes_new_dials_and_keeps_the_old_connections() -> Result {
+        async fn echo(from: &quinn::Connection, to: &quinn::Connection) -> Result {
+            let mut send = from.open_uni().await?;
+            send.write_all(b"hello").await?;
+            send.finish()?;
+            let read = async {
+                Ok::<_, Box<dyn std::error::Error + Send + Sync>>(to.accept_uni().await?.read_to_end(64).await?)
+            };
+            assert_eq!(tokio::time::timeout(Duration::from_secs(5), read).await??, b"hello");
+            Ok(())
+        }
+        let server = PathServer::bind(&Identity::generate()?, "[::1]:0".parse()?)?;
+        let first_port = server.socket.local_addr()?;
+        let old_phone =
+            Dialer::on_path(&Identity::generate()?, PathSocket::new(std::net::UdpSocket::bind("[::]:0")?)?)?;
+        let new_phone =
+            Dialer::on_path(&Identity::generate()?, PathSocket::new(std::net::UdpSocket::bind("[::]:0")?)?)?;
+        let accept = async || {
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(server.endpoint.accept().await.ok_or("none")?.await?)
+        };
+
+        let (old, old_on_desktop) = tokio::join!(old_phone.dial(first_port, ServerPin::Any), accept());
+        let (old, old_on_desktop) = (old?, old_on_desktop?);
+
+        server.socket.listen_also(std::net::UdpSocket::bind("[::1]:0")?)?;
+        let added_port = server.endpoint.local_addr()?;
+        assert_ne!(added_port, first_port);
+        let dials = async { tokio::join!(new_phone.dial(added_port, ServerPin::Any), accept()) };
+        let (new, new_on_desktop) = tokio::time::timeout(Duration::from_secs(5), dials).await?;
+        let (new, new_on_desktop) = (new?, new_on_desktop?);
+
+        for (phone, desktop) in [(&old.connection, &old_on_desktop), (&new.connection, &new_on_desktop)] {
+            echo(phone, desktop).await?;
+            echo(desktop, phone).await?;
+        }
         Ok(())
     }
 

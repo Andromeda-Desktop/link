@@ -55,19 +55,10 @@ pub struct Bluetooth {
     pub incoming: mpsc::Receiver<Connection>,
     /// The desktop takes QUIC over an LE L2CAP channel too, beside RFCOMM.
     pub le: bool,
-    /// What keeps the service registered; None for the test socket.
-    #[cfg_attr(
-        any(target_os = "macos", windows),
-        expect(dead_code, reason = "macOS keeps the service on its run loop thread; Windows registers none")
-    )]
-    registration: Option<Registration>,
+    /// `BlueZ` serves Link on the adapter, not the test socket.
+    #[cfg(target_os = "linux")]
+    radio: bool,
 }
-
-/// The profile lives as long as this connection to the system bus.
-#[cfg(target_os = "linux")]
-type Registration = zbus::Connection;
-#[cfg(not(target_os = "linux"))]
-type Registration = ();
 
 /// A connected RFCOMM socket. Windows has no Bluetooth backend yet, so no connection exists there.
 #[cfg(unix)]
@@ -80,7 +71,7 @@ impl Bluetooth {
     #[cfg_attr(not(target_os = "linux"), expect(clippy::unused_self, reason = "only BlueZ refuses unbonded devices"))]
     pub fn unbonded(&self) -> watch::Sender<Accept> {
         #[cfg(target_os = "linux")]
-        if self.registration.is_some() {
+        if self.radio {
             return accept_unbonded();
         }
         // macOS asks the user itself when an unpaired device connects.
@@ -93,7 +84,7 @@ impl Bluetooth {
     pub fn pairing_beacon(&self) -> watch::Sender<bool> {
         let (tx, rx) = watch::channel(false);
         #[cfg(target_os = "linux")]
-        if let (Some(_), Some(address)) = (&self.registration, &self.address) {
+        if let (true, Some(address)) = (self.radio, &self.address) {
             tokio::spawn(beacon(address.clone(), rx));
         }
         #[cfg(not(target_os = "linux"))]
@@ -104,9 +95,10 @@ impl Bluetooth {
     /// Whether `BlueZ` serves Link on the adapter, not the test socket.
     #[cfg(target_os = "linux")]
     pub fn on_radio(&self) -> bool {
-        self.registration.is_some()
+        self.radio
     }
 
+    /// Resolves once the adapter serves Link, which on Linux waits for `BlueZ` as long as it takes.
     #[cfg_attr(
         windows,
         expect(clippy::unused_async, clippy::unused_async_trait_impl, reason = "the backends register asynchronously")
@@ -115,32 +107,84 @@ impl Bluetooth {
         let (tx, incoming) = mpsc::channel(BACKLOG);
         #[cfg(unix)]
         if let Some(path) = std::env::var_os(TEST_SOCKET) {
-            return match test_socket(path.as_ref(), tx) {
-                Ok(()) => Self { address: Some(TEST_ADDRESS.to_owned()), incoming, le: false, registration: None },
-                Err(error) => {
-                    log::error!("the test Bluetooth socket: {error}");
-                    Self { address: None, incoming, le: false, registration: None }
-                }
+            let address = test_socket(path.as_ref(), tx)
+                .inspect_err(|error| log::error!("the test Bluetooth socket: {error}"))
+                .ok()
+                .map(|()| TEST_ADDRESS.to_owned());
+            return Self {
+                address,
+                incoming,
+                le: false,
+                #[cfg(target_os = "linux")]
+                radio: false,
             };
         }
         #[cfg(target_os = "linux")]
-        let registered = register(tx).await.map_err(|error| error.to_string());
+        let registered = {
+            let (registered, first) = tokio::sync::oneshot::channel();
+            tokio::spawn(keep_registered(tx, registered));
+            first.await
+        };
         #[cfg(target_os = "macos")]
-        let registered = mac::register(tx).await.map(|address| ((), address));
+        let registered = mac::register(tx).await;
         #[cfg(windows)]
-        let registered: Result<((), String), _> = {
+        let registered: Result<String, _> = {
             drop(tx);
             Err("no Bluetooth backend on Windows yet")
         };
+        let address = registered
+            .inspect(|address| log::info!("Bluetooth: listening on {address}"))
+            .inspect_err(|error| log::info!("Bluetooth unavailable: {error}"))
+            .ok();
+        Self {
+            #[cfg(target_os = "linux")]
+            radio: address.is_some(),
+            address,
+            incoming,
+            le: false,
+        }
+    }
+}
+
+/// The longest wait between tries to register while `BlueZ` refuses or is missing: a computer without Bluetooth
+/// tries for as long as linkd runs.
+#[cfg(target_os = "linux")]
+const REGISTER_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Keeps the Link profile registered while linkd runs: `BlueZ` refuses it while another user's linkd, such as the
+/// login screen's, holds it, and forgets it when `bluetoothd` restarts. The adapter's address goes to `first` once.
+#[cfg(target_os = "linux")]
+async fn keep_registered(tx: mpsc::Sender<Connection>, first: tokio::sync::oneshot::Sender<String>) {
+    let mut first = Some(first);
+    let mut wait = ADAPTER_RETRY;
+    let mut failing = false;
+    loop {
+        // Watched before it registers, so a `bluetoothd` that leaves in between is seen.
+        let registered = match Adapter::watch().await {
+            Ok(adapter) => register(tx.clone()).await.map(|registered| (adapter, registered)),
+            Err(error) => Err(error),
+        };
         match registered {
-            Ok((registration, address)) => {
-                log::info!("Bluetooth: listening on {address}");
-                Self { address: Some(address), incoming, le: false, registration: Some(registration) }
+            Ok((mut adapter, (bus, address))) => {
+                match first.take() {
+                    Some(first) => drop(first.send(address)),
+                    None => log::info!("Bluetooth: listening again"),
+                }
+                (wait, failing) = (ADAPTER_RETRY, false);
+                adapter.gone().await;
+                log::info!("Bluetooth: bluetoothd left");
+                // The profile lives as long as this connection to the system bus.
+                drop(bus);
             }
             Err(error) => {
-                log::info!("Bluetooth unavailable: {error}");
-                Self { address: None, incoming, le: false, registration: None }
+                if !std::mem::replace(&mut failing, true) {
+                    log::info!("Bluetooth unavailable, retrying: {error}");
+                }
             }
+        }
+        tokio::time::sleep(wait).await;
+        if failing {
+            wait = (wait * 2).min(REGISTER_RETRY_MAX);
         }
     }
 }
@@ -339,8 +383,10 @@ async fn beacon(address: String, mut on: watch::Receiver<bool>) {
             drop(bus);
             log::info!("Bluetooth: pairing advertisement stopped");
         }
-        if on.changed().await.is_err() {
-            break;
+        let retry = want && advertising.is_none();
+        tokio::select! {
+            changed = on.changed() => if changed.is_err() { break },
+            () = tokio::time::sleep(ADAPTER_RETRY), if retry => {}
         }
     }
 }

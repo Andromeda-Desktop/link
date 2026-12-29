@@ -310,6 +310,7 @@ enum Command {
     },
     CancelPairing,
     UsbCables(usize),
+    Port(u16),
     Bluetooth {
         address: String,
         open: watch::Sender<crate::bluetooth::Accept>,
@@ -882,6 +883,7 @@ impl Hub {
             Command::StartPairing { reply } => drop(reply.send(self.start_pairing())),
             Command::CancelPairing => self.close_window(),
             Command::UsbCables(cables) => self.usb_cables(cables).await,
+            Command::Port(port) => self.set_port(port),
             Command::Bluetooth { address, open, beacon } => self.set_bluetooth(address, open, beacon),
             Command::ConfirmBtPairing { passkey, reply } => {
                 let confirmed =
@@ -1889,6 +1891,15 @@ impl Hub {
         match Advertiser::start(mdns, &self.own.device_id(), self.store.port, pairing) {
             Ok(advertiser) => self.advertiser = Some(advertiser),
             Err(error) => log::warn!("mdns: {error}"),
+        }
+    }
+
+    /// Names `port` in later pairing QR codes and in the mDNS advertisement.
+    fn set_port(&mut self, port: u16) {
+        self.store.port = port;
+        self.save();
+        if let Some(advertiser) = &mut self.advertiser {
+            log_mdns(advertiser.set_port(port));
         }
     }
 

@@ -34,6 +34,11 @@ impl HubHandle {
         self.tell(Command::UsbCables(cables)).await;
     }
 
+    /// Phones now reach this desktop at `port`.
+    pub async fn set_port(&self, port: u16) {
+        self.tell(Command::Port(port)).await;
+    }
+
     /// The adapter serves Link: `open` admits unbonded devices while it asks, `beacon` advertises a pairing window.
     /// It may come after the hub runs: macOS asks the user before the first Bluetooth use.
     pub async fn set_bluetooth(

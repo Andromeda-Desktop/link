@@ -50,11 +50,11 @@ const MDNS: u16 = 5353;
 /// Where the firewall service keeps its profiles and rules.
 const FIREWALL_POLICY: &str = r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy";
 
-/// Watches until the process ends; `port` is linkd's bound QUIC port.
-pub fn start(hub: HubHandle, mdns: Option<mdns_sd::ServiceDaemon>, port: u16) {
+/// Watches until the process ends; `endpoint` is linkd's QUIC endpoint, whose port phones dial.
+pub fn start(hub: HubHandle, mdns: Option<mdns_sd::ServiceDaemon>, endpoint: quinn::Endpoint) {
     let runtime = tokio::runtime::Handle::current();
     let spawned = std::thread::Builder::new().name("win-net".to_owned()).spawn(move || {
-        if let Err(error) = run(&runtime, &hub, mdns.as_ref(), port) {
+        if let Err(error) = run(&runtime, &hub, mdns.as_ref(), &endpoint) {
             log::warn!("network watch stopped; LanState stays unknown and mDNS follows no changes: {error:#}");
         }
     });
@@ -67,7 +67,7 @@ fn run(
     runtime: &tokio::runtime::Handle,
     hub: &HubHandle,
     mdns: Option<&mdns_sd::ServiceDaemon>,
-    port: u16,
+    endpoint: &quinn::Endpoint,
 ) -> anyhow::Result<()> {
     let program = std::fs::canonicalize(std::env::current_exe()?).context("finding andromeda-linkd.exe")?;
     // SAFETY: once per thread, before any COM call on it.
@@ -86,6 +86,7 @@ fn run(
         .ok();
     let mut last = None;
     loop {
+        let port = endpoint.local_addr()?.port();
         let state = facts(&networks, &program).map_or_else(
             |error| {
                 log::warn!("cannot read the firewall: {error:#}");
