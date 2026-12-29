@@ -29,12 +29,12 @@ build() {
   # Own target dir: makepkg flags differ from dev builds, so a shared dir rebuilds everything each time.
   export CARGO_TARGET_DIR=$ROOT/target/arch
   RUSTFLAGS="${RUSTFLAGS//-C target-cpu=native/}" CFLAGS="${CFLAGS//-flto=auto/}" CXXFLAGS="${CXXFLAGS//-flto=auto/}" cargo build --release --locked \
-    -p link-daemon -p link-session -p link-mount
+    -p link-daemon -p link-session -p link-mount -p link-touchpad
 }
 
 package() {
   local bin=$ROOT/target/arch/release dist=$ROOT/dist user=$pkgdir/usr/lib/systemd/user
-  for b in andromeda-linkd andromeda-link-mount andromeda-link-session; do
+  for b in andromeda-linkd andromeda-link-mount andromeda-link-session andromeda-link-touchpad; do
     install -Dm755 "$bin/$b" "$pkgdir/usr/bin/$b"
   done
   install -d "$user/graphical-session.target.wants"
@@ -50,7 +50,11 @@ package() {
     "$pkgdir/usr/lib/firewalld/services/andromeda-link-localsend.xml"
   install -Dm644 "$dist/60-andromeda-link-bluetooth.conf" \
     "$pkgdir/usr/share/wireplumber/wireplumber.conf.d/60-andromeda-link-bluetooth.conf"
-  install -Dm644 "$dist/60-andromeda-link-uinput.rules" "$pkgdir/usr/lib/udev/rules.d/60-andromeda-link-uinput.rules"
+  for s in andromeda-link-touchpad.socket andromeda-link-touchpad@.service; do
+    install -Dm644 "$dist/$s" "$pkgdir/usr/lib/systemd/system/$s"
+  done
+  install -d "$pkgdir/usr/lib/systemd/system/sockets.target.wants"
+  ln -s ../andromeda-link-touchpad.socket "$pkgdir/usr/lib/systemd/system/sockets.target.wants/"
   install -Dm644 "$dist/andromeda-link-camera.service" "$pkgdir/usr/lib/systemd/system/andromeda-link-camera.service"
   install -d "$pkgdir/usr/lib/systemd/system/multi-user.target.wants"
   ln -s ../andromeda-link-camera.service "$pkgdir/usr/lib/systemd/system/multi-user.target.wants/"

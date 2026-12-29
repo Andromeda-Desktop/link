@@ -138,14 +138,29 @@ fn input_ended(
     }
 }
 
+/// Where the touchpad stands in the optional capabilities.
+#[cfg(target_os = "linux")]
+const TOUCHPAD: usize = 5;
+/// How often to look for the touchpad service, ten seconds apart, before it counts as not there. A desktop without
+/// `/dev/uinput` starts and ends the service each time.
+#[cfg(target_os = "linux")]
+const TOUCHPAD_TRIES: u8 = 6;
+
 /// Feeds a phone's fingers to the touchpad; the daemon sends them only from devices holding the input grant.
 #[cfg(target_os = "linux")]
-fn on_remote_touch(
-    signal: &link_api::RemoteTouch,
-    touchpad: &mut Option<input::uinput::Touchpad>,
-) -> anyhow::Result<()> {
-    let (Ok(args), Some(pad)) = (signal.args(), touchpad.as_mut()) else { return Ok(()) };
-    pad.touch(args.device_id, &args.contacts).context("the uinput touchpad stopped")
+fn on_remote_touch(signal: &link_api::RemoteTouch, touchpad: &mut Option<input::uinput::Touchpad>) {
+    let (Ok(args), Some(pad)) = (signal.args(), touchpad.as_mut()) else { return };
+    let touched = pad.touch(args.device_id, &args.contacts);
+    keep_touchpad(touchpad, touched);
+}
+
+/// A touchpad whose service stopped (an upgrade, a hang) is gone, and everything else goes on.
+#[cfg(target_os = "linux")]
+fn keep_touchpad(touchpad: &mut Option<input::uinput::Touchpad>, done: std::io::Result<()>) {
+    if let Err(error) = done {
+        log::warn!("the touchpad service stopped: {error}");
+        *touchpad = None;
+    }
 }
 
 /// [`input_ended`] for the touchpad: the fingers left down lift.
@@ -154,13 +169,13 @@ fn touch_ended(
     phone: Option<&str>,
     remote_touch: &mut link_api::RemoteTouchStream,
     touchpad: &mut Option<input::uinput::Touchpad>,
-) -> anyhow::Result<()> {
+) {
     while let Some(Some(signal)) = remote_touch.next().now_or_never() {
-        on_remote_touch(&signal, touchpad)?;
+        on_remote_touch(&signal, touchpad);
     }
-    match touchpad {
-        Some(pad) => pad.lift(phone).context("the uinput touchpad stopped"),
-        None => Ok(()),
+    if let Some(pad) = touchpad {
+        let lifted = pad.lift(phone);
+        keep_touchpad(touchpad, lifted);
     }
 }
 
@@ -394,8 +409,9 @@ async fn run() -> anyhow::Result<()> {
         speakers.refresh().await;
     }
     let mut held = input::Held::default();
-    let mut touchpad = attempt("uinput touchpad", input::uinput::Touchpad::open().map(Some).map_err(Into::into));
-    let optional = [
+    let mut touchpad = attempt("touchpad service", input::uinput::Touchpad::open().map(Some).map_err(Into::into));
+    let mut touchpad_tries = TOUCHPAD_TRIES;
+    let mut optional = [
         (clipboard.is_some(), "clipboard"),
         (input.is_some(), "input"),
         (volume.is_some(), "volume"),
@@ -403,9 +419,9 @@ async fn run() -> anyhow::Result<()> {
         (input.as_ref().is_some_and(input::Backend::shortcuts), "shortcuts"),
         (touchpad.is_some(), "touchpad"),
     ];
-    let capabilities = capabilities(optional, &system);
-    log::info!("can: {}", capabilities.join(", "));
-    report(&link, &capabilities, volume.as_ref(), &system).await;
+    let mut can = capabilities(optional, &system);
+    log::info!("can: {}", can.join(", "));
+    report(&link, &can, volume.as_ref(), &system).await;
     // The phone clip the selection serves, as (device id, clip id).
     let mut remote: Option<(String, u64)> = None;
     let mut prefetch: Option<prefetch::Prefetch> = None;
@@ -413,6 +429,14 @@ async fn run() -> anyhow::Result<()> {
     let replaced = replaced();
     tokio::pin!(replaced);
     loop {
+        // The touchpad service comes and goes without this program; phones are told.
+        let has_touchpad = &mut optional[TOUCHPAD].0;
+        if *has_touchpad != touchpad.is_some() {
+            *has_touchpad = touchpad.is_some();
+            touchpad_tries = TOUCHPAD_TRIES;
+            can = capabilities(optional, &system);
+            link.report_capabilities(&can).await;
+        }
         tokio::select! {
             Some(signal) = posted.next() => {
                 if let Ok(args) = signal.args() {
@@ -467,7 +491,13 @@ async fn run() -> anyhow::Result<()> {
                 ring.set(&link, args.device_id, args.on).await;
             }
             () = ring.timed_out() => ring.stop(&link).await,
-            _ = late_check.tick(), if (input.is_some() && !screen) || !system.has_shell() => {
+            _ = late_check.tick(), if touchpad.is_none() && touchpad_tries > 0
+                || (input.is_some() && !screen) || !system.has_shell() =>
+            {
+                if touchpad.is_none() && touchpad_tries > 0 {
+                    touchpad_tries -= 1;
+                    touchpad = tokio::task::spawn_blocking(input::uinput::Touchpad::open).await?.ok();
+                }
                 if (input.is_some() && !screen && screen::available(&bus).await)
                     || (!system.has_shell() && system::System::shell_ready(&bus).await)
                 {
@@ -478,12 +508,12 @@ async fn run() -> anyhow::Result<()> {
             Some(signal) = remote_input.next() => {
                 on_remote_input(&signal, &mut input, &mut held, |dx, dy| screen_target.point(dx, dy))?;
             }
-            Some(signal) = remote_touch.next() => on_remote_touch(&signal, &mut touchpad)?,
+            Some(signal) = remote_touch.next() => on_remote_touch(&signal, &mut touchpad),
             Some(signal) = input_over.next() => {
                 let Ok(args) = signal.args() else { continue };
                 let point = |dx, dy| screen_target.point(dx, dy);
                 input_ended(Some(args.id), &mut remote_input, &mut input, &mut held, point)?;
-                touch_ended(Some(args.id), &mut remote_touch, &mut touchpad)?;
+                touch_ended(Some(args.id), &mut remote_touch, &mut touchpad);
             }
             result = pump_input(&mut input) => result.context("the input backend stopped")?,
             Some(signal) = remote_requested.next() => {
@@ -540,9 +570,9 @@ async fn run() -> anyhow::Result<()> {
             Some(owner) = daemon_owner.next() => {
                 let point = |dx, dy| screen_target.point(dx, dy);
                 input_ended(None, &mut remote_input, &mut input, &mut held, point)?;
-                touch_ended(None, &mut remote_touch, &mut touchpad)?;
+                touch_ended(None, &mut remote_touch, &mut touchpad);
                 match owner {
-                    Some(_) => report(&link, &capabilities, volume.as_ref(), &system).await,
+                    Some(_) => report(&link, &can, volume.as_ref(), &system).await,
                     None => awake.set(false).await,
                 }
             }

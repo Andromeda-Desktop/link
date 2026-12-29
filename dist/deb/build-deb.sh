@@ -12,7 +12,7 @@ STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
 P=$STAGE/andromeda-link
 
-for b in andromeda-linkd andromeda-link-mount andromeda-link-session; do
+for b in andromeda-linkd andromeda-link-mount andromeda-link-session andromeda-link-touchpad; do
   install -Dm755 "$BIN/$b" "$P/usr/bin/$b"
 done
 U=$P/usr/lib/systemd/user
@@ -33,7 +33,11 @@ install -Dm644 "$ROOT/dist/andromeda-link-localsend.firewalld.xml" \
   "$P/usr/lib/firewalld/services/andromeda-link-localsend.xml"
 install -Dm644 "$ROOT/dist/60-andromeda-link-bluetooth.conf" \
   "$P/usr/share/wireplumber/wireplumber.conf.d/60-andromeda-link-bluetooth.conf"
-install -Dm644 "$ROOT/dist/60-andromeda-link-uinput.rules" "$P/usr/lib/udev/rules.d/60-andromeda-link-uinput.rules"
+for s in andromeda-link-touchpad.socket andromeda-link-touchpad@.service; do
+  install -Dm644 "$ROOT/dist/$s" "$P/usr/lib/systemd/system/$s"
+done
+install -d "$P/usr/lib/systemd/system/sockets.target.wants"
+ln -s ../andromeda-link-touchpad.socket "$P/usr/lib/systemd/system/sockets.target.wants/"
 install -Dm644 "$ROOT/dist/andromeda-link-camera.service" "$P/usr/lib/systemd/system/andromeda-link-camera.service"
 install -d "$P/usr/lib/systemd/system/multi-user.target.wants"
 ln -s ../andromeda-link-camera.service "$P/usr/lib/systemd/system/multi-user.target.wants/"
@@ -61,6 +65,9 @@ cat > "$P/DEBIAN/postinst" << 'EOF'
 #!/bin/sh
 set -e
 systemctl start andromeda-link-camera.service 2> /dev/null || true
+systemctl daemon-reload 2> /dev/null && systemctl start andromeda-link-touchpad.socket 2> /dev/null || true
+# An older version gave /dev/uinput to the user at the screen, by a rule that is gone.
+udevadm control --reload 2> /dev/null && setfacl -b /dev/uinput 2> /dev/null || true
 if command -v ufw > /dev/null && ufw status 2> /dev/null | grep -q '^Status: active'; then
   ufw allow 'Andromeda Link' > /dev/null 2>&1 || echo "ufw: phones cannot pair until you run: sudo ufw allow 'Andromeda Link'"
 fi

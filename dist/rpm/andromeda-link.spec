@@ -17,7 +17,7 @@ Suggests:       bluez NetworkManager iw v4l2loopback
 Clipboard, notifications, media, files, texts, and screen mirroring between an Android phone and the desktop.
 
 %install
-for b in andromeda-linkd andromeda-link-mount andromeda-link-session; do
+for b in andromeda-linkd andromeda-link-mount andromeda-link-session andromeda-link-touchpad; do
   install -Dm755 %{linkbin}/$b %{buildroot}%{_bindir}/$b
 done
 for s in andromeda-linkd andromeda-link-mount andromeda-link-session; do
@@ -33,7 +33,11 @@ install -Dm644 %{linkroot}/dist/andromeda-link-localsend.firewalld.xml \
   %{buildroot}%{_prefix}/lib/firewalld/services/andromeda-link-localsend.xml
 install -Dm644 %{linkroot}/dist/60-andromeda-link-bluetooth.conf \
   %{buildroot}%{_datadir}/wireplumber/wireplumber.conf.d/60-andromeda-link-bluetooth.conf
-install -Dm644 %{linkroot}/dist/60-andromeda-link-uinput.rules %{buildroot}%{_udevrulesdir}/60-andromeda-link-uinput.rules
+for s in andromeda-link-touchpad.socket andromeda-link-touchpad@.service; do
+  install -Dm644 %{linkroot}/dist/$s %{buildroot}%{_prefix}/lib/systemd/system/$s
+done
+install -d %{buildroot}%{_prefix}/lib/systemd/system/sockets.target.wants
+ln -s ../andromeda-link-touchpad.socket %{buildroot}%{_prefix}/lib/systemd/system/sockets.target.wants/
 install -Dm644 %{linkroot}/dist/andromeda-link-camera.service %{buildroot}%{_prefix}/lib/systemd/system/andromeda-link-camera.service
 install -d %{buildroot}%{_prefix}/lib/systemd/system/multi-user.target.wants
 ln -s ../andromeda-link-camera.service %{buildroot}%{_prefix}/lib/systemd/system/multi-user.target.wants/
@@ -45,7 +49,9 @@ install -Dm644 %{linkroot}/LICENSE %{buildroot}%{_licensedir}/%{name}/LICENSE
 
 # Phones reach the daemon only through the firewall; open whichever of firewalld and ufw runs.
 %post
-systemctl start andromeda-link-camera.service 2> /dev/null || true
+systemctl start andromeda-link-camera.service andromeda-link-touchpad.socket 2> /dev/null || true
+# An older version gave /dev/uinput to the user at the screen, by a rule that is gone.
+udevadm control --reload 2> /dev/null && setfacl -b /dev/uinput 2> /dev/null || true
 if command -v firewall-cmd > /dev/null && firewall-cmd --state > /dev/null 2>&1; then
   firewall-cmd --reload > /dev/null 2>&1 || :
   firewall-cmd --permanent --add-service=andromeda-link > /dev/null 2>&1 && firewall-cmd --reload > /dev/null 2>&1 ||
@@ -61,6 +67,7 @@ fi
 %{_bindir}/andromeda-linkd
 %{_bindir}/andromeda-link-mount
 %{_bindir}/andromeda-link-session
+%{_bindir}/andromeda-link-touchpad
 %{_userunitdir}/*.service
 %{_userunitdir}/graphical-session.target.wants/*.service
 %{_datadir}/dbus-1/services/org.andromeda.Link1.service
@@ -68,7 +75,9 @@ fi
 %config(noreplace) %{_sysconfdir}/ufw/applications.d/andromeda-link
 %{_prefix}/lib/firewalld/services/andromeda-link*.xml
 %{_datadir}/wireplumber/wireplumber.conf.d/60-andromeda-link-bluetooth.conf
-%{_udevrulesdir}/60-andromeda-link-uinput.rules
+%{_prefix}/lib/systemd/system/andromeda-link-touchpad.socket
+%{_prefix}/lib/systemd/system/andromeda-link-touchpad@.service
+%{_prefix}/lib/systemd/system/sockets.target.wants/andromeda-link-touchpad.socket
 %{_prefix}/lib/systemd/system/andromeda-link-camera.service
 %{_prefix}/lib/systemd/system/multi-user.target.wants/andromeda-link-camera.service
 %{_prefix}/lib/andromeda-link/wifi-power-save

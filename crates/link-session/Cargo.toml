@@ -22,7 +22,7 @@ tokio = { workspace = true, features = ["net", "process"] }
 zbus.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-evdev = "0.13"
+link-touchpad.workspace = true
 gstreamer = "0.25"
 gstreamer-app = "0.25"
 link-video.workspace = true
