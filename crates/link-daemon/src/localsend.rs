@@ -26,6 +26,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::Instant;
 
+use crate::asking::Asking;
 use crate::hub::Signal;
 use wire::{Announcement, FileInfo, Info, PrepareUpload, Prepared};
 
@@ -39,6 +40,8 @@ pub type Nearby = watch::Receiver<Vec<(String, String)>>;
 const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 /// An accepted session in which no file uploads for this long lost its sender; the next offer needs its place.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Checks of announced peers at once: anyone on the LAN can announce, and each check dials out.
+const MAX_CHECKS: usize = 8;
 
 /// What a connection's `prepare-upload` gets.
 enum Answer {
@@ -95,6 +98,7 @@ struct Session {
     id: TransferId,
     /// The LocalSend session id.
     key: String,
+    from: IpAddr,
     /// The sender as `mark_origin` takes it: url and alias.
     origin: (String, String),
     files: BTreeMap<String, InFile>,
@@ -114,6 +118,8 @@ pub struct LocalSend {
     nearby: watch::Sender<Vec<(String, String)>>,
     peers: HashMap<String, (Info, IpAddr)>,
     listening: JoinSet<()>,
+    checking: JoinSet<()>,
+    asking: Asking,
     sending: JoinSet<()>,
     /// Sends in flight: the task, the total bytes, and when progress was last reported.
     outgoing: HashMap<TransferId, (AbortHandle, u64, Option<Instant>)>,
@@ -152,6 +158,8 @@ impl LocalSend {
             nearby,
             peers: HashMap::new(),
             listening: JoinSet::new(),
+            checking: JoinSet::new(),
+            asking: Asking::default(),
             sending: JoinSet::new(),
             outgoing: HashMap::new(),
             udp: None,
@@ -169,6 +177,7 @@ impl LocalSend {
                     None => return,
                 },
                 Some(_) = self.listening.join_next() => {}
+                Some(_) = self.checking.join_next() => {}
                 Some(_) = self.sending.join_next() => {}
                 () = sleep_until(deadline) => self.expire(),
             }
@@ -216,6 +225,7 @@ impl LocalSend {
 
     async fn set_visible(&mut self, visible: bool) {
         self.listening.abort_all();
+        self.checking.abort_all();
         // The uploads were tasks of the listener, so an open session would never hear their end.
         if let Some(id) = self.session.as_ref().map(|session| session.id) {
             self.cancel(id);
@@ -261,10 +271,13 @@ impl LocalSend {
             self.verified(info, from);
             return;
         }
+        if self.checking.len() >= MAX_CHECKS {
+            return log::debug!("LocalSend: too many announcements at once; {from} can announce again");
+        }
         // Anyone on the LAN can announce any fingerprint: the peer joins only after a TLS handshake pinned to that
         // fingerprint succeeds at the announcing address.
         let (own, udp, handle) = (self.info.clone(), self.udp.clone(), self.handle.clone());
-        self.listening.spawn(async move {
+        self.checking.spawn(async move {
             let result =
                 if announce { client::register(&own, &info, from).await } else { client::verify(&info, from).await };
             match result {
@@ -311,6 +324,11 @@ impl LocalSend {
             drop(reply.send(Answer::Status(400)));
             return;
         }
+        if !self.asking.may_ask(from) {
+            log::info!("LocalSend: {from} asks too often; refused");
+            drop(reply.send(Answer::Status(429)));
+            return;
+        }
         let id = random_id();
         let total = files.values().map(|file| file.size).fold(0, u64::saturating_add);
         // LocalSend senders show no certificate: the offer is from a known peer only if it comes from the address
@@ -333,8 +351,16 @@ impl LocalSend {
         log::info!("LocalSend: {:?} offers {} files", info.alias, files.len());
         let deadline = Some(Instant::now() + CONSENT_TIMEOUT);
         let origin = (url, info.alias);
-        self.session =
-            Some(Session { id, key: token(), origin, files, pending: Some(reply), deadline, last_progress: None });
+        self.session = Some(Session {
+            id,
+            key: token(),
+            from,
+            origin,
+            files,
+            pending: Some(reply),
+            deadline,
+            last_progress: None,
+        });
         self.signal(Signal::Offered { id, device, files: offered });
     }
 
@@ -357,6 +383,7 @@ impl LocalSend {
             self.finish_session(Status::Declined);
             return;
         }
+        self.asking.accepted(session.from);
         for file in session.files.values_mut() {
             match self.inbox.create_part(&file.name) {
                 Ok(part) => file.part = part,
@@ -690,6 +717,26 @@ mod tests {
         assert_eq!(handle.uploaded(prepared.session_id, "a".to_owned(), Received::WrongSize).await, 400);
         assert_eq!(finished(&mut signals).await?, (id, Status::Failed));
         assert!(uploaded.elapsed() >= IDLE_TIMEOUT);
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_sender_the_user_keeps_refusing_is_refused_unseen() -> anyhow::Result<()> {
+        let (handle, mut signals) = running("refused")?;
+        for _ in 0..3 {
+            let (sender, request) = (handle.clone(), two_files()?);
+            let prepare = tokio::spawn(async move { sender.prepare(request, SENDER).await });
+            let Some(Signal::Offered { id, .. }) = signals.recv().await else {
+                anyhow::bail!("the offer is not shown")
+            };
+            assert!(handle.decide(id, false).await);
+            assert!(matches!(prepare.await?, Answer::Status(403)));
+            assert_eq!(finished(&mut signals).await?, (id, Status::Declined));
+        }
+        assert!(matches!(handle.prepare(two_files()?, SENDER).await, Answer::Status(429)));
+        assert!(signals.try_recv().is_err(), "the user was asked again");
+        tokio::time::sleep(Duration::from_secs(120)).await;
+        accepted(&handle, &mut signals).await?;
         Ok(())
     }
 

@@ -1,6 +1,7 @@
 //! `andromeda-linkd`: the desktop side of Link. No UI; clients drive it over `org.andromeda.Link1`, on the session bus
 //! or, where there is none, on a Unix socket or a named pipe.
 
+mod asking;
 #[cfg(windows)]
 mod autostart;
 mod bluetooth;
