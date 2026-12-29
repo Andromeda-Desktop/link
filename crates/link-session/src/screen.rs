@@ -18,7 +18,7 @@ use tokio::sync::mpsc;
 use zbus::{OwnedObjectPath, OwnedVariant, Variant};
 
 use crate::input::Point;
-use crate::portal::{PATH, SERVICE, request, state_path, string, token};
+use crate::portal::{PATH, SERVICE, request, state_path, string, token, write_token};
 
 const SCREEN_CAST: &str = "org.freedesktop.portal.ScreenCast";
 const MONITOR: u32 = 1;
@@ -231,13 +231,10 @@ impl Capture {
             portal.call("Start", &(handle, "", options)).await
         })
         .await?;
-        if let Ok(token) = string(&results, "restore_token") {
-            let path = state_path("screencast-restore-token");
-            let saved =
-                path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, token));
-            if let Err(error) = saved {
-                log::warn!("saving the ScreenCast restore token: {error}");
-            }
+        if let Ok(token) = string(&results, "restore_token")
+            && let Err(error) = write_token(&state_path("screencast-restore-token"), &token)
+        {
+            log::warn!("saving the ScreenCast restore token: {error}");
         }
         let streams = results.get("streams").context("the portal shared no streams")?;
         let streams = <Vec<(u32, HashMap<String, OwnedVariant>)>>::try_from(streams.clone())?;
