@@ -10,7 +10,7 @@ VERSION="r$(git -C "$ROOT" rev-list --count HEAD).g$(git -C "$ROOT" rev-parse --
 # A build with uncommitted changes gets its time, so it never takes a committed build's name.
 git -C "$ROOT" diff --quiet HEAD || VERSION+=".dirty$(date +%m%d%H%M)"
 SIGNING=$HOME/.config/andromeda-link/signing.env
-SERVICES=(-p link-daemon -p link-session -p link-mount)
+SERVICES=(-p link-daemon -p link-session -p link-mount -p link-touchpad)
 mkdir -p "$OUT"
 cd "$ROOT"
 

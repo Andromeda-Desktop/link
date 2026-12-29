@@ -125,6 +125,7 @@ enum Command {
     Decide { id: TransferId, accept: bool, reply: oneshot::Sender<bool> },
     Cancel { id: TransferId, reply: oneshot::Sender<bool> },
     OfferClip { peers: Vec<DeviceId>, clip: LocalClip, reply: oneshot::Sender<Result<(), Error>> },
+    WithdrawClip { peer: DeviceId },
     PullClip { peer: DeviceId, id: u64, mime: String, sink: File, reply: oneshot::Sender<Result<u64, Error>> },
 }
 
@@ -356,6 +357,11 @@ impl TransferHandle {
         self.request(|reply| Command::OfferClip { peers, clip, reply }).await?
     }
 
+    /// Forgets what `peer` was offered, once its clipboard switch is off; the peer pulls nothing until a new offer.
+    pub async fn withdraw_clip(&self, peer: DeviceId) {
+        self.tell(Command::WithdrawClip { peer }).await;
+    }
+
     /// Writes `mime` of `peer`'s clipboard offer `id` into `sink` and returns the byte count.
     pub async fn pull_clip(&self, peer: DeviceId, id: u64, mime: String, sink: File) -> Result<u64, Error> {
         self.request(|reply| Command::PullClip { peer, id, mime, sink, reply }).await?
@@ -422,6 +428,7 @@ impl TransferActor {
             Command::Decide { id, accept, reply } => drop(reply.send(self.decide(id, accept).await)),
             Command::Cancel { id, reply } => drop(reply.send(self.cancel(id, true).await)),
             Command::OfferClip { peers, clip, reply } => drop(reply.send(self.offer_clip(&peers, clip).await)),
+            Command::WithdrawClip { peer } => self.clips.withdraw(&peer),
             Command::PullClip { peer, id, mime, sink, reply } => self.pull_clip(peer, id, mime, sink, reply).await,
         }
     }

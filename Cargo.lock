@@ -2016,12 +2016,12 @@ dependencies = [
  "block2",
  "dispatch2",
  "env_logger",
- "evdev",
  "futures-util",
  "gstreamer",
  "gstreamer-app",
  "image",
  "link-api",
+ "link-touchpad",
  "link-video",
  "log",
  "objc2",
@@ -2051,6 +2051,14 @@ dependencies = [
  "x11rb",
  "xkbcommon",
  "zbus",
+]
+
+[[package]]
+name = "link-touchpad"
+version = "0.1.0"
+dependencies = [
+ "evdev",
+ "rustix",
 ]
 
 [[package]]

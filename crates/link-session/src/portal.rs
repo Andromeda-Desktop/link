@@ -2,7 +2,9 @@
 //! the restore token it returns (`persist_mode` 2) starts later sessions without asking.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::io::Write as _;
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use anyhow::Context;
@@ -159,10 +161,17 @@ pub fn state_path(name: &str) -> PathBuf {
     state.join("andromeda-link-session").join(name)
 }
 
+/// Writes a restore token, which opens the portal without a question, so that only the user reads it; an older build
+/// left the file readable to others.
+pub fn write_token(path: &Path, token: &str) -> std::io::Result<()> {
+    path.parent().map_or(Ok(()), std::fs::create_dir_all)?;
+    let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    file.write_all(token.as_bytes())
+}
+
 fn save_token(token: &str) {
-    let path = token_path();
-    let saved = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, token));
-    if let Err(error) = saved {
+    if let Err(error) = write_token(&token_path(), token) {
         log::warn!("saving the portal's restore token: {error}");
     }
 }
@@ -173,5 +182,23 @@ fn drop_token() {
             log::warn!("removing the portal's restore token: {error}");
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_restore_token_is_readable_by_its_owner_only() -> std::io::Result<()> {
+        let dir = std::env::temp_dir().join(format!("link-session-token-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join("token");
+        std::fs::write(&path, "an older, longer token")?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))?;
+        write_token(&path, "new")?;
+        assert_eq!(std::fs::read_to_string(&path)?, "new");
+        assert_eq!(path.metadata()?.permissions().mode() & 0o777, 0o600);
+        std::fs::remove_dir_all(&dir)
     }
 }

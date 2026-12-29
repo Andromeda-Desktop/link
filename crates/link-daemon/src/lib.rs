@@ -1,6 +1,7 @@
 //! `andromeda-linkd`: the desktop side of Link. No UI; clients drive it over `org.andromeda.Link1`, on the session bus
 //! or, where there is none, on a Unix socket or a named pipe.
 
+mod asking;
 #[cfg(windows)]
 mod autostart;
 mod bluetooth;
@@ -157,12 +158,13 @@ async fn run() -> anyhow::Result<()> {
         async move {
             #[cfg_attr(not(target_os = "linux"), expect(unused_mut, reason = "only BlueZ takes LE channels"))]
             let mut bluetooth = bluetooth::Bluetooth::start().await;
+            let accept = bluetooth.unbonded();
             #[cfg(target_os = "linux")]
             {
-                bluetooth.le = l2cap::start(socket, bluetooth.on_radio()).await;
+                bluetooth.le = l2cap::start(socket, bluetooth.on_radio(), accept.subscribe()).await;
             }
             if let Some(address) = &bluetooth.address {
-                hub.set_bluetooth(address.clone(), bluetooth.unbonded(), bluetooth.pairing_beacon()).await;
+                hub.set_bluetooth(address.clone(), accept, bluetooth.pairing_beacon()).await;
             }
             drop(bluetooth_ready.send(bluetooth));
         }

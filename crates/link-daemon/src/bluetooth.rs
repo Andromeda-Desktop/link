@@ -302,6 +302,21 @@ pub fn accept_unbonded() -> watch::Sender<Accept> {
     tx
 }
 
+/// Waits until [`Accept`] is `want`; false when the hub is gone, which ends whoever follows it.
+#[cfg(target_os = "linux")]
+pub(crate) async fn accepting(rx: &mut watch::Receiver<Accept>, want: bool) -> bool {
+    loop {
+        let (accept, until) = rx.borrow_and_update().at(Instant::now());
+        if accept == want {
+            return true;
+        }
+        tokio::select! {
+            changed = rx.changed() => if changed.is_err() { return false },
+            () = sleep_until(until) => {}
+        }
+    }
+}
+
 #[cfg(target_os = "linux")]
 async fn next_change(adapter: &mut Option<Adapter>) -> Option<()> {
     use futures_util::StreamExt as _;
@@ -460,5 +475,25 @@ mod tests {
         assert_eq!(Accept { paired: false, until: Some(later) }.at(now), (true, Some(later)));
         assert_eq!(Accept { paired: false, until: Some(earlier) }.at(now), (false, None));
         assert_eq!(Accept { paired: true, until: Some(later) }.at(now), (true, None));
+    }
+
+    /// The LE advertisement follows this: none before a window or a pairing, and it ends with them.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(start_paused = true)]
+    async fn waits_for_a_window_or_a_paired_phone_and_for_their_end() {
+        use super::accepting;
+        let (tx, mut rx) = tokio::sync::watch::channel(Accept::default());
+        let soon = Duration::from_secs(1);
+        assert!(tokio::time::timeout(soon, accepting(&mut rx, true)).await.is_err(), "no phone and no window");
+        tx.send_replace(Accept { paired: false, until: Some(Instant::now() + Duration::from_secs(120)) });
+        assert_eq!(tokio::time::timeout(soon, accepting(&mut rx, true)).await, Ok(true));
+        let opened = Instant::now();
+        assert!(accepting(&mut rx, false).await);
+        assert!(opened.elapsed() >= Duration::from_secs(120), "the window was still open");
+        tx.send_replace(Accept { paired: true, until: None });
+        assert!(accepting(&mut rx, true).await);
+        assert!(tokio::time::timeout(Duration::from_secs(600), accepting(&mut rx, false)).await.is_err());
+        drop(tx);
+        assert!(!accepting(&mut rx, false).await, "the hub is gone");
     }
 }

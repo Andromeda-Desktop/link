@@ -103,8 +103,8 @@ async fn join_once(
             "802-11-wireless-security",
             HashMap::from([("key-mgmt", Variant::from("wpa-psk")), ("psk", Variant::from(passphrase))]),
         ),
-        ("ipv4", HashMap::from([("method", Variant::from("auto"))])),
-        ("ipv6", HashMap::from([("method", Variant::from("ignore"))])),
+        ("ipv4", ipv4()),
+        ("ipv6", HashMap::from([("method", Variant::from("disabled"))])),
     ]);
     // iwd joins only networks its last scan saw, and the hotspot is seconds old, so it is scanned for first.
     let access_point = match channel {
@@ -119,6 +119,17 @@ async fn join_once(
         abandon(bus, &manager, &active, &profile).await;
     }
     joined
+}
+
+/// An address on the phone's network and nothing more: Link talks to the phone alone there, so the phone sets no route
+/// and no DNS server for the rest of the desktop's traffic.
+fn ipv4() -> HashMap<&'static str, Variant<'static>> {
+    HashMap::from([
+        ("method", Variant::from("auto")),
+        ("never-default", Variant::from(true)),
+        ("ignore-auto-routes", Variant::from(true)),
+        ("ignore-auto-dns", Variant::from(true)),
+    ])
 }
 
 /// The `NetworkManager` band and channel of `mhz`; None for 6 GHz, which it cannot name.

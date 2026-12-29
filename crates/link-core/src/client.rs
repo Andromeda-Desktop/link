@@ -751,13 +751,10 @@ impl ClientActor {
         match event {
             SessionEvent::Message { from, message: Message::NotificationPull(pull) } => {
                 let Some(handle) = self.sessions.get(&from).cloned() else { return };
-                let Some(takes) = self
-                    .phone
-                    .desktops()
-                    .iter()
-                    .find(|peer| peer.id == from && peer.has(NOTIFICATION_SYNC))
-                    .map(Takes::of)
-                else {
+                let takes = self.phone.desktops().iter().find(|peer| {
+                    peer.id == from && peer.has(NOTIFICATION_SYNC) && peer.grants.allows(Feature::Notifications)
+                });
+                let Some(takes) = takes.map(Takes::of) else {
                     return log::info!("{from}: a notification pull without the notifications grant");
                 };
                 let held = self.notifications.as_ref();
@@ -1582,7 +1579,9 @@ mod tests {
             (crate::identity::Identity::generate().expect("key"), crate::identity::Identity::generate().expect("key"));
         let (phone_conn, desk_conn) = crate::transport::connected(&phone_key, &desk_key).await.expect("connected");
         let mut store = crate::store::Store::default();
-        store.upsert(Peer::new(desk_key.spki(), "desk".to_owned()));
+        let mut peer = Peer::new(desk_key.spki(), "desk".to_owned());
+        peer.features = vec![NOTIFICATION_SYNC.to_owned()];
+        store.upsert(peer);
         store.save(&dir.join("store.json")).expect("store");
         let (phone_id, id) = (phone_key.device_id(), desk_key.device_id());
         let phone = Phone::new(phone_key, dir.join("store.json"), "phone".to_owned(), None).expect("phone");
@@ -1598,6 +1597,33 @@ mod tests {
         .await;
         actor.sessions.insert(id.clone(), phone_s);
         (actor, id, desk_s, desk_events, events)
+    }
+
+    #[tokio::test]
+    #[expect(clippy::expect_used, reason = "a failed step fails the test")]
+    async fn a_notification_pull_is_answered_only_with_the_switch_on() {
+        let dir = std::env::temp_dir().join(format!("link-client-pull-{}", std::process::id()));
+        let (mut actor, id, _desk, mut desk_events, _events) = with_session(&dir).await;
+        let posted = |id: &str| NotificationPosted {
+            id: id.to_owned(),
+            app: "Messages".to_owned(),
+            title: "Ann".to_owned(),
+            text: "Dinner?".to_owned(),
+            icon: None,
+            actions: Vec::new(),
+            alert_once: false,
+            replies: Vec::new(),
+        };
+        actor.notifications = Some(vec![posted("off"), posted("on")]);
+        for (switch, key) in [(false, "off"), (true, "on")] {
+            actor.phone.set_sharing(&id, Feature::Notifications, switch).expect("switch");
+            let message =
+                Message::NotificationPull(link_proto::message::NotificationPull { ids: vec![key.to_owned()] });
+            actor.relay(SessionEvent::Message { from: id.clone(), message }).await;
+        }
+        let Message::NotificationPosted(answer) = next_session_msg(&mut desk_events).await else { panic!("an answer") };
+        assert_eq!(answer.id, "on");
+        drop(std::fs::remove_dir_all(&dir));
     }
 
     /// Unpairing a connected desktop ends what ran over its session as a lost session does: the hotspot serving it

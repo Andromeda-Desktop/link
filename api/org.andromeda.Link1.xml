@@ -502,6 +502,7 @@
     </signal>
     <!-- The phone offers its hotspot ssid for a transfer, browsing, or mirroring too slow for Bluetooth. Joining takes
          this desktop off its own Wi-Fi, so it joins only after AnswerHotspot allows it; no answer in 30 s declines.
+         A Wi-Fi Direct group this desktop did not request asks too, even where a second interface keeps the Wi-Fi.
          An empty ssid withdraws the question. -->
     <signal name="HotspotRequested">
       <arg name="device_id" type="s"/>

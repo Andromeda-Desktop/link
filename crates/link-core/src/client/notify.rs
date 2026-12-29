@@ -153,6 +153,9 @@ impl ClientActor {
         self.phone.set_sharing(id, feature, on)?;
         let asked = on && self.sharing_asks.remove(&(id.clone(), feature.as_str().to_owned()));
         if !on {
+            if feature == Feature::Clipboard {
+                self.transfers.withdraw_clip(id.clone()).await;
+            }
             for stop in stops_of(feature) {
                 if matches!(stop, Message::MirrorStop(_)) {
                     self.set_mirroring(id, false);

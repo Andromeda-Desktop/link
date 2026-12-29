@@ -13,6 +13,8 @@ ExecStart=/usr/bin/andromeda-linkd
 Restart=on-failure
 StateDirectory=andromeda-link
 StateDirectoryMode=0700
+# Well above what it needs; a peer that finds a way to fill its memory ends it, not the user's programs.
+MemoryMax=1G
 # It parses untrusted network input and holds the device key: nothing beyond sockets and its state directory.
 NoNewPrivileges=yes
 ProtectSystem=strict

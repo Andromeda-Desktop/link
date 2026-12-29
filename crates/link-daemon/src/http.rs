@@ -54,7 +54,8 @@ async fn read_head_bytes<S: AsyncRead + Unpin>(stream: &mut BufReader<S>) -> any
     let mut head = Vec::new();
     while !head.ends_with(b"\r\n\r\n") {
         let before = head.len();
-        stream.read_until(b'\n', &mut head).await?;
+        // A line may never end, so the limit holds inside it too.
+        (&mut *stream).take((MAX_HEAD + 1 - before) as u64).read_until(b'\n', &mut head).await?;
         if head.len() == before {
             bail!("the connection ended inside the head");
         }
@@ -294,5 +295,30 @@ pub fn reason(status: u16) -> &'static str {
         422 => "Unprocessable Entity",
         429 => "Too Many Requests",
         _ => "Internal Server Error",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_head_line_without_an_end_is_refused_at_the_limit() {
+        const SENT: u64 = 8 << 20;
+        let mut stream = BufReader::new(tokio::io::repeat(b'a').take(SENT));
+        let error = read_request(&mut stream).await.err().map(|error| error.to_string());
+        assert_eq!(error.as_deref(), Some("a head over 16 KiB"));
+        let read = SENT - stream.get_ref().limit();
+        assert!(read <= 3 * MAX_HEAD as u64, "{read} bytes read");
+    }
+
+    #[tokio::test]
+    async fn a_head_up_to_the_limit_parses() -> anyhow::Result<()> {
+        let mut request = b"GET /a?b=c HTTP/1.1\r\nX: ".to_vec();
+        request.resize(MAX_HEAD - 4, b'a');
+        request.extend_from_slice(b"\r\n\r\n");
+        let (head, _) = read_request(&mut BufReader::new(request.as_slice())).await?;
+        assert_eq!((head.path.as_str(), head.query.get("b").map(String::as_str)), ("/a", Some("c")));
+        Ok(())
     }
 }

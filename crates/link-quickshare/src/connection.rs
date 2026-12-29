@@ -27,6 +27,9 @@ const KEEP_ALIVE: Duration = Duration::from_secs(10);
 const SILENCE: Duration = Duration::from_secs(30);
 /// Bytes payloads carry setup frames and shared text; files come as file payloads.
 const MAX_BYTES_PAYLOAD: i64 = 1024 * 1024;
+/// Bytes payloads a peer may have unfinished at once, and the bytes they may hold together: it is not trusted yet.
+const MAX_OPEN: usize = 8;
+const MAX_HELD: usize = 2 * 1024 * 1024;
 pub const CHUNK: usize = 512 * 1024;
 
 pub enum Incoming {
@@ -40,7 +43,35 @@ pub struct Connection {
     frames: mpsc::Receiver<Result<Vec<u8>>>,
     reader: JoinHandle<()>,
     channel: Channel,
-    assembling: HashMap<i64, Vec<u8>>,
+    assembling: Assembling,
+}
+
+/// The bytes payloads whose last chunk has not come yet.
+#[derive(Default)]
+struct Assembling(HashMap<i64, Vec<u8>>);
+
+impl Assembling {
+    /// Adds a chunk; the whole payload once `last` comes.
+    fn chunk(&mut self, id: i64, total: i64, offset: i64, body: &[u8], last: bool) -> Result<Option<Vec<u8>>> {
+        if total > MAX_BYTES_PAYLOAD {
+            return Err(Error::Protocol("bytes payload too large"));
+        }
+        if !self.0.contains_key(&id) && self.0.len() >= MAX_OPEN {
+            return Err(Error::Protocol("too many unfinished bytes payloads"));
+        }
+        if self.0.values().map(Vec::len).sum::<usize>() + body.len() > MAX_HELD {
+            return Err(Error::Protocol("unfinished bytes payloads too large"));
+        }
+        let buffer = self.0.entry(id).or_default();
+        if usize::try_from(offset).ok() != Some(buffer.len()) {
+            return Err(Error::Protocol("bytes payload chunk out of order"));
+        }
+        buffer.extend_from_slice(body);
+        if i64::try_from(buffer.len()).map_or(true, |len| len > total) {
+            return Err(Error::Protocol("bytes payload longer than announced"));
+        }
+        Ok(if last { self.0.remove(&id) } else { None })
+    }
 }
 
 impl Drop for Connection {
@@ -75,7 +106,7 @@ impl Connection {
                 }
             }
         });
-        Self { writer, frames, reader, channel: Channel::new(keys), assembling: HashMap::new() }
+        Self { writer, frames, reader, channel: Channel::new(keys), assembling: Assembling::default() }
     }
 
     pub async fn send(&mut self, frame: &OfflineFrame) -> Result<()> {
@@ -191,22 +222,8 @@ impl Connection {
         match header.r#type.and_then(|t| PayloadType::try_from(t).ok()) {
             Some(PayloadType::File) => Ok(Some(Incoming::FileChunk { id, total, offset, body, last })),
             Some(PayloadType::Bytes) => {
-                if total > MAX_BYTES_PAYLOAD {
-                    return Err(Error::Protocol("bytes payload too large"));
-                }
-                let buffer = self.assembling.entry(id).or_default();
-                if usize::try_from(offset).ok() != Some(buffer.len()) {
-                    return Err(Error::Protocol("bytes payload chunk out of order"));
-                }
-                buffer.extend_from_slice(&body);
-                if i64::try_from(buffer.len()).map_or(true, |len| len > total) {
-                    return Err(Error::Protocol("bytes payload longer than announced"));
-                }
-                if !last {
-                    return Ok(None);
-                }
-                let data = self.assembling.remove(&id).unwrap_or_default();
-                Ok(Some(Incoming::Bytes { id, data }))
+                let whole = self.assembling.chunk(id, total, offset, &body, last)?;
+                Ok(whole.map(|data| Incoming::Bytes { id, data }))
             }
             _ => Err(Error::Protocol("unsupported payload type")),
         }
@@ -218,4 +235,32 @@ pub fn random_id() -> Result<i64> {
     let mut bytes = [0; 8];
     ring::rand::SystemRandom::new().fill(&mut bytes).map_err(|_| Error::Random)?;
     Ok(i64::from_be_bytes(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Assembling, MAX_BYTES_PAYLOAD};
+
+    const MIB: usize = 1024 * 1024;
+
+    #[test]
+    fn payloads_assemble_side_by_side() {
+        let mut assembling = Assembling::default();
+        assert!(matches!(assembling.chunk(1, 4, 0, b"ab", false), Ok(None)));
+        assert!(matches!(assembling.chunk(2, 1, 0, b"z", false), Ok(None)));
+        assert!(matches!(assembling.chunk(1, 4, 2, b"cd", true), Ok(Some(data)) if data == b"abcd"));
+        assert!(matches!(assembling.chunk(2, 1, 1, b"", true), Ok(Some(data)) if data == b"z"));
+        assert!(assembling.0.is_empty());
+    }
+
+    #[test]
+    fn unfinished_payloads_are_bounded_in_number_and_size() {
+        let mut assembling = Assembling::default();
+        let opened = (0..100).take_while(|id| assembling.chunk(*id, 1, 0, b"", false).is_ok()).count();
+        assert_eq!(opened, 8);
+        let mut assembling = Assembling::default();
+        let body = vec![0; MIB];
+        let held = (0..100).take_while(|id| assembling.chunk(*id, MAX_BYTES_PAYLOAD, 0, &body, false).is_ok()).count();
+        assert_eq!(held, 2, "MiB held");
+    }
 }

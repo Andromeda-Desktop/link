@@ -13,9 +13,9 @@ use link_core::path::{FdLink, LinkKind, MessageLink, PathSocket};
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 
-use crate::bluetooth::{ADAPTER_RETRY, Adapter};
+use crate::bluetooth::{ADAPTER_RETRY, Accept, Adapter, accepting};
 
 /// Above any QUIC packet, so one SDU always holds one packet.
 const MTU: u16 = 2048;
@@ -44,8 +44,9 @@ impl MessageLink for L2cap {
 }
 
 /// Accepts links on the test socket when one is set, else on the radio when `radio` (`BlueZ` took the RFCOMM
-/// profile). Logs and gives up when neither works: RFCOMM still carries Bluetooth. Returns whether it listens.
-pub async fn start(socket: Arc<PathSocket>, radio: bool) -> bool {
+/// profile), and advertises while `accept` asks. Logs and gives up when neither works: RFCOMM still carries
+/// Bluetooth. Returns whether it listens.
+pub async fn start(socket: Arc<PathSocket>, radio: bool, accept: watch::Receiver<Accept>) -> bool {
     if let Some(path) = std::env::var_os(TEST_SOCKET) {
         return test_listen(path.as_ref(), socket)
             .inspect_err(|error| log::error!("the test L2CAP socket: {error}"))
@@ -71,7 +72,7 @@ pub async fn start(socket: Arc<PathSocket>, radio: bool) -> bool {
         }
     };
     log::info!("Bluetooth LE: listening on PSM {L2CAP_PSM:#x}");
-    let advertising = tokio::spawn(keep_advertising());
+    let advertising = tokio::spawn(keep_advertising(accept));
     tokio::spawn(async move {
         while let Ok((link, from)) = listener.accept().await {
             log::info!("Bluetooth LE link from {}", from.addr);
@@ -84,11 +85,12 @@ pub async fn start(socket: Arc<PathSocket>, radio: bool) -> bool {
 }
 
 /// A phone connects only to an adapter that advertises, and its companion scan finds the desktop by this
-/// advertisement. `BlueZ` drops it when `bluetoothd` exits or it calls `Release`; both register it again.
-async fn keep_advertising() {
+/// advertisement. `BlueZ` drops it when `bluetoothd` exits or it calls `Release`; both register it again. It carries
+/// the adapter's fixed address, so it runs only while a phone is paired or a pairing window is open.
+async fn keep_advertising(mut accept: watch::Receiver<Accept>) {
     let released = Arc::new(Notify::new());
     let mut failing = false;
-    loop {
+    while accepting(&mut accept, true).await {
         let registered = match Adapter::watch().await {
             Ok(adapter) => advertise(released.clone()).await.map(|bus| (adapter, bus)),
             Err(error) => Err(error),
@@ -100,6 +102,10 @@ async fn keep_advertising() {
                 tokio::select! {
                     () = released.notified() => log::info!("Bluetooth LE: BlueZ released the advertisement"),
                     () = adapter.gone() => log::info!("Bluetooth LE: bluetoothd left"),
+                    _ = accepting(&mut accept, false) => {
+                        log::info!("Bluetooth LE: no phone to reach, advertising stopped");
+                        continue;
+                    }
                 }
                 drop(bus);
             }
