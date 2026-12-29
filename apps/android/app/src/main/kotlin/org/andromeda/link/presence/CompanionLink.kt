@@ -126,7 +126,8 @@ class CompanionLink(
         /** Asks for [target] if given, else for the first bonded desktop that lacks an association. */
         fun ensure(target: String? = null) {
             if (asking != null || !resumed()) return
-            val manager = manager() ?: return
+            // Android 12 casts the context the manager came from to the activity that asks.
+            val manager = activity.getSystemService(CompanionDeviceManager::class.java) ?: return
             val owned = owned(manager).map { it.address }.toSet()
             val bonds = bonding.states.value
             val declined = declined()
