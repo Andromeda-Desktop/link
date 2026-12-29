@@ -1541,6 +1541,8 @@ impl Hub {
                 }
                 self.send_capabilities(id).await;
             }
+            // Pulls go straight to the transfer actor, past this hub's grants.
+            Feature::Clipboard if !granted => self.transfers.withdraw_clip(id.clone()).await,
             _ => {}
         }
         true
