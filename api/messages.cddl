@@ -509,6 +509,7 @@ desktop-status = {
   ? idle: bool,
   ? dnd: bool,
   ? profile: "power-saver" / "balanced" / "performance",
+  ? screen_off: bool,       ; every output off; absent when the desktop cannot tell
 }
 system-command-msg = { type: "system-command", id: uint, body:
   { command: "set-volume" / "set-brightness" / "set-media-volume", value: uint .le 100 } /
