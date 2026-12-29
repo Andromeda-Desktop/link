@@ -2,6 +2,8 @@
 Description=Andromeda Link, phone and desktop continuity
 PartOf=andromeda-session.target
 After=andromeda-session.target
+# The login screen's session would take the port and the Bluetooth profile from the user's.
+ConditionUser=!@system
 
 [Service]
 Type=dbus

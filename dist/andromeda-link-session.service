@@ -3,6 +3,7 @@ Description=Andromeda Link, phone notifications, clipboard, and input on the des
 PartOf=graphical-session.target
 After=graphical-session.target andromeda-linkd.service
 Wants=andromeda-linkd.service
+ConditionUser=!@system
 
 [Service]
 Slice=session.slice

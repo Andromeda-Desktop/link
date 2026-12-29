@@ -53,7 +53,7 @@ struct Context {
     hub: HubHandle,
     own: Spki,
     name: String,
-    port: u16,
+    endpoint: quinn::Endpoint,
     /// Set once the adapter serves Link: its address, and whether it takes LE channels too.
     bluetooth: OnceLock<(String, bool)>,
     relay: Option<String>,
@@ -71,8 +71,8 @@ impl Listener {
         own: Spki,
         name: String,
     ) -> Self {
-        let port = server.endpoint.local_addr().map_or(0, |addr| addr.port());
-        let context = Arc::new(Context { hub, own, name, port, bluetooth: OnceLock::new(), relay, relay_seen });
+        let endpoint = server.endpoint.clone();
+        let context = Arc::new(Context { hub, own, name, endpoint, bluetooth: OnceLock::new(), relay, relay_seen });
         Self { server, bluetooth: BluetoothState::Starting(bluetooth), context }
     }
 
@@ -272,7 +272,8 @@ async fn serve(
 
 impl Context {
     fn hello(&self) -> Hello {
-        let mut addresses: Vec<String> = net::local_addresses(self.port).iter().map(ToString::to_string).collect();
+        let port = self.endpoint.local_addr().map_or(0, |addr| addr.port());
+        let mut addresses: Vec<String> = net::local_addresses(port).iter().map(ToString::to_string).collect();
         addresses.extend(self.bluetooth.get().iter().map(|(address, _)| format!("{BLUETOOTH_SCHEME}{address}")));
         addresses.extend(self.relay.iter().map(|spec| format!("{RELAY_SCHEME}{spec}")));
         addresses.extend(self.relay_seen.borrow().map(|seen| format!("{PUBLIC_SCHEME}{seen}")));

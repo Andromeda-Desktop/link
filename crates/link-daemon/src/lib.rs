@@ -59,6 +59,7 @@ use std::sync::Arc;
 use anyhow::Context;
 use link_core::identity::Identity;
 use link_core::inbox::Inbox;
+use link_core::path::PathSocket;
 use link_core::proto::CloseCode;
 use link_core::store::Store;
 use link_core::transfer;
@@ -143,7 +144,10 @@ async fn run() -> anyhow::Result<()> {
     let (hub, handle, snapshots, events) =
         hub::Hub::new(identity.spki().clone(), store, paths, desktop_media, transfers, puncher, mdns.clone());
     #[cfg(windows)]
-    win_net::start(handle.clone(), mdns.clone(), port);
+    win_net::start(handle.clone(), mdns.clone(), endpoint.clone());
+    if port != DEFAULT_PORT {
+        tokio::spawn(take_default_port(server.socket.clone(), handle.clone()));
+    }
     let (bluetooth_ready, bluetooth) = oneshot::channel();
     tokio::spawn({
         let hub = handle.clone();
@@ -155,7 +159,7 @@ async fn run() -> anyhow::Result<()> {
             let mut bluetooth = bluetooth::Bluetooth::start().await;
             #[cfg(target_os = "linux")]
             {
-                bluetooth.le = l2cap::start(socket, bluetooth.on_radio());
+                bluetooth.le = l2cap::start(socket, bluetooth.on_radio()).await;
             }
             if let Some(address) = &bluetooth.address {
                 hub.set_bluetooth(address.clone(), bluetooth.unbonded(), bluetooth.pairing_beacon()).await;
@@ -279,6 +283,31 @@ fn bind(identity: &Identity, last: u16) -> anyhow::Result<PathServer> {
         })
         .or_else(|_| PathServer::bind(identity, addr(0)))
         .context("binding the QUIC endpoint")
+}
+
+/// How often linkd tries [`DEFAULT_PORT`] while another process holds it.
+const PORT_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Listens on [`DEFAULT_PORT`] too once its holder leaves (another user's linkd, such as the login screen's, or one
+/// that is still closing): a firewall drops phones that dial any other port.
+async fn take_default_port(socket: Arc<PathSocket>, hub: hub::HubHandle) {
+    let taken = async {
+        let address = SocketAddr::new(quinn::AsyncUdpSocket::local_addr(&*socket)?.ip(), DEFAULT_PORT);
+        let udp = loop {
+            tokio::time::sleep(PORT_RETRY).await;
+            if let Ok(udp) = std::net::UdpSocket::bind(address) {
+                break udp;
+            }
+        };
+        socket.listen_also(udp)
+    };
+    match taken.await {
+        Ok(()) => {
+            log::info!("port {DEFAULT_PORT} is free; listening on it");
+            hub.set_port(DEFAULT_PORT).await;
+        }
+        Err(error) => log::error!("listening on port {DEFAULT_PORT} too: {error}"),
+    }
 }
 
 /// Never resolves; on each kernel address change it makes the mDNS responder recheck, so after resume or a network
