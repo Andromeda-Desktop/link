@@ -2,10 +2,10 @@
 //! phone look for it in the first place.
 
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{SocketAddr, SocketAddrV6};
 use std::time::Duration;
 
-use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
+use mdns_sd::{ScopedIp, ServiceDaemon, ServiceEvent, ServiceInfo};
 use ring::rand::{SecureRandom, SystemRandom};
 use zbus::{ObjectPath, OwnedVariant, Variant};
 
@@ -106,7 +106,7 @@ impl Browser {
                     let Ok(peer) = endpoint::parse_info(&info) else { continue };
                     let port = service.get_port();
                     let addresses: Vec<SocketAddr> =
-                        service.get_addresses().iter().map(|ip| SocketAddr::new(ip.to_ip_addr(), port)).collect();
+                        service.get_addresses().iter().map(|ip| socket_addr(ip, port)).collect();
                     if !addresses.iter().any(SocketAddr::is_ipv4) {
                         self.ask_addresses(service.get_hostname());
                     }
@@ -133,6 +133,16 @@ impl Browser {
 impl Drop for Browser {
     fn drop(&mut self) {
         drop(self.daemon.stop_browse(SERVICE_TYPE));
+    }
+}
+
+/// A link-local address reaches its device only through the interface it was heard on.
+fn socket_addr(ip: &ScopedIp, port: u16) -> SocketAddr {
+    match ip {
+        ScopedIp::V6(v6) if v6.addr().is_unicast_link_local() => {
+            SocketAddrV6::new(*v6.addr(), port, 0, v6.scope_id().index).into()
+        }
+        _ => SocketAddr::new(ip.to_ip_addr(), port),
     }
 }
 
