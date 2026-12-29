@@ -63,7 +63,7 @@ use link_core::path::PathSocket;
 use link_core::proto::CloseCode;
 use link_core::store::Store;
 use link_core::transfer;
-use link_core::transport::PathServer;
+use link_core::transport::{DEFAULT_PORT, PathServer};
 #[cfg(unix)]
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{mpsc, oneshot};
@@ -265,9 +265,6 @@ async fn serve_api(
 
 /// How long shutdown waits for every session's close to go out before the links under them drop.
 const SHUTDOWN_CLOSE: std::time::Duration = std::time::Duration::from_secs(1);
-
-/// Unassigned at IANA; the ufw profile `Andromeda Link` opens it.
-const DEFAULT_PORT: u16 = 4717;
 
 /// Binds [`DEFAULT_PORT`], the one the firewall opens, else the port of the last run, where phones dial first, else
 /// any.

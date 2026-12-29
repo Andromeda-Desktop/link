@@ -104,6 +104,9 @@ pub fn path_server_endpoint(identity: &Identity, socket: Arc<PathSocket>) -> Res
     )?)
 }
 
+/// The desktop's UDP port. Unassigned at IANA; the ufw profile `Andromeda Link` opens it.
+pub const DEFAULT_PORT: u16 = 4717;
+
 /// The desktop's endpoint on a [`PathSocket`] bound to `addr`, so phones reach it over UDP and message links alike.
 pub struct PathServer {
     pub endpoint: quinn::Endpoint,
