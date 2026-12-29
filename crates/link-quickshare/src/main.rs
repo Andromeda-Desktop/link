@@ -122,7 +122,10 @@ async fn receive_loop(
     ble: Option<&str>,
     once: bool,
 ) -> anyhow::Result<()> {
-    let listener = TcpListener::bind(("0.0.0.0", port)).await.context("listen")?;
+    let listener = match TcpListener::bind(("::", port)).await {
+        Ok(listener) => listener,
+        Err(_) => TcpListener::bind(("0.0.0.0", port)).await.context("listen")?, // IPv6 is switched off
+    };
     let port = listener.local_addr()?.port();
     let daemon = mdns_sd::ServiceDaemon::new()?;
     let _mdns = Mdns::advertise(&daemon, own, port)?;
