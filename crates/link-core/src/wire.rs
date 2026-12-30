@@ -8,6 +8,9 @@ use link_proto::pairing::{EXPORTER_LABEL, EXPORTER_LEN};
 
 use crate::Error;
 
+/// About 200 ms of a 4 Mbit/s picture, in bytes.
+const LIVE_SEND_WINDOW: u64 = 96 << 10;
+
 #[derive(Clone, Debug)]
 pub struct Connection(quinn::Connection);
 
@@ -91,6 +94,12 @@ impl Connection {
     /// Whether this runs over a Bluetooth link, which quinn sees at a link address.
     pub fn on_bluetooth(&self) -> bool {
         crate::path::is_link_address(self.0.remote_address())
+    }
+
+    /// While live video plays, few unacknowledged bytes may queue: a slow link would hold seconds of old frames. The
+    /// writer waits instead, and the encoder skips frames.
+    pub(crate) fn bound_send(&self, live: bool) {
+        self.0.set_send_window(if live { LIVE_SEND_WINDOW } else { crate::transport::CONNECTION_WINDOW.into() });
     }
 
     /// The QUIC connection, for what only it has, such as the peer's address.

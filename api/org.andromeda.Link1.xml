@@ -602,6 +602,12 @@
       <arg name="sources" type="a(ss)" direction="in"/>
       <arg name="current" type="u" direction="in"/>
     </method>
+    <!-- Called by the session after ServeRemoteControl: that stream's sound, Opus units in the same framing, on a
+         socket of its own. The stream's end ends it too. Errors: Failed when the phone is not in remote control. -->
+    <method name="ServeRemoteSound">
+      <arg name="device_id" type="s" direction="in"/>
+      <arg name="stream" type="h" direction="in"/>
+    </method>
     <!-- Called by the session or the desktop shell: ends a phone's remote control and tells it why. While remote
          control runs, it emits RemoteControlStopped, which ends the session's screen capture. -->
     <method name="StopRemoteControl">

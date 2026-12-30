@@ -453,6 +453,12 @@ enum Command {
         reply: oneshot::Sender<Result<(), String>>,
     },
     #[cfg_attr(windows, expect(dead_code, reason = "only the Unix Link1 members that pass a descriptor use it"))]
+    ServeRemoteSound {
+        id: DeviceId,
+        socket: crate::local::Handle,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    #[cfg_attr(windows, expect(dead_code, reason = "only the Unix Link1 members that pass a descriptor use it"))]
     OpenCapture {
         id: DeviceId,
         audio: Capture,
@@ -933,6 +939,7 @@ impl Hub {
             Command::TakePhoto { id, reply } => self.take_photo(id, reply).await,
             Command::Browse { id, request, reply } => self.browse(id, request, reply).await,
             Command::OpenMirror { id, ask } => self.open_mirror(id, ask).await,
+            Command::ServeRemoteSound { id, socket, reply } => drop(reply.send(self.serve_remote_sound(&id, socket))),
             Command::ServeRemote { id, stream, reply } => drop(reply.send(self.serve_remote(id, stream).await)),
             Command::OpenCapture { id, audio, ask } => self.open_capture(id, audio, ask).await,
             Command::StopCapture { id, audio } => {

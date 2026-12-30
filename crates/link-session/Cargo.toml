@@ -17,7 +17,7 @@ env_logger.workspace = true
 futures-util.workspace = true
 link-api.workspace = true
 log.workspace = true
-rustix = { workspace = true, features = ["event", "time"] }
+rustix = { workspace = true, features = ["event", "net", "time"] }
 tokio = { workspace = true, features = ["net", "process"] }
 zbus.workspace = true
 

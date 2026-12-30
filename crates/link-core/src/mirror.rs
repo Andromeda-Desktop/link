@@ -68,6 +68,15 @@ pub struct MirrorSender {
     /// either, which resets its stream.
     keys: watch::Sender<u64>,
     finished: AtomicBool,
+    live: bool,
+}
+
+impl Drop for MirrorSender {
+    fn drop(&mut self) {
+        if self.live {
+            self.connection.bound_send(false);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -109,6 +118,7 @@ impl MirrorSender {
             video: None,
             keys: watch::Sender::new(0),
             finished: AtomicBool::new(false),
+            live: false,
         })
     }
 
@@ -137,7 +147,16 @@ impl MirrorSender {
             video: streams.then(|| Mutex::new(Video::default())),
             keys: watch::Sender::new(0),
             finished: AtomicBool::new(false),
+            live: false,
         })
+    }
+
+    /// Keeps the picture current on a slow link: [`MirrorSender::send`] waits while about 200 ms of it is on the way.
+    #[must_use]
+    pub fn live(mut self) -> Self {
+        self.live = true;
+        self.connection.bound_send(true);
+        self
     }
 
     /// Returns once the unit is queued; video before the first keyframe, or of a GOP a newer keyframe ends, is
@@ -145,6 +164,10 @@ impl MirrorSender {
     pub async fn send(&self, unit: &Unit) -> Result<(), Error> {
         if self.finished.load(Ordering::Relaxed) {
             return Err(Error::Stopped);
+        }
+        // Again on each keyframe: the sender this one replaced may have been dropped after `live`.
+        if self.live && unit.flags & MIRROR_KEYFRAME != 0 {
+            self.connection.bound_send(true);
         }
         let Some(video) = self.video.as_ref().filter(|_| unit.flags & MIRROR_AUDIO == 0) else {
             return write_unit(&mut *self.main.lock().await, unit).await;

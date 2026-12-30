@@ -1215,6 +1215,14 @@ impl Link {
         self.hub.serve_remote(id, stream).await.map_err(fdo::Error::Failed)
     }
 
+    #[cfg(unix)]
+    /// Called by `link-session` after `ServeRemoteControl`: the sound of that stream, Opus units in the same framing,
+    /// on a socket of its own so a waiting picture does not hold it. The stream's end ends it too.
+    async fn serve_remote_sound(&self, device_id: String, stream: zbus::OwnedFd) -> fdo::Result<()> {
+        let id = DeviceId::parse(&device_id).map_err(|_| fdo::Error::InvalidArgs("not a device id".to_owned()))?;
+        self.hub.serve_remote_sound(id, stream.into()).await.map_err(fdo::Error::Failed)
+    }
+
     /// Called by `link-session` or the desktop shell: ends a phone's remote control, telling it why. While remote
     /// control runs, it emits `RemoteControlStopped`, which ends `link-session`'s screen capture.
     async fn stop_remote_control(&self, device_id: String, reason: String) -> fdo::Result<()> {
