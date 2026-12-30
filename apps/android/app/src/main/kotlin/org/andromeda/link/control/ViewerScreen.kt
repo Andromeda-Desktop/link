@@ -441,6 +441,7 @@ fun ViewerScreen(
                                 input = actions,
                                 deskName = desk.name,
                                 canInput = canInput,
+                                inputAllowed = desk.input,
                                 pictureIsPad = state.touchpad,
                                 raw = touchpad,
                                 aim = padAim,
@@ -1043,6 +1044,7 @@ private fun Pad(
     input: RemoteActions,
     deskName: String,
     canInput: Boolean,
+    inputAllowed: Boolean,
     pictureIsPad: Boolean,
     raw: Boolean,
     aim: ((Float, Float) -> Unit)?,
@@ -1085,7 +1087,7 @@ private fun Pad(
                             ),
                 )
             }
-        } else {
+        } else if (!inputAllowed) {
             Text(
                 stringResource(R.string.viewer_off_pad, deskName),
                 LinkTheme.phoneType.body,

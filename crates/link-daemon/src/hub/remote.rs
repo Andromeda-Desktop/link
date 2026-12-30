@@ -137,6 +137,10 @@ impl Hub {
         let socket = crate::local::adopt(stream.socket).map_err(|error| error.to_string())?;
         let session = self.sessions.get(&id).filter(|session| session.is_live()).cloned();
         let session = session.ok_or_else(|| format!("{id} is not connected"))?;
+        // Stop any previous stream for this phone before opening its replacement so old GOPs cannot race with it.
+        if self.remotes.running(&id) {
+            self.remotes.stop(&id);
+        }
         session.send(Message::RemoteStarted(stream.started)).await.map_err(|error| error.to_string())?;
         let sender = match link_core::mirror::MirrorSender::open(
             &session,
@@ -157,6 +161,7 @@ impl Hub {
         };
         log::info!("{id}: showing the screen at {}x{}", stream.width, stream.height);
         self.remotes.serve(id, socket, sender.live());
+        self.mirrors.set_remote_awake(self.remotes.active());
         self.publish();
         Ok(())
     }
@@ -167,10 +172,18 @@ impl Hub {
         if self.remotes.serve_sound(id, socket) { Ok(()) } else { Err(format!("{id} is not in remote control")) }
     }
 
+    /// Reaped a remote control pump that ended by itself.
+    pub(super) fn remote_ended(&mut self, id: &DeviceId) {
+        log::debug!("{id}: a remote control stream ended");
+        self.mirrors.set_remote_awake(self.remotes.active());
+        self.publish();
+    }
+
     /// Ends remote control from the desktop's side; `RemoteStopped` makes `link-session` stop its screen capture.
     pub(super) async fn stop_remote(&mut self, id: &DeviceId, reason: &str) {
         if self.remotes.running(id) {
             self.remotes.stop(id);
+            self.mirrors.set_remote_awake(self.remotes.active());
             self.publish();
             self.emit(Event::RemoteStopped { id: id.clone() }).await;
         }

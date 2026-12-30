@@ -293,7 +293,21 @@ impl Client {
     /// Sends an unacknowledged message to one desktop, connecting first if needed.
     pub async fn send(&self, id: DeviceId, message: Message) -> Result<(), Error> {
         message.validate()?;
+        if let Some(session) = self.live_session(&id) {
+            return session.send(message).await;
+        }
         self.session(id).await?.send(message).await
+    }
+
+    /// Fast non-blocking send to an already-live session: skips the client actor and send-completion oneshot so
+    /// 120 Hz remote pointer and touch events queue directly into the session's FIFO control writer.
+    #[must_use]
+    pub fn try_post(&self, id: &DeviceId, message: Message) -> bool {
+        self.live_session(id).is_some_and(|session| session.post(message))
+    }
+
+    fn live_session(&self, id: &DeviceId) -> Option<SessionHandle> {
+        self.live_sessions.read().ok()?.get(id).filter(|session| session.is_live()).cloned()
     }
 
     /// Waits for `id`'s session to move from Bluetooth to the phone's hotspot.

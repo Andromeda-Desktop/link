@@ -236,6 +236,8 @@ pub struct TransferActor {
     clips: Clips,
     /// Each peer's latest mirror, which takes its later video streams.
     mirrors: HashMap<(DeviceId, crate::mirror::VideoKind), crate::mirror::MirrorParts>,
+    /// A GOP stream whose header finished reading slightly before its `main` (`gop: None`) stream.
+    pending_gop: HashMap<(DeviceId, crate::mirror::VideoKind), (u64, RecvStream)>,
 }
 
 /// The caller runs the actor in a task it owns and reads the events.
@@ -259,6 +261,7 @@ pub fn transfers(inbox: Inbox) -> (TransferHandle, TransferActor, mpsc::Unbounde
         away: HashMap::new(),
         clips: Clips::default(),
         mirrors: HashMap::new(),
+        pending_gop: HashMap::new(),
     };
     actor.restore();
     (TransferHandle(commands_tx), actor, events_rx)
@@ -504,6 +507,14 @@ impl TransferActor {
         self.sessions.remove(peer);
         self.away.insert(peer.clone(), Instant::now() + REDIAL_FOR);
         self.mirrors.retain(|(id, _), _| id != peer);
+        self.pending_gop.retain(|(id, _), (_, recv)| {
+            if id == peer {
+                recv.stop(0);
+                false
+            } else {
+                true
+            }
+        });
         for incoming in self.incoming.values_mut().filter(|incoming| incoming.record.peer == *peer) {
             incoming.resume_by = None;
         }
@@ -911,13 +922,27 @@ impl TransferActor {
     ) {
         let key = (peer.clone(), kind);
         if let Some(gop) = header.gop {
-            match self.mirrors.get(&key).filter(|parts| !parts.is_closed()) {
-                Some(parts) => parts.add(gop, recv),
-                None => recv.stop(0),
+            if let Some(parts) = self.mirrors.get(&key).filter(|parts| !parts.is_closed()) {
+                parts.add(gop, recv);
+            } else {
+                // The GOP stream may finish reading its header microseconds before the `main` (`gop: None`)
+                // stream; hold the newest one briefly so the `main` stream adopts it instead of killing GOP 1.
+                if let Some((held, mut older)) = self.pending_gop.remove(&key) {
+                    if held > gop {
+                        recv.stop(0);
+                        self.pending_gop.insert(key, (held, older));
+                        return;
+                    }
+                    older.stop(0);
+                }
+                self.pending_gop.insert(key, (gop, recv));
             }
             return;
         }
         let (receiver, parts) = crate::mirror::MirrorReceiver::new(recv, header);
+        if let Some((gop, pending)) = self.pending_gop.remove(&key) {
+            parts.add(gop, pending);
+        }
         self.mirrors.insert(key, parts);
         let (from, stream) = (peer.clone(), crate::mirror::MirrorStream::new(receiver));
         self.emit(match kind {

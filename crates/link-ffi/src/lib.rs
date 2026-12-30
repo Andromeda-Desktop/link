@@ -1318,6 +1318,16 @@ impl LinkClient {
         self.run(async move { client.send(id, Message::RemoteInput(input.into())).await }).await
     }
 
+    /// Non-blocking fast path for remote input when a session is already live: avoids async Future and actor
+    /// round-trips on every pointer frame; returns false when disconnected or full so callers can fall back to
+    /// [`LinkClient::send_input`].
+    #[must_use]
+    #[expect(clippy::needless_pass_by_value, reason = "UniFFI exports owned String arguments")]
+    pub fn post_input(&self, desktop_id: String, input: InputEvent) -> bool {
+        let Ok(id) = parse_id(&desktop_id) else { return false };
+        self.client.try_post(&id, Message::RemoteInput(input.into()))
+    }
+
     /// Tells the desktop that this phone's presenter for it opened or closed; the desktop stays awake while it is open.
     pub async fn set_presenting(&self, desktop_id: String, on: bool) -> Result<(), LinkError> {
         let (client, id) = (self.client.clone(), parse_id(&desktop_id)?);

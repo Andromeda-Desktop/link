@@ -127,6 +127,8 @@ class LinkRepository(
     /** Lives as long as the process: it reads the core's events for every screen and service. */
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val clientLock = Mutex()
+
+    @Volatile
     private var client: LinkClient? = null
     private val presenceLock = Mutex()
     private var present = false
@@ -465,6 +467,12 @@ class LinkRepository(
         desktopId: String,
         input: RemoteInput,
     ): Result<Unit> = call { it.sendInput(desktopId, input.toFfi()) }
+
+    /** Non-blocking fast path when already connected; returns false if disconnected or full. */
+    fun postInput(
+        desktopId: String,
+        input: RemoteInput,
+    ): Boolean = client?.postInput(desktopId, input.toFfi()) == true
 
     suspend fun setPresenting(
         desktopId: String,

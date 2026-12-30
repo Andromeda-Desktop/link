@@ -103,7 +103,12 @@ impl Ei {
         Ok(())
     }
 
-    pub fn run(&mut self, action: Action) -> anyhow::Result<()> {
+    pub fn flush(&mut self) -> anyhow::Result<()> {
+        self.connection.flush()?;
+        Ok(())
+    }
+
+    pub fn queue(&mut self, action: Action) {
         match action {
             Action::Move(dx, dy) => {
                 #[expect(clippy::cast_possible_truncation, reason = "libei takes f32 pixels")]
@@ -155,8 +160,6 @@ impl Ei {
                 });
             }
         }
-        self.connection.flush()?;
-        Ok(())
     }
 
     fn button(&self, code: u32, pressed: bool) {

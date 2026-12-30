@@ -8,8 +8,9 @@ use link_proto::pairing::{EXPORTER_LABEL, EXPORTER_LEN};
 
 use crate::Error;
 
-/// About 200 ms of a 4 Mbit/s picture, in bytes.
-const LIVE_SEND_WINDOW: u64 = 96 << 10;
+/// About 250–380 ms of a 4–6 Mbit/s picture, in bytes: tight enough to prevent multi-second queues while leaving
+/// enough headroom for control heartbeats, remote input, and audio packets to enter QUIC without blocking on a keyframe.
+const LIVE_SEND_WINDOW: u64 = 192 << 10;
 
 #[derive(Clone, Debug)]
 pub struct Connection(quinn::Connection);

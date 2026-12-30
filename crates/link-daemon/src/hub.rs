@@ -855,7 +855,7 @@ impl Hub {
                     self.tell_mirror_stop(&id, "the viewer closed").await;
                     self.publish();
                 }
-                Some(id) = self.remotes.ended() => log::debug!("{id}: a remote control stream ended"),
+                Some(id) = self.remotes.ended() => self.remote_ended(&id),
                 Some(id) = self.speakers.ended() => {
                     log::info!("{id}: the speaker stream ended");
                     self.speakers.stop(&id);
@@ -961,6 +961,7 @@ impl Hub {
                     for id in self.remotes.stop_all() {
                         self.tell_remote_stop(&id, "the desktop stopped sharing its screen").await;
                     }
+                    self.mirrors.set_remote_awake(self.remotes.active());
                     self.publish();
                 }
             }
@@ -1224,6 +1225,7 @@ impl Hub {
             Message::RemoteStop(stop) => {
                 log::info!("{from}: the phone ended remote control: {:?}", stop.reason);
                 self.remotes.stop(&from);
+                self.mirrors.set_remote_awake(self.remotes.active());
                 self.publish();
                 self.emit(Event::RemoteStopped { id: from }).await;
             }
@@ -1833,6 +1835,7 @@ impl Hub {
         self.system_waiting.retain(|(phone, _), _| phone != id);
         if self.remotes.running(id) {
             self.remotes.stop(id);
+            self.mirrors.set_remote_awake(self.remotes.active());
             self.publish();
             self.emit(Event::RemoteStopped { id: id.clone() }).await;
         }
@@ -2087,7 +2090,7 @@ impl Hub {
                 texts,
                 calls,
                 calls_refused,
-                keep_awake: self.mirrors.active() || !self.presenting.is_empty(),
+                keep_awake: self.mirrors.active() || self.remotes.active() || !self.presenting.is_empty(),
                 commands,
                 capabilities,
                 players: self.media.players(),

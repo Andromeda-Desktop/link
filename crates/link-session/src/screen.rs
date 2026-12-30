@@ -8,7 +8,7 @@ use std::os::fd::{AsFd as _, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
 use gstreamer as gst;
@@ -32,8 +32,9 @@ const MAX_SIDE: i32 = 1920;
 const KEYFRAME: u8 = 1;
 const CONFIG: u8 = 2;
 const AUDIO: u8 = 4;
-/// `PipeWire` sends a frame only on damage; a still screen repeats its last one this often, in ms.
-const KEEPALIVE_MS: i32 = 1000;
+/// `PipeWire` sends a frame only on damage; a still screen repeats its last one this often, in ms. Matching Android's
+/// 100 ms repeat cadence ensures hardware decoders with a multi-frame output delay show the initial frame promptly.
+const KEEPALIVE_MS: i32 = 100;
 const FIRST_FRAME: Duration = Duration::from_secs(5);
 /// Encoded frames waiting for the socket; the encoder waits when it is full.
 const QUEUED_FRAMES: usize = 1;
@@ -41,8 +42,14 @@ const QUEUED_FRAMES: usize = 1;
 const SOCKET_BUFFER: usize = 32 << 10;
 /// About a quarter of a second of sound, in bytes; more is dropped, as late sound only stutters.
 const SOUND_BUFFER: usize = 8 << 10;
-/// In kbit/s: a 1080p desktop stays sharp, and a weak Wi-Fi or mobile link still carries it.
-const BITRATE: u32 = 4000;
+/// Starting video rate, in kbit/s: sharp at 1080p, and adapts between `MIN_BITRATE` and `MAX_BITRATE` with the link.
+const INITIAL_BITRATE: u32 = 4000;
+const MIN_BITRATE: u32 = 600;
+const MAX_BITRATE: u32 = 10_000;
+/// A single frame write blocked longer than this triggers an immediate keyframe so the daemon resets any stalled GOP.
+const STALL_KEYFRAME: Duration = Duration::from_millis(300);
+/// Minimum spacing between forced keyframes on repeated stalls.
+const KEYFRAME_HOLD: Duration = Duration::from_secs(1);
 
 pub enum Request {
     Show { device: String, source: Option<u32> },
@@ -109,7 +116,7 @@ async fn run(
     let mut generation = 0;
     loop {
         tokio::select! {
-            request = requests.recv() => match request {
+            request = requests.recv() => match coalesce_request(request, &mut requests) {
                 Some(Request::Show { device, source }) => {
                     if let Some(old) = showing.take_if(|old| old.device != device) {
                         link.stop_remote_control(&old.device, "another phone took over the screen").await;
@@ -314,7 +321,7 @@ impl Stream {
         let fd = std::os::fd::IntoRawFd::into_raw_fd(rustix::io::dup(remote)?);
         let video = pipeline(&format!(
             "pipewiresrc fd={fd} path={node} do-timestamp=true always-copy=true keepalive-time={KEEPALIVE_MS} \
-             ! queue leaky=downstream max-size-buffers=2 ! {chain} \
+             ! queue leaky=downstream max-size-buffers=1 ! {chain} \
              ! h264parse config-interval=-1 ! video/x-h264,stream-format=byte-stream,alignment=au \
              ! appsink name=sink sync=false"
         ))?;
@@ -350,39 +357,21 @@ impl Stream {
         rustix::net::sockopt::set_socket_send_buffer_size(&ours, SOCKET_BUFFER)?;
         let writer = Arc::new(Mutex::new(ours));
         let (width, height) = fit(rect.2, rect.3);
-        // VA-API does the scaling and encoding on the GPU when the driver has them; software is the fallback.
-        let mut chains = Vec::new();
-        // The source is system-memory BGRx (always-copy): vapostproc uploads that at only ~15 fps, so the CPU
-        // converts to NV12 and only the encode runs on the GPU.
-        if gst::ElementFactory::find("vah264enc").is_some() {
-            chains.push(format!(
-                "videoconvert ! videoscale ! video/x-raw,format=NV12,width={width},height={height},pixel-aspect-ratio=1/1 \
-                 ! vah264enc b-frames=0 key-int-max=60 bitrate={BITRATE} rate-control=cbr ! video/x-h264,profile=main"
-            ));
-        }
-        let encoder = if gst::ElementFactory::find("x264enc").is_some() {
-            format!(
-                "x264enc tune=zerolatency speed-preset=ultrafast key-int-max=60 bitrate={BITRATE} \
-                 ! video/x-h264,profile=constrained-baseline"
-            )
-        } else {
-            format!("openh264enc complexity=low gop-size=60 bitrate={BITRATE}000")
-        };
-        chains.push(format!(
-            "videoconvert ! videoscale ! video/x-raw,format=I420,width={width},height={height},pixel-aspect-ratio=1/1 \
-             ! {encoder}"
-        ));
+        let chains = video_chains(width, height);
         let mut started = Err(anyhow::anyhow!("no video pipeline"));
-        for chain in chains {
+        let mut chosen_kind = EncoderKind::SoftwareKbps;
+        for (kind, chain) in chains {
             started = Self::first_frame(remote, node, &chain);
             if let Err(error) = &started {
                 log::info!("remote control video with `{chain}`: {error:#}");
             } else {
+                chosen_kind = kind;
                 break;
             }
         }
         let (video, sink, first) = started?;
         watch(&video, generation, ended.clone());
+        let encoder_elem = video.by_name("enc");
         let caps = first.caps().context("a frame without caps")?;
         let structure = caps.structure(0).context("empty caps")?;
         let (width, height) =
@@ -395,9 +384,27 @@ impl Stream {
         let video_writer = Arc::clone(&writer);
         let video_counts = Arc::clone(&counts);
         std::thread::Builder::new().name("remote-video".into()).spawn(move || {
+            let mut rate = AdaptiveRate::new(INITIAL_BITRATE, MIN_BITRATE, MAX_BITRATE);
+            let mut last_keyframe: Option<Instant> = None;
             for sample in queued {
+                let start = Instant::now();
                 if let Err(error) = write_video(&video_writer, &sample) {
                     return log::debug!("remote control video: {error}");
+                }
+                let waited = start.elapsed();
+                let now = Instant::now();
+                if waited >= STALL_KEYFRAME
+                    && last_keyframe.is_none_or(|prev| now.saturating_duration_since(prev) >= KEYFRAME_HOLD)
+                    && let Some(enc) = encoder_elem.as_ref()
+                {
+                    request_keyframe(enc);
+                    last_keyframe = Some(now);
+                }
+                if let Some(next_kbps) = rate.sample(waited, now)
+                    && let Some(enc) = encoder_elem.as_ref()
+                {
+                    apply_bitrate(enc, chosen_kind, next_kbps);
+                    log::info!("remote control bitrate {next_kbps} kbit/s");
                 }
                 video_counts.0.fetch_add(1, Ordering::Relaxed);
             }
@@ -430,8 +437,10 @@ impl Stream {
 /// it may fail without the video.
 fn sound(counts: &Arc<(AtomicU64, AtomicU64)>) -> anyhow::Result<(gst::Pipeline, OwnedFd)> {
     let audio = pipeline(
-        "pulsesrc device=@DEFAULT_MONITOR@ do-timestamp=true ! audioconvert ! audioresample \
-         ! audio/x-raw,rate=48000,channels=2 ! opusenc bitrate=128000 frame-size=20 ! appsink name=sink sync=false",
+        "pulsesrc device=@DEFAULT_MONITOR@ do-timestamp=true buffer-time=20000 latency-time=10000 \
+         ! audioconvert ! audioresample ! audio/x-raw,rate=48000,channels=2 \
+         ! opusenc bitrate=128000 frame-size=10 audio-type=restricted-lowdelay inband-fec=true packet-loss-percentage=5 \
+         ! appsink name=sink sync=false",
     )?;
     let (ours, theirs) = UnixStream::pair()?;
     rustix::net::sockopt::set_socket_send_buffer_size(&ours, SOUND_BUFFER)?;
@@ -546,6 +555,173 @@ fn watch(pipeline: &gst::Pipeline, generation: u64, ended: mpsc::UnboundedSender
     });
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EncoderKind {
+    VaApi,
+    SoftwareKbps,
+    OpenH264Bps,
+}
+
+/// Ordered capture-to-H.264 chains, fastest GPU zero-download path first, down to multithreaded CPU fallback.
+fn video_chains(width: i32, height: i32) -> Vec<(EncoderKind, String)> {
+    let mut chains = Vec::new();
+    let cpb = INITIAL_BITRATE / 4;
+    let convert = if gst::ElementFactory::find("videoconvertscale").is_some() {
+        "videoconvertscale n-threads=4 dither=none chroma-resampler=nearest"
+    } else {
+        "videoconvert n-threads=4 dither=none ! videoscale n-threads=4"
+    };
+    if gst::ElementFactory::find("vah264enc").is_some() {
+        let va_enc = |profile: &str| {
+            format!(
+                "vah264enc name=enc b-frames=0 ref-frames=1 target-usage=7 key-int-max=60 \
+                 bitrate={INITIAL_BITRATE} rate-control=cbr cpb-size={cpb} ! video/x-h264,profile={profile}"
+            )
+        };
+        // pipewiresrc uses a system-memory buffer pool that vapostproc cannot import directly into VAMemory
+        // (causing 5 s timeouts), so multithreaded CPU videoconvertscale converts to NV12 and VA-API encodes on GPU.
+        for profile in ["constrained-baseline", "main"] {
+            chains.push((
+                EncoderKind::VaApi,
+                format!(
+                    "{convert} ! video/x-raw,format=NV12,width={width},height={height},pixel-aspect-ratio=1/1 ! {}",
+                    va_enc(profile)
+                ),
+            ));
+        }
+    }
+    if gst::ElementFactory::find("nvh264enc").is_some() {
+        chains.push((
+            EncoderKind::SoftwareKbps,
+            format!(
+                "{convert} ! video/x-raw,format=NV12,width={width},height={height},pixel-aspect-ratio=1/1 \
+                 ! nvh264enc name=enc preset=p1 tune=ultra-low-latency zerolatency=true rc-mode=cbr bframes=0 \
+                 gop-size=60 bitrate={INITIAL_BITRATE} ! video/x-h264,profile=constrained-baseline"
+            ),
+        ));
+    }
+    let (kind, encoder) = if gst::ElementFactory::find("x264enc").is_some() {
+        (
+            EncoderKind::SoftwareKbps,
+            format!(
+                "x264enc name=enc tune=zerolatency speed-preset=ultrafast rc-lookahead=0 sliced-threads=true \
+                 vbv-buf-capacity=250 key-int-max=60 bitrate={INITIAL_BITRATE} \
+                 ! video/x-h264,profile=constrained-baseline"
+            ),
+        )
+    } else {
+        (
+            EncoderKind::OpenH264Bps,
+            format!("openh264enc name=enc complexity=low gop-size=60 bitrate={INITIAL_BITRATE}000"),
+        )
+    };
+    chains.push((
+        kind,
+        format!("{convert} ! video/x-raw,format=I420,width={width},height={height},pixel-aspect-ratio=1/1 ! {encoder}"),
+    ));
+    chains
+}
+
+fn apply_bitrate(encoder: &gst::Element, kind: EncoderKind, kbps: u32) {
+    match kind {
+        EncoderKind::VaApi => {
+            encoder.set_property("bitrate", kbps);
+            encoder.set_property("cpb-size", (kbps / 4).max(300));
+        }
+        EncoderKind::SoftwareKbps => encoder.set_property("bitrate", kbps),
+        EncoderKind::OpenH264Bps => encoder.set_property("bitrate", kbps.saturating_mul(1000)),
+    }
+}
+
+fn request_keyframe(encoder: &gst::Element) {
+    let structure = gst::Structure::builder("GstForceKeyUnit").field("all-headers", true).build();
+    let event = gst::event::CustomUpstream::new(structure);
+    if !encoder.send_event(event) {
+        log::debug!("remote control: encoder ignored forced keyframe request");
+    }
+}
+
+/// Steps the video encoder's bitrate from socket write backpressure: drops quickly when a slow link stalls writes,
+/// and probes upward once writes stay clear.
+struct AdaptiveRate {
+    bitrate: u32,
+    min: u32,
+    max: u32,
+    window_start: Option<Instant>,
+    window_worst: Duration,
+    last_change: Option<Instant>,
+    calm_since: Option<Instant>,
+}
+
+impl AdaptiveRate {
+    const WINDOW: Duration = Duration::from_millis(500);
+    const BEHIND: Duration = Duration::from_millis(80);
+    const HEAVY_STALL: Duration = Duration::from_millis(250);
+    const CALM: Duration = Duration::from_millis(20);
+    const DOWN_HOLD: Duration = Duration::from_secs(1);
+    const UP_HOLD: Duration = Duration::from_secs(4);
+    const MILD_DOWN_PERCENT: u64 = 75;
+    const HEAVY_DOWN_PERCENT: u64 = 55;
+    const UP_PERCENT: u64 = 120;
+
+    fn new(initial: u32, min: u32, max: u32) -> Self {
+        Self {
+            bitrate: initial.clamp(min, max),
+            min,
+            max,
+            window_start: None,
+            window_worst: Duration::ZERO,
+            last_change: None,
+            calm_since: None,
+        }
+    }
+
+    fn sample(&mut self, write_wait: Duration, now: Instant) -> Option<u32> {
+        let start = *self.window_start.get_or_insert(now);
+        self.calm_since.get_or_insert(now);
+        self.window_worst = self.window_worst.max(write_wait);
+        if now.saturating_duration_since(start) < Self::WINDOW {
+            return None;
+        }
+        let worst = self.window_worst;
+        self.window_start = Some(now);
+        self.window_worst = Duration::ZERO;
+        if worst > Self::CALM {
+            self.calm_since = Some(now);
+        }
+        let since_change = self.last_change.map_or(Duration::MAX, |at| now.saturating_duration_since(at));
+        let since_calm = self.calm_since.map_or(Duration::ZERO, |at| now.saturating_duration_since(at));
+        let next = if worst > Self::BEHIND && since_change >= Self::DOWN_HOLD {
+            let percent = if worst > Self::HEAVY_STALL { Self::HEAVY_DOWN_PERCENT } else { Self::MILD_DOWN_PERCENT };
+            #[expect(clippy::cast_possible_truncation, reason = "scaled bitrate stays within u32")]
+            let stepped = (u64::from(self.bitrate) * percent / 100) as u32;
+            stepped.max(self.min)
+        } else if since_calm >= Self::UP_HOLD && since_change >= Self::UP_HOLD {
+            #[expect(clippy::cast_possible_truncation, reason = "scaled bitrate stays within u32")]
+            let stepped = (u64::from(self.bitrate) * Self::UP_PERCENT / 100) as u32;
+            stepped.min(self.max)
+        } else {
+            return None;
+        };
+        if next == self.bitrate {
+            return None;
+        }
+        self.bitrate = next;
+        self.last_change = Some(now);
+        Some(next)
+    }
+}
+
+/// Drains any newer queued requests so rapid monitor switches or stop-then-start sequences jump straight to the
+/// latest intent instead of replaying stale pipeline restarts.
+fn coalesce_request(first: Option<Request>, requests: &mut mpsc::UnboundedReceiver<Request>) -> Option<Request> {
+    let mut latest = first?;
+    while let Ok(next) = requests.try_recv() {
+        latest = next;
+    }
+    Some(latest)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -556,5 +732,27 @@ mod tests {
         let (config, frame) = split_config(&unit);
         assert_eq!(config, [0, 0, 0, 1, 0x67, 1, 2, 0, 0, 0, 1, 0x68, 3]);
         assert_eq!(frame, [0, 0, 0, 1, 0x65, 4, 5]);
+    }
+
+    #[test]
+    fn adaptive_rate_backs_off_on_stalls_and_recovers_when_clear() {
+        let t0 = Instant::now();
+        let mut rate = AdaptiveRate::new(4000, 600, 10_000);
+        assert_eq!(rate.sample(Duration::from_millis(120), t0), None);
+        let lowered = rate.sample(Duration::from_millis(120), t0 + Duration::from_millis(600));
+        assert_eq!(lowered, Some(3000));
+        // Hold prevents another drop within 1 s.
+        assert_eq!(rate.sample(Duration::from_millis(150), t0 + Duration::from_millis(1200)), None);
+        // Sustained calm writes ramp the bitrate back up.
+        let mut now = t0 + Duration::from_millis(1800);
+        let mut raised = None;
+        for _ in 0..12 {
+            now += Duration::from_millis(500);
+            if let Some(next) = rate.sample(Duration::from_millis(2), now) {
+                raised = Some(next);
+                break;
+            }
+        }
+        assert_eq!(raised, Some(3600));
     }
 }

@@ -120,6 +120,61 @@ fn on_remote_input(
     held.run(backend, args.device_id, action).context("the input backend stopped")
 }
 
+/// Drains a ready burst of `remote_input` signals in one pass, coalescing consecutive motion/scroll/point signals
+/// from the same phone and flushing the input backend once at the end of the burst.
+#[cfg(target_os = "linux")]
+fn on_remote_inputs(
+    first: &link_api::RemoteInput,
+    remote_input: &mut link_api::RemoteInputStream,
+    input: &mut Option<input::Backend>,
+    held: &mut input::Held,
+    point: impl Fn(i32, i32) -> Option<input::Point>,
+) -> anyhow::Result<()> {
+    let Some(backend) = input.as_mut() else { return Ok(()) };
+    let mut batch = vec![first.clone()];
+    while let Some(Some(next)) = remote_input.next().now_or_never() {
+        batch.push(next);
+    }
+    let mut pending: Option<(String, input::Action)> = None;
+    for signal in &batch {
+        let Ok(args) = signal.args() else { continue };
+        let action = match args.action {
+            "point" => point(args.dx, args.dy).map(input::Action::Point),
+            action => input::Action::parse(action, args.dx, args.dy, args.detail.to_owned()),
+        };
+        let Some(action) = action else {
+            log::debug!("remote input {} ignored", args.action);
+            continue;
+        };
+        match (pending.take(), action) {
+            (Some((dev, input::Action::Move(px, py))), input::Action::Move(dx, dy)) if dev == args.device_id => {
+                pending = Some((dev, input::Action::Move(px + dx, py + dy)));
+            }
+            (Some((dev, input::Action::Scroll(px, py))), input::Action::Scroll(dx, dy)) if dev == args.device_id => {
+                pending = Some((dev, input::Action::Scroll(px + dx, py + dy)));
+            }
+            (Some((dev, input::Action::Point(_))), input::Action::Point(next)) if dev == args.device_id => {
+                pending = Some((dev, input::Action::Point(next)));
+            }
+            (prev, action) => {
+                if let Some((dev, prev)) = prev {
+                    held.queue(backend, &dev, prev).context("the input backend stopped")?;
+                }
+                match action {
+                    input::Action::Move(..) | input::Action::Scroll(..) | input::Action::Point(..) => {
+                        pending = Some((args.device_id.to_owned(), action));
+                    }
+                    discrete => held.queue(backend, args.device_id, discrete).context("the input backend stopped")?,
+                }
+            }
+        }
+    }
+    if let Some((dev, prev)) = pending.take() {
+        held.queue(backend, &dev, prev).context("the input backend stopped")?;
+    }
+    backend.flush().context("the input backend stopped")
+}
+
 /// `phone` sends no more input, or no phone does for None: the buttons it left down are released. The input it sent
 /// before runs first: select takes ready streams in any order, and a press read after this would stay down.
 fn input_ended(
@@ -506,7 +561,7 @@ async fn run() -> anyhow::Result<()> {
             }
             () = &mut replaced => anyhow::bail!("an upgrade replaced andromeda-link-session; exiting to run the new one"),
             Some(signal) = remote_input.next() => {
-                on_remote_input(&signal, &mut input, &mut held, |dx, dy| screen_target.point(dx, dy))?;
+                on_remote_inputs(&signal, &mut remote_input, &mut input, &mut held, |dx, dy| screen_target.point(dx, dy))?;
             }
             Some(signal) = remote_touch.next() => on_remote_touch(&signal, &mut touchpad),
             Some(signal) = input_over.next() => {
