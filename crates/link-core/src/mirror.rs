@@ -6,8 +6,15 @@
 
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+/// Monotonic GOP sequence across streams so a replacement stream's first keyframe (e.g. after switching monitors)
+/// never has a lower sequence number than the stream it replaced.
+static NEXT_GOP: AtomicU64 = AtomicU64::new(1);
+/// Brief head start for the `main` (`gop: None`) stream header to register on the peer before opening the first GOP
+/// stream, avoiding an accept-order race even with older peers.
+const MAIN_HEAD_START: Duration = Duration::from_millis(20);
 
 #[cfg(doc)]
 use link_proto::message::MIRROR_STREAMS;
@@ -67,6 +74,7 @@ pub struct MirrorSender {
     /// Keyframes begun, plus one for [`MirrorSender::finish`]: a video write blocked by flow control gives way to
     /// either, which resets its stream.
     keys: watch::Sender<u64>,
+    opened_at: Instant,
     finished: AtomicBool,
     live: bool,
 }
@@ -117,6 +125,7 @@ impl MirrorSender {
             main: Mutex::new(main),
             video: None,
             keys: watch::Sender::new(0),
+            opened_at: Instant::now(),
             finished: AtomicBool::new(false),
             live: false,
         })
@@ -133,9 +142,7 @@ impl MirrorSender {
     ) -> Result<Self, Error> {
         let header = MirrorData { width, height, gop: None, codec };
         let main = open_stream(&connection, tap.as_ref(), kind.header(header)).await?;
-        if streams {
-            main.set_priority(MIRROR_PRIORITY);
-        }
+        main.set_priority(MIRROR_PRIORITY);
         Ok(Self {
             codec,
             connection,
@@ -146,6 +153,7 @@ impl MirrorSender {
             main: Mutex::new(main),
             video: streams.then(|| Mutex::new(Video::default())),
             keys: watch::Sender::new(0),
+            opened_at: Instant::now(),
             finished: AtomicBool::new(false),
             live: false,
         })
@@ -157,6 +165,12 @@ impl MirrorSender {
         self.live = true;
         self.connection.bound_send(true);
         self
+    }
+
+    /// Cancels any video write currently blocked by flow control so its GOP stream resets immediately and a newer
+    /// keyframe waiting to be sent takes over without waiting for the stalled stream to drain.
+    pub fn preempt_gop(&self) {
+        self.keys.send_modify(|keys| *keys += 1);
     }
 
     /// Returns once the unit is queued; video before the first keyframe, or of a GOP a newer keyframe ends, is
@@ -174,14 +188,20 @@ impl MirrorSender {
         };
         let mut seq = 0;
         if unit.flags & MIRROR_KEYFRAME != 0 {
+            let next = NEXT_GOP.fetch_add(1, Ordering::Relaxed);
             self.keys.send_modify(|keys| {
-                *keys += 1;
+                *keys = (*keys + 1).max(next);
                 seq = *keys;
             });
         }
         let mut keys = self.keys.subscribe();
         let mut video = video.lock().await;
         if seq != 0 {
+            if video.gop == 0
+                && let Some(wait) = MAIN_HEAD_START.checked_sub(self.opened_at.elapsed())
+            {
+                tokio::time::sleep(wait).await;
+            }
             if let Some(old) = video.stream.take() {
                 retire(old);
             }
@@ -583,7 +603,7 @@ mod tests {
         while let Ok(Some(_)) = read_unit(&mut old).await {}
         assert!(old.was_reset().await, "the old stream was drained, not reset");
         let (mut new, header) = accept(&desktop).await?;
-        assert_eq!(header.gop, Some(2));
+        assert!(header.gop.is_some_and(|gop| gop > 1));
         assert_eq!(read_unit(&mut new).await?, Some(unit(3, MIRROR_KEYFRAME)));
         sender.finish().await;
         assert_eq!(read_unit(&mut new).await?, None);

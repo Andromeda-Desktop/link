@@ -227,6 +227,7 @@ impl ClientActor {
             return;
         }
         let Some(handle) = self.sessions.remove(&id) else { return };
+        self.sync_remove_session(&id);
         let reason = match &result {
             Ok(()) => "done".to_owned(),
             Err(error) => error.to_string(),

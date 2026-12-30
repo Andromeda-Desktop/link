@@ -55,10 +55,29 @@ pub async fn reach(
     Ok(Reached { dialed: winner, addr, via: Via::Mdns })
 }
 
-/// Dials the candidates in order, each [`STAGGER`] after the last; the first completed handshake wins.
+/// Orders candidates so direct LAN addresses are always tried before overlay/VPN addresses (e.g. Tailscale):
+/// a phone returning from mobile data onto home Wi-Fi otherwise keeps dialling the overlay address first and stays
+/// trapped on double-encrypted VPN tunneling instead of direct low-latency LAN.
+fn order_candidates(candidates: &[SocketAddr]) -> Vec<SocketAddr> {
+    let mut direct = Vec::with_capacity(candidates.len());
+    let mut overlay = Vec::new();
+    for &addr in candidates {
+        if crate::net::is_overlay(addr.ip()) {
+            overlay.push(addr);
+        } else {
+            direct.push(addr);
+        }
+    }
+    direct.extend(overlay);
+    direct
+}
+
+/// Dials the candidates in order (direct LAN ahead of overlay/VPN), each [`STAGGER`] after the last; the first
+/// completed handshake wins.
 pub async fn race(dialer: &Dialer, candidates: &[SocketAddr], pin: ServerPin) -> Result<(Dialed, SocketAddr), Error> {
+    let ordered = order_candidates(candidates);
     let mut attempts = JoinSet::new();
-    for (index, &addr) in candidates.iter().enumerate() {
+    for (index, &addr) in ordered.iter().enumerate() {
         let dialer = dialer.clone();
         let delay = STAGGER * u32::try_from(index).unwrap_or(u32::MAX);
         attempts.spawn(async move {
@@ -75,4 +94,21 @@ pub async fn race(dialer: &Dialer, candidates: &[SocketAddr], pin: ServerPin) ->
         }
     }
     Err(last_error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn direct_lan_addresses_precede_overlay_addresses() {
+        let tailscale: SocketAddr = "100.64.0.10:4717".parse().ok().unwrap_or_else(|| unreachable!());
+        let lan: SocketAddr = "192.168.1.10:4717".parse().ok().unwrap_or_else(|| unreachable!());
+        let tailscale_v6: SocketAddr = "[fd7a:115c:a1e0::1]:4717".parse().ok().unwrap_or_else(|| unreachable!());
+        let lan_v6: SocketAddr = "[fe80::1]:4717".parse().ok().unwrap_or_else(|| unreachable!());
+        assert_eq!(
+            order_candidates(&[tailscale, tailscale_v6, lan, lan_v6]),
+            vec![lan, lan_v6, tailscale, tailscale_v6]
+        );
+    }
 }

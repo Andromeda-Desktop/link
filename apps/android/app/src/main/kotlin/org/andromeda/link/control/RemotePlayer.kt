@@ -31,6 +31,8 @@ suspend fun play(
     Log.i(TAG, "decoding ${stream.width}x${stream.height}")
     val codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
     val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, stream.width, stream.height)
+    format.setInteger(MediaFormat.KEY_PRIORITY, 0)
+    format.setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt())
     // Without it a decoder may hold several frames before the first output.
     val lowLatency =
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
@@ -47,9 +49,22 @@ suspend fun play(
     codec.start()
     // The sound runs beside the picture; a full queue drops the oldest packets, so the sound never falls behind.
     val sound = Channel<RemoteUnit>(SOUND_QUEUE, BufferOverflow.DROP_OLDEST)
+    // Decouple reading from MediaCodec input stalls so audio packets are never delayed behind video decoding.
+    val video = Channel<RemoteUnit>(VIDEO_QUEUE)
     try {
         coroutineScope {
             launch { playSound(sound) }
+            val fed =
+                launch {
+                    // Guard fresh decoders started mid-stream (e.g. after rotation): ignore orphan delta frames
+                    // until the first SPS/PPS config arrives so Qualcomm MediaCodec never stalls on unconfigured P-frames.
+                    var configured = false
+                    for (unit in video) {
+                        if (unit.config) configured = true
+                        if (!configured) continue
+                        decode(codec, unit)
+                    }
+                }
             // Each frame shows as soon as it is decoded, not when the next unit comes in.
             val shown = launch { show(codec) }
             while (coroutineContext.isActive) {
@@ -57,10 +72,12 @@ suspend fun play(
                 if (unit.audio) {
                     if (!muted()) sound.trySend(unit)
                 } else {
-                    decode(codec, unit)
+                    video.send(unit)
                 }
             }
+            video.close()
             sound.close()
+            fed.join()
             shown.cancel()
         }
     } finally {
@@ -91,12 +108,22 @@ private suspend fun decode(
     codec.queueInputBuffer(index, 0, unit.data.size, unit.ptsUs, flags)
 }
 
-/** Shows every decoded frame at once: the picture is live, not timed. Runs until cancelled. */
+/**
+ * Shows the newest decoded frame at once: the picture is live, not timed. If multiple frames are already decoded
+ * after a stall or burst, intermediate stale ones are dropped rather than played back in slow motion.
+ */
 private suspend fun show(codec: MediaCodec) {
     val info = MediaCodec.BufferInfo()
     while (coroutineContext.isActive) {
-        val index = codec.dequeueOutputBuffer(info, OUTPUT_WAIT_US)
-        if (index >= 0) codec.releaseOutputBuffer(index, true)
+        var latest = codec.dequeueOutputBuffer(info, OUTPUT_WAIT_US)
+        if (latest < 0) continue
+        while (true) {
+            val next = codec.dequeueOutputBuffer(info, 0)
+            if (next < 0) break
+            codec.releaseOutputBuffer(latest, false)
+            latest = next
+        }
+        codec.releaseOutputBuffer(latest, true)
     }
 }
 
@@ -105,3 +132,4 @@ private const val INPUT_WAIT_US = 10_000L
 private const val OUTPUT_WAIT_US = 10_000L
 private const val QTI_PICTURE_ORDER = "vendor.qti-ext-dec-picture-order.enable"
 private const val SOUND_QUEUE = 25
+private const val VIDEO_QUEUE = 4

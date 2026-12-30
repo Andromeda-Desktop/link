@@ -96,7 +96,12 @@ impl Wayland {
         Ok(Some(input))
     }
 
-    pub fn run(&mut self, action: Action) -> anyhow::Result<()> {
+    pub fn flush(&mut self) -> anyhow::Result<()> {
+        self.conn.flush()?;
+        Ok(())
+    }
+
+    pub fn queue(&mut self, action: Action) -> anyhow::Result<()> {
         let time = self.time();
         match action {
             Action::Move(dx, dy) => {
@@ -133,7 +138,6 @@ impl Wayland {
                 self.keyboard.modifiers(0, 0, 0, 0);
             }
         }
-        self.conn.flush()?;
         Ok(())
     }
 

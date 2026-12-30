@@ -67,6 +67,7 @@ impl ClientActor {
         if let Some(old) = self.sessions.insert(id.clone(), handle.clone()) {
             old.close(CloseCode::Done);
         }
+        self.sync_insert_session(id.clone(), handle.clone());
         // Before finish_upgrades wakes the sends waiting on this move, so none goes out on the closing session.
         let clip = ClipPeer {
             granted: desktop.grants.clipboard,
@@ -143,5 +144,17 @@ impl ClientActor {
     /// Whether `id`'s live session runs over Bluetooth: QUIC routed over an L2CAP or RFCOMM link.
     pub(super) fn on_bluetooth(&self, id: &DeviceId) -> bool {
         self.sessions.get(id).is_some_and(SessionHandle::on_bluetooth)
+    }
+
+    pub(super) fn sync_insert_session(&self, id: DeviceId, handle: SessionHandle) {
+        if let Ok(mut live) = self.live_sessions.write() {
+            live.insert(id, handle);
+        }
+    }
+
+    pub(super) fn sync_remove_session(&self, id: &DeviceId) {
+        if let Ok(mut live) = self.live_sessions.write() {
+            live.remove(id);
+        }
     }
 }

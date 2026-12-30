@@ -72,15 +72,42 @@ impl Backend {
     pub fn run(&mut self, action: Action) -> anyhow::Result<()> {
         match self {
             #[cfg(target_os = "linux")]
-            Self::Wayland(backend) => backend.run(action),
+            Self::Wayland(backend) => {
+                backend.queue(action)?;
+                backend.flush()
+            }
             #[cfg(target_os = "linux")]
-            Self::Ei(backend) => backend.run(action),
+            Self::Ei(backend) => {
+                backend.queue(action);
+                backend.flush()
+            }
             #[cfg(target_os = "linux")]
             Self::X11(backend) => backend.run(action),
             #[cfg(target_os = "macos")]
             Self::Mac(backend) => backend.run(action),
             #[cfg(windows)]
             Self::Win(backend) => backend.run(action),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn queue(&mut self, action: Action) -> anyhow::Result<()> {
+        match self {
+            Self::Wayland(backend) => backend.queue(action),
+            Self::Ei(backend) => {
+                backend.queue(action);
+                Ok(())
+            }
+            Self::X11(backend) => backend.run(action),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn flush(&mut self) -> anyhow::Result<()> {
+        match self {
+            Self::Wayland(backend) => backend.flush(),
+            Self::Ei(backend) => backend.flush(),
+            Self::X11(_) => Ok(()),
         }
     }
 
@@ -121,6 +148,13 @@ impl Held {
     pub fn run(&mut self, backend: &mut Backend, phone: &str, action: Action) -> anyhow::Result<()> {
         self.note(phone, &action);
         backend.run(action)
+    }
+
+    /// Queues `phone`'s action without flushing the backend socket, so a burst of motion flushes once.
+    #[cfg(target_os = "linux")]
+    pub fn queue(&mut self, backend: &mut Backend, phone: &str, action: Action) -> anyhow::Result<()> {
+        self.note(phone, &action);
+        backend.queue(action)
     }
 
     /// Releases the buttons `phone` left down, or every phone's for None.

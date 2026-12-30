@@ -62,6 +62,13 @@ fn transport_config_value(keep_alive: Option<Duration>) -> quinn::TransportConfi
     // Loss-based control collapses on the random loss of Wi-Fi (about 130 KB/s at 5% and 50 ms); BBR paces by the
     // measured bandwidth instead.
     config.congestion_controller_factory(bbr());
+    // Interactive streaming and input benefit from prompt ACKs: waiting QUIC's 25 ms default delays RTT samples,
+    // BBR pacing updates, loss detection, and live send-window replenishment.
+    let mut ack = quinn::AckFrequencyConfig::default();
+    ack.max_ack_delay(Some(Duration::from_millis(5)));
+    ack.ack_eliciting_threshold(1u32.into());
+    ack.reordering_threshold(1u32.into());
+    config.ack_frequency_config(Some(ack));
     config
 }
 

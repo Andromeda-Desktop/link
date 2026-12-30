@@ -137,6 +137,8 @@ pub struct Mirrors {
     wifi: WifiPower,
     /// Wi-Fi power save stays with the screen mirrors' instance, which runs its helper.
     kind: Kind,
+    /// Whether desktop-to-phone remote control also needs Wi-Fi power save off.
+    remote_awake: bool,
     /// A phone started or stopped waiting or running since [`Mirrors::take_changed`].
     changed: bool,
 }
@@ -146,9 +148,17 @@ impl Mirrors {
         Self { kind: Kind::Capture(audio), ..Self::default() }
     }
 
+    /// Keeps Wi-Fi out of power save while remote control runs too, sharing the one helper task with mirrors.
+    pub fn set_remote_awake(&mut self, awake: bool) {
+        if self.remote_awake != awake {
+            self.remote_awake = awake;
+            self.wifi_awake(self.active() || self.remote_awake);
+        }
+    }
+
     fn wifi_awake(&mut self, awake: bool) {
         if self.kind == Kind::Screen {
-            self.wifi.awake(awake);
+            self.wifi.awake(awake || self.remote_awake);
         }
     }
 
@@ -302,15 +312,19 @@ impl WifiPower {
             let (sender, mut receiver) = watch::channel(false);
             tokio::spawn(async move {
                 let mut applied = false;
+                let mut usable = true;
                 while receiver.changed().await.is_ok() {
                     let awake = *receiver.borrow_and_update();
-                    if awake != applied {
-                        power_save(!awake).await;
-                        applied = awake;
+                    if awake != applied && usable {
+                        if power_save(!awake).await {
+                            applied = awake;
+                        } else {
+                            usable = false;
+                        }
                     }
                 }
-                if applied {
-                    power_save(true).await;
+                if applied && usable {
+                    let _ = power_save(true).await;
                 }
             });
             sender
@@ -319,15 +333,24 @@ impl WifiPower {
     }
 }
 
-async fn power_save(on: bool) {
+async fn power_save(on: bool) -> bool {
     if !std::path::Path::new(WIFI_HELPER).exists() {
-        return;
+        return false;
     }
     let mode = if on { "restore" } else { "off" };
     match tokio::process::Command::new("pkexec").args([WIFI_HELPER, mode]).status().await {
-        Ok(status) if status.success() => log::info!("Wi-Fi power save: {mode}"),
-        Ok(status) => log::info!("Wi-Fi power save {mode}: the helper {status}"),
-        Err(error) => log::info!("Wi-Fi power save {mode}: pkexec: {error}"),
+        Ok(status) if status.success() => {
+            log::info!("Wi-Fi power save: {mode}");
+            true
+        }
+        Ok(status) => {
+            log::info!("Wi-Fi power save {mode}: the helper {status}");
+            status.code() != Some(127)
+        }
+        Err(error) => {
+            log::info!("Wi-Fi power save {mode}: pkexec: {error}");
+            false
+        }
     }
 }
 

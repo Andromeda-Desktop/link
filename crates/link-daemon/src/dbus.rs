@@ -1373,14 +1373,62 @@ async fn emit_input(emitter: &SignalEmitter<'_>, id: &DeviceId, input: RemoteInp
         let contacts = input.contacts.unwrap_or_default().iter().map(|c| (c.id, c.x, c.y)).collect();
         return Link::remote_touch(emitter, id.as_str(), contacts).await;
     }
-    let detail = match input.action {
-        InputAction::Press | InputAction::Release | InputAction::Click => input.button.map(|button| wire_name(&button)),
-        InputAction::Key => input.key.map(|key| wire_name(&key)),
-        InputAction::Text | InputAction::Shortcut => input.text,
-        InputAction::Move | InputAction::Point | InputAction::Scroll | InputAction::Touch => None,
+    let static_detail = match input.action {
+        InputAction::Press | InputAction::Release | InputAction::Click => input.button.map(input_button_name),
+        InputAction::Key => input.key.map(input_key_name),
+        _ => None,
     };
+    let text_detail = match input.action {
+        InputAction::Text | InputAction::Shortcut => input.text,
+        _ => None,
+    };
+    let detail = static_detail.or(text_detail.as_deref()).unwrap_or("");
     let (dx, dy) = (input.dx.unwrap_or_default(), input.dy.unwrap_or_default());
-    Link::remote_input(emitter, id.as_str(), &wire_name(&input.action), dx, dy, &detail.unwrap_or_default()).await
+    Link::remote_input(emitter, id.as_str(), input_action_name(input.action), dx, dy, detail).await
+}
+
+const fn input_action_name(action: InputAction) -> &'static str {
+    match action {
+        InputAction::Move => "move",
+        InputAction::Point => "point",
+        InputAction::Scroll => "scroll",
+        InputAction::Press => "press",
+        InputAction::Release => "release",
+        InputAction::Click => "click",
+        InputAction::Key => "key",
+        InputAction::Text => "text",
+        InputAction::Shortcut => "shortcut",
+        InputAction::Touch => "touch",
+    }
+}
+
+const fn input_button_name(button: link_core::proto::message::InputButton) -> &'static str {
+    match button {
+        link_core::proto::message::InputButton::Left => "left",
+        link_core::proto::message::InputButton::Right => "right",
+        link_core::proto::message::InputButton::Middle => "middle",
+    }
+}
+
+const fn input_key_name(key: link_core::proto::message::InputKey) -> &'static str {
+    use link_core::proto::message::InputKey;
+    match key {
+        InputKey::Enter => "enter",
+        InputKey::Backspace => "backspace",
+        InputKey::Delete => "delete",
+        InputKey::Escape => "escape",
+        InputKey::Tab => "tab",
+        InputKey::Space => "space",
+        InputKey::Left => "left",
+        InputKey::Right => "right",
+        InputKey::Up => "up",
+        InputKey::Down => "down",
+        InputKey::Home => "home",
+        InputKey::End => "end",
+        InputKey::PageUp => "page-up",
+        InputKey::PageDown => "page-down",
+        InputKey::F5 => "f5",
+    }
 }
 
 /// A unit enum's name on the wire, such as `page-down`.
@@ -1540,7 +1588,6 @@ pub async fn serve(
 }
 
 /// Turns hub snapshots into `PropertiesChanged` and hub events into signals.
-#[expect(clippy::too_many_lines, reason = "one arm per event")]
 pub async fn forward(
     bus: &zbus::Connection,
     mut snapshots: watch::Receiver<Snapshot>,
@@ -1550,7 +1597,12 @@ pub async fn forward(
     let link = bus.object_server().interface::<_, Link>(PATH).await?;
     let emitter = link.signal_emitter();
     let mut last = snapshots.borrow_and_update().clone();
+    let mut pending_event: Option<Event> = None;
     loop {
+        if let Some(event) = pending_event.take() {
+            pending_event = dispatch_event(emitter, event, &mut events).await?;
+            continue;
+        }
         tokio::select! {
             changed = snapshots.changed() => {
                 changed?;
@@ -1629,57 +1681,124 @@ pub async fn forward(
                 changed?;
                 link.get().await.nearby_changed(emitter).await?;
             }
-            Some(event) = events.recv() => match event {
-                Event::PairingFinished { id, name } => Link::pairing_finished(emitter, id.as_str(), &name).await?,
-                Event::PairingFailed { reason } => Link::pairing_failed(emitter, &reason).await?,
-                Event::Received { id, share } => {
-                    Link::received(emitter, id.as_str(), share.kind.as_str(), &share.text).await?;
-                }
-                Event::Transfer(signal) => forward_transfer(emitter, signal).await?,
-                Event::ClipboardOffered { from, id, mimes, size } => {
-                    Link::clipboard_offered(emitter, from.as_str(), id, mimes, size).await?;
-                }
-                Event::NotificationPosted { id, posted, alert } => emit_posted(emitter, &id, posted, alert).await?,
-                Event::RingRequested { id, on } => Link::ring_requested(emitter, id.as_str(), on).await?,
-                Event::PhoneRinging { id, on } => Link::phone_ringing(emitter, id.as_str(), on).await?,
-                Event::ScreenShape { id, shape } => {
-                    let cutouts = shape.cutouts.iter().map(|rect| (rect.x, rect.y, rect.width, rect.height)).collect();
-                    Link::screen_shape(emitter, id.as_str(), shape.corners.to_vec(), cutouts).await?;
-                }
-                Event::Hotspot { id, ssid } => Link::hotspot(emitter, id.as_str(), &ssid.unwrap_or_default()).await?,
-                Event::HotspotAsk { id, ssid } => Link::hotspot_requested(emitter, id.as_str(), &ssid).await?,
-                Event::TextReceived { id, text } => {
-                    Link::text_received(emitter, id.as_str(), text.id, &text.address, &text.body).await?;
-                }
-                Event::RemoteRequested { id, source } => {
-                    let source = source.and_then(|source| i32::try_from(source).ok()).unwrap_or(-1);
-                    Link::remote_control_requested(emitter, id.as_str(), source).await?;
-                }
-                Event::RemoteInputEnded { id } => Link::remote_input_ended(emitter, id.as_str()).await?,
-                Event::RemoteStopped { id } => Link::remote_control_stopped(emitter, id.as_str()).await?,
-                Event::Pinged { id, message } => {
-                    Link::pinged(emitter, id.as_str(), &message.unwrap_or_default()).await?;
-                }
-                Event::SharingAnswered { id, feature, allowed } => {
-                    Link::sharing_answered(emitter, id.as_str(), &feature, allowed).await?;
-                }
-                Event::RemoteInput { id, input } => emit_input(emitter, &id, input).await?,
-                Event::MediaKey { key } => Link::media_key(emitter, key).await?,
-                Event::SystemCommand { id, serial, command } => {
-                    let name = wire_name(&command.command);
-                    let value = u32::from(command.value.unwrap_or(0));
-                    Link::system_command(emitter, id.as_str(), &name, value, serial).await?;
-                }
-                Event::Call { id, call } => {
-                    let (number, name) = (call.number.unwrap_or_default(), call.name.unwrap_or_default());
-                    let app = call.app.unwrap_or_default();
-                    Link::call(emitter, id.as_str(), call.state.as_str(), &number, &name, &app).await?;
-                }
-                Event::NotificationRemoved { id, notification } => {
-                    Link::notification_removed(emitter, id.as_str(), &notification).await?;
-                }
-            },
+            Some(event) = events.recv() => {
+                pending_event = dispatch_event(emitter, event, &mut events).await?;
+            }
         }
+    }
+}
+
+/// Dispatches one hub event as a D-Bus signal; consecutive motion inputs already queued for the same phone are
+/// coalesced into one signal while preserving exact causal order with any discrete action or other event.
+async fn dispatch_event(
+    emitter: &SignalEmitter<'_>,
+    event: Event,
+    events: &mut mpsc::Receiver<Event>,
+) -> zbus::Result<Option<Event>> {
+    match event {
+        Event::PairingFinished { id, name } => Link::pairing_finished(emitter, id.as_str(), &name).await?,
+        Event::PairingFailed { reason } => Link::pairing_failed(emitter, &reason).await?,
+        Event::Received { id, share } => {
+            Link::received(emitter, id.as_str(), share.kind.as_str(), &share.text).await?;
+        }
+        Event::Transfer(signal) => forward_transfer(emitter, signal).await?,
+        Event::ClipboardOffered { from, id, mimes, size } => {
+            Link::clipboard_offered(emitter, from.as_str(), id, mimes, size).await?;
+        }
+        Event::NotificationPosted { id, posted, alert } => emit_posted(emitter, &id, posted, alert).await?,
+        Event::RingRequested { id, on } => Link::ring_requested(emitter, id.as_str(), on).await?,
+        Event::PhoneRinging { id, on } => Link::phone_ringing(emitter, id.as_str(), on).await?,
+        Event::ScreenShape { id, shape } => {
+            let cutouts = shape.cutouts.iter().map(|rect| (rect.x, rect.y, rect.width, rect.height)).collect();
+            Link::screen_shape(emitter, id.as_str(), shape.corners.to_vec(), cutouts).await?;
+        }
+        Event::Hotspot { id, ssid } => Link::hotspot(emitter, id.as_str(), &ssid.unwrap_or_default()).await?,
+        Event::HotspotAsk { id, ssid } => Link::hotspot_requested(emitter, id.as_str(), &ssid).await?,
+        Event::TextReceived { id, text } => {
+            Link::text_received(emitter, id.as_str(), text.id, &text.address, &text.body).await?;
+        }
+        Event::RemoteRequested { id, source } => {
+            let source = source.and_then(|source| i32::try_from(source).ok()).unwrap_or(-1);
+            Link::remote_control_requested(emitter, id.as_str(), source).await?;
+        }
+        Event::RemoteInputEnded { id } => Link::remote_input_ended(emitter, id.as_str()).await?,
+        Event::RemoteStopped { id } => Link::remote_control_stopped(emitter, id.as_str()).await?,
+        Event::Pinged { id, message } => {
+            Link::pinged(emitter, id.as_str(), &message.unwrap_or_default()).await?;
+        }
+        Event::SharingAnswered { id, feature, allowed } => {
+            Link::sharing_answered(emitter, id.as_str(), &feature, allowed).await?;
+        }
+        Event::RemoteInput { id, input } => {
+            let (input, deferred) = coalesce_remote_input(&id, input, events);
+            emit_input(emitter, &id, input).await?;
+            return Ok(deferred);
+        }
+        Event::MediaKey { key } => Link::media_key(emitter, key).await?,
+        Event::SystemCommand { id, serial, command } => {
+            let name = wire_name(&command.command);
+            let value = u32::from(command.value.unwrap_or(0));
+            Link::system_command(emitter, id.as_str(), &name, value, serial).await?;
+        }
+        Event::Call { id, call } => {
+            let (number, name) = (call.number.unwrap_or_default(), call.name.unwrap_or_default());
+            let app = call.app.unwrap_or_default();
+            Link::call(emitter, id.as_str(), call.state.as_str(), &number, &name, &app).await?;
+        }
+        Event::NotificationRemoved { id, notification } => {
+            Link::notification_removed(emitter, id.as_str(), &notification).await?;
+        }
+    }
+    Ok(None)
+}
+
+fn coalesce_remote_input(
+    id: &DeviceId,
+    mut current: RemoteInput,
+    events: &mut mpsc::Receiver<Event>,
+) -> (RemoteInput, Option<Event>) {
+    if !is_coalescable(&current) {
+        return (current, None);
+    }
+    while let Ok(next) = events.try_recv() {
+        match next {
+            Event::RemoteInput { id: next_id, input } if next_id == *id && try_merge_input(&mut current, &input) => {}
+            other => return (current, Some(other)),
+        }
+    }
+    (current, None)
+}
+
+fn is_coalescable(input: &RemoteInput) -> bool {
+    match input.action {
+        InputAction::Move | InputAction::Scroll | InputAction::Point => true,
+        InputAction::Touch => input.contacts.as_ref().is_some_and(|c| !c.is_empty()),
+        _ => false,
+    }
+}
+
+fn try_merge_input(current: &mut RemoteInput, next: &RemoteInput) -> bool {
+    if current.action != next.action || !is_coalescable(next) {
+        return false;
+    }
+    match current.action {
+        InputAction::Move | InputAction::Scroll => {
+            let dx = current.dx.unwrap_or(0).saturating_add(next.dx.unwrap_or(0));
+            let dy = current.dy.unwrap_or(0).saturating_add(next.dy.unwrap_or(0));
+            current.dx = Some(dx);
+            current.dy = Some(dy);
+            true
+        }
+        InputAction::Point => {
+            current.dx = next.dx;
+            current.dy = next.dy;
+            true
+        }
+        InputAction::Touch => {
+            current.contacts.clone_from(&next.contacts);
+            true
+        }
+        _ => false,
     }
 }
 
@@ -1934,5 +2053,36 @@ mod tests {
         let args = signal.args().expect("args");
         assert_eq!((*args.device_id(), *args.feature(), *args.allowed()), (new_id.as_str(), "browse", true));
         drop(std::fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    #[expect(clippy::expect_used, reason = "test")]
+    fn coalesce_remote_input_merges_motion_and_preserves_discrete_order() {
+        let id = DeviceId::parse(&"a".repeat(32)).expect("id");
+        let (tx, mut rx) = mpsc::channel(8);
+        let mv = |dx, dy| RemoteInput {
+            action: InputAction::Move,
+            dx: Some(dx),
+            dy: Some(dy),
+            button: None,
+            key: None,
+            text: None,
+            contacts: None,
+        };
+        let click = RemoteInput {
+            action: InputAction::Click,
+            dx: None,
+            dy: None,
+            button: Some(link_core::proto::message::InputButton::Left),
+            key: None,
+            text: None,
+            contacts: None,
+        };
+        tx.try_send(Event::RemoteInput { id: id.clone(), input: mv(4, -2) }).expect("send");
+        tx.try_send(Event::RemoteInput { id: id.clone(), input: mv(6, 5) }).expect("send");
+        tx.try_send(Event::RemoteInput { id: id.clone(), input: click.clone() }).expect("send");
+        let (merged, deferred) = coalesce_remote_input(&id, mv(1, 1), &mut rx);
+        assert_eq!((merged.dx, merged.dy), (Some(11), Some(4)));
+        assert!(matches!(deferred, Some(Event::RemoteInput { input, .. }) if input == click));
     }
 }

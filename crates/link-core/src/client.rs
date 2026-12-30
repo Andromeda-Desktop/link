@@ -10,7 +10,7 @@ mod upgrade;
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::os::fd::OwnedFd;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use link_proto::CloseCode;
@@ -232,6 +232,8 @@ pub struct Client {
     commands: mpsc::Sender<Command>,
     transfers: TransferHandle,
     outbox: Outbox,
+    /// Fast read-only mirror of [`ClientActor::sessions`] so high-rate remote input bypasses the actor channel.
+    live_sessions: Arc<RwLock<HashMap<DeviceId, SessionHandle>>>,
 }
 
 pub struct ClientActor {
@@ -239,6 +241,7 @@ pub struct ClientActor {
     commands: mpsc::Receiver<Command>,
     events: mpsc::UnboundedSender<ClientEvent>,
     sessions: HashMap<DeviceId, SessionHandle>,
+    live_sessions: Arc<RwLock<HashMap<DeviceId, SessionHandle>>>,
     running: JoinSet<Ended>,
     session_events_tx: mpsc::Sender<SessionEvent>,
     session_events: mpsc::Receiver<SessionEvent>,
@@ -347,11 +350,13 @@ pub fn client(phone: Phone, inbox: Inbox) -> (Client, ClientActor, mpsc::Unbound
     let (session_events_tx, session_events) = mpsc::channel(16);
     let (transfers, transfer_actor, transfer_events) = transfer::transfers(inbox);
     let (outbox, outbox_actor) = outbox::outbox(phone.store_path().with_file_name("outbox.json"));
+    let live_sessions = Arc::new(RwLock::new(HashMap::new()));
     let actor = ClientActor {
         phone,
         commands,
         events,
         sessions: HashMap::new(),
+        live_sessions: Arc::clone(&live_sessions),
         running: JoinSet::new(),
         session_events_tx,
         session_events,
@@ -398,7 +403,7 @@ pub fn client(phone: Phone, inbox: Inbox) -> (Client, ClientActor, mpsc::Unbound
         notifications: None,
         sharing_asks: HashSet::new(),
     };
-    (Client { commands: commands_tx, transfers, outbox }, actor, events_rx)
+    (Client { commands: commands_tx, transfers, outbox, live_sessions }, actor, events_rx)
 }
 
 impl ClientActor {
@@ -573,6 +578,7 @@ impl ClientActor {
         self.retries.remove(id);
         self.standby.remove(id);
         if let Some(handle) = self.sessions.remove(id) {
+            self.sync_remove_session(id);
             handle.close(CloseCode::Done);
             self.session_over(id, "unpaired".to_owned()).await;
         }
