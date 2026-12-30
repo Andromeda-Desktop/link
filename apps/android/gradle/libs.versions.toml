@@ -13,7 +13,7 @@ camerax = "1.7.0"
 zxing = "3.6.0"
 commonmark = "0.33.0"
 shizuku = "13.1.5"
-ktlintGradle = "14.2.0"
+ktlintGradle = "15.0.1"
 composeRules = "0.6.8"
 
 [libraries]
