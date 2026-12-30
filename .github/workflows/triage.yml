@@ -1,0 +1,55 @@
+# Labels a pull request by the files it changes, and assigns it and the issues it closes to its author. It starts from
+# the CI run of the pull request, because the token of a fork's own run cannot write and GitHub blocks
+# pull_request_target in public repositories. This runs main's copy: it never checks out or runs the pull request's code.
+name: Triage
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [requested]
+
+permissions: {}
+
+jobs:
+  triage:
+    if: github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      HEAD: ${{ github.event.workflow_run.head_repository.owner.login }}:${{ github.event.workflow_run.head_branch }}
+      SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - name: Find the pull request
+        id: pr
+        run: |
+          found=$(gh api -X GET "repos/$REPO/pulls" -f state=open -f head="$HEAD" \
+            --jq '[.[] | select(.head.sha == env.SHA)][0] // empty | "number=\(.number)\nauthor=\(.user.login)\ntype=\(.user.type)"')
+          [ -n "$found" ] || echo "no open pull request has $SHA as its head any more"
+          echo "$found" >> "$GITHUB_OUTPUT"
+      - uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
+        if: steps.pr.outputs.number
+        with:
+          pr-number: ${{ steps.pr.outputs.number }}
+      - name: Assign the pull request and the issues it closes
+        if: steps.pr.outputs.number && steps.pr.outputs.type != 'Bot'
+        env:
+          PR: ${{ steps.pr.outputs.number }}
+          AUTHOR: ${{ steps.pr.outputs.author }}
+        run: |
+          assign() {
+            count=$(gh api "repos/$REPO/issues/$1" --jq '.assignees | length')
+            if [ "$count" != 0 ]; then echo "#$1 already has an assignee"; return; fi
+            now=$(gh api -X POST "repos/$REPO/issues/$1/assignees" -f "assignees[]=$AUTHOR" --jq '.assignees[].login')
+            grep -qix -- "$AUTHOR" <<< "$now" ||
+              echo "::notice::GitHub does not let $AUTHOR be assigned to #$1 before they comment on it"
+          }
+          assign "$PR"
+          issues=$(gh pr view "$PR" -R "$REPO" --json closingIssuesReferences \
+            --jq '.closingIssuesReferences[] | select("\(.repository.owner.login)/\(.repository.name)" == env.REPO) | .number')
+          for issue in $issues; do assign "$issue"; done
