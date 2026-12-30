@@ -36,7 +36,13 @@ const AUDIO: u8 = 4;
 const KEEPALIVE_MS: i32 = 1000;
 const FIRST_FRAME: Duration = Duration::from_secs(5);
 /// Encoded frames waiting for the socket; the encoder waits when it is full.
-const QUEUED_FRAMES: usize = 4;
+const QUEUED_FRAMES: usize = 1;
+/// The daemon reads the socket as fast as the phone takes frames; more here would only delay them. In bytes.
+const SOCKET_BUFFER: usize = 32 << 10;
+/// About a quarter of a second of sound, in bytes; more is dropped, as late sound only stutters.
+const SOUND_BUFFER: usize = 8 << 10;
+/// In kbit/s: a 1080p desktop stays sharp, and a weak Wi-Fi or mobile link still carries it.
+const BITRATE: u32 = 4000;
 
 pub enum Request {
     Show { device: String, source: Option<u32> },
@@ -169,7 +175,7 @@ async fn show(
     let shown = capture.sources.get(index).context("the portal shared nothing")?;
     let remote = capture.remote.try_clone()?;
     let (node, rect) = (shown.node, shown.rect);
-    let (stream, socket, width, height) =
+    let (stream, socket, sound, width, height) =
         tokio::task::spawn_blocking(move || Stream::start(&remote, node, rect, generation, &ended)).await??;
     let sources: Vec<(&str, &str)> = capture
         .sources
@@ -182,6 +188,11 @@ async fn show(
         .serve_remote_control(device, socket.as_fd().into(), width, height, &sources, current)
         .await
         .context("ServeRemoteControl")?;
+    if let Some(sound) = sound
+        && let Err(error) = link.proxy.serve_remote_sound(device, sound.as_fd().into()).await
+    {
+        log::info!("{device}: remote control without sound: {error}");
+    }
     log::info!("{device}: showing {} at {width}x{height}", shown.name);
     Ok((stream, index))
 }
@@ -333,9 +344,10 @@ impl Stream {
         rect: (i32, i32, i32, i32),
         generation: u64,
         ended: &mpsc::UnboundedSender<u64>,
-    ) -> anyhow::Result<(Self, OwnedFd, u32, u32)> {
+    ) -> anyhow::Result<(Self, OwnedFd, Option<OwnedFd>, u32, u32)> {
         gst::init()?;
         let (ours, theirs) = UnixStream::pair()?;
+        rustix::net::sockopt::set_socket_send_buffer_size(&ours, SOCKET_BUFFER)?;
         let writer = Arc::new(Mutex::new(ours));
         let (width, height) = fit(rect.2, rect.3);
         // VA-API does the scaling and encoding on the GPU when the driver has them; software is the fallback.
@@ -345,14 +357,16 @@ impl Stream {
         if gst::ElementFactory::find("vah264enc").is_some() {
             chains.push(format!(
                 "videoconvert ! videoscale ! video/x-raw,format=NV12,width={width},height={height},pixel-aspect-ratio=1/1 \
-                 ! vah264enc b-frames=0 key-int-max=60 bitrate=8000 rate-control=cbr ! video/x-h264,profile=main"
+                 ! vah264enc b-frames=0 key-int-max=60 bitrate={BITRATE} rate-control=cbr ! video/x-h264,profile=main"
             ));
         }
         let encoder = if gst::ElementFactory::find("x264enc").is_some() {
-            "x264enc tune=zerolatency speed-preset=ultrafast key-int-max=60 bitrate=8000 \
-             ! video/x-h264,profile=constrained-baseline"
+            format!(
+                "x264enc tune=zerolatency speed-preset=ultrafast key-int-max=60 bitrate={BITRATE} \
+                 ! video/x-h264,profile=constrained-baseline"
+            )
         } else {
-            "openh264enc complexity=low gop-size=60 bitrate=8000000"
+            format!("openh264enc complexity=low gop-size=60 bitrate={BITRATE}000")
         };
         chains.push(format!(
             "videoconvert ! videoscale ! video/x-raw,format=I420,width={width},height={height},pixel-aspect-ratio=1/1 \
@@ -398,21 +412,31 @@ impl Stream {
                 .build(),
         );
         let mut pipelines = vec![video];
-        match sound(&writer, &counts) {
-            Ok(audio) => pipelines.push(audio),
-            Err(error) => log::info!("remote control without sound: {error:#}"),
-        }
-        Ok((Self { pipelines, counts }, theirs.into(), width, height))
+        let sound = match sound(&counts) {
+            Ok((audio, socket)) => {
+                pipelines.push(audio);
+                Some(socket)
+            }
+            Err(error) => {
+                log::info!("remote control without sound: {error:#}");
+                None
+            }
+        };
+        Ok((Self { pipelines, counts }, theirs.into(), sound, width, height))
     }
 }
 
-/// The desktop's sound from the default output's monitor, one Opus packet per unit; it may fail without the video.
-fn sound(writer: &Arc<Mutex<UnixStream>>, counts: &Arc<(AtomicU64, AtomicU64)>) -> anyhow::Result<gst::Pipeline> {
+/// The desktop's sound from the default output's monitor, one Opus packet per unit, and the daemon's end of its socket;
+/// it may fail without the video.
+fn sound(counts: &Arc<(AtomicU64, AtomicU64)>) -> anyhow::Result<(gst::Pipeline, OwnedFd)> {
     let audio = pipeline(
         "pulsesrc device=@DEFAULT_MONITOR@ do-timestamp=true ! audioconvert ! audioresample \
          ! audio/x-raw,rate=48000,channels=2 ! opusenc bitrate=128000 frame-size=20 ! appsink name=sink sync=false",
     )?;
-    let (writer, counts) = (Arc::clone(writer), Arc::clone(counts));
+    let (ours, theirs) = UnixStream::pair()?;
+    rustix::net::sockopt::set_socket_send_buffer_size(&ours, SOUND_BUFFER)?;
+    ours.set_nonblocking(true)?;
+    let counts = Arc::clone(counts);
     appsink(&audio)?.set_callbacks(
         gst_app::AppSinkCallbacks::builder()
             .new_sample(move |sink| {
@@ -420,14 +444,20 @@ fn sound(writer: &Arc<Mutex<UnixStream>>, counts: &Arc<(AtomicU64, AtomicU64)>) 
                 let buffer = sample.buffer().ok_or(gst::FlowError::Error)?;
                 let map = buffer.map_readable().map_err(|_| gst::FlowError::Error)?;
                 let pts = buffer.pts().map_or(0, gst::ClockTime::useconds);
-                write_unit(&writer, pts, AUDIO, &map).map_err(|_| gst::FlowError::Error)?;
-                counts.1.fetch_add(1, Ordering::Relaxed);
+                let header = header(pts, AUDIO, &map).map_err(|_| gst::FlowError::Error)?;
+                let packet = [header.as_slice(), map.as_slice()].concat();
+                // The kernel takes a packet this small whole or not at all.
+                match (&ours).write(&packet) {
+                    Ok(_) => drop(counts.1.fetch_add(1, Ordering::Relaxed)),
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                    Err(_) => return Err(gst::FlowError::Error),
+                }
                 Ok(gst::FlowSuccess::Ok)
             })
             .build(),
     );
     audio.set_state(gst::State::Playing)?;
-    Ok(audio)
+    Ok((audio, theirs.into()))
 }
 
 /// A keyframe goes as its parameter sets (a configuration unit), then the rest, as Android's decoder takes them.
@@ -446,14 +476,19 @@ fn write_video(writer: &Mutex<UnixStream>, sample: &gst::Sample) -> std::io::Res
 }
 
 fn write_unit(writer: &Mutex<UnixStream>, pts_us: u64, flags: u8, data: &[u8]) -> std::io::Result<()> {
+    let header = header(pts_us, flags, data)?;
+    let mut socket = writer.lock().map_err(|_| std::io::Error::other("a writer panicked"))?;
+    socket.write_all(&header)?;
+    socket.write_all(data)
+}
+
+fn header(pts_us: u64, flags: u8, data: &[u8]) -> std::io::Result<[u8; 13]> {
     let len = u32::try_from(data.len()).map_err(std::io::Error::other)?;
     let mut header = [0; 13];
     header[..4].copy_from_slice(&len.to_be_bytes());
     header[4..12].copy_from_slice(&pts_us.to_be_bytes());
     header[12] = flags;
-    let mut socket = writer.lock().map_err(|_| std::io::Error::other("a writer panicked"))?;
-    socket.write_all(&header)?;
-    socket.write_all(data)
+    Ok(header)
 }
 
 /// Splits an Annex B access unit into its SPS and PPS NAL units and the rest, each with its start codes.
