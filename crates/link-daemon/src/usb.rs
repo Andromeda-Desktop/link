@@ -106,7 +106,7 @@ async fn follow(port: u16, hub: &HubHandle) -> std::io::Result<()> {
         let now: std::collections::HashSet<String> = String::from_utf8_lossy(&report)
             .lines()
             .filter_map(|line| line.split_once('\t'))
-            .filter(|(_, state)| *state == "device")
+            .filter(|(serial, state)| *state == "device" && over_cable(serial))
             .map(|(serial, _)| serial.to_owned())
             .collect();
         let before = reversed.len();
@@ -121,6 +121,12 @@ async fn follow(port: u16, hub: &HubHandle) -> std::io::Result<()> {
         }
         ready = now;
     }
+}
+
+/// Whether adb reaches `serial` over USB: wireless debugging names its phones `address:port` or after an mDNS service,
+/// and a session through it would only cross the same Wi-Fi inside TCP.
+fn over_cable(serial: &str) -> bool {
+    !serial.contains(':') && !serial.contains("._adb")
 }
 
 async fn reverse(serial: &str, port: u16) -> bool {
@@ -141,4 +147,16 @@ async fn reverse(serial: &str, port: u16) -> bool {
     };
     log::info!("USB: adb reverse on {serial}: {failure}");
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::over_cable;
+
+    #[test]
+    fn a_phone_on_wireless_debugging_is_not_on_a_cable() {
+        assert!(over_cable("0123456789ABCDEF"));
+        assert!(!over_cable("192.168.1.7:5555"));
+        assert!(!over_cable("adb-0123456789ABCDEF-aBcDeF._adb-tls-connect._tcp"));
+    }
 }
