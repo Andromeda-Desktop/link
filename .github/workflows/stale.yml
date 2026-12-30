@@ -1,0 +1,29 @@
+# Closes only issues labelled `needs info` that got no answer: 3 weeks to `stale`, 2 more to closed. An answer clears both.
+name: Unanswered issues
+
+on:
+  schedule:
+    - cron: "43 4 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  stale:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write # the action keeps its place between runs in a cache
+      issues: write
+    steps:
+      - uses: actions/stale@4391f3da665fdf50b6810c1a66712fb9ba21aa93 # v11.0.0
+        with:
+          only-issue-labels: needs info
+          days-before-issue-stale: 21
+          days-before-issue-close: 14
+          days-before-pr-stale: -1
+          days-before-pr-close: -1
+          stale-issue-label: stale
+          labels-to-remove-when-unstale: needs info
+          stale-issue-message: We still need the information asked for above to work on this. Without an answer, this issue closes in 2 weeks.
+          close-issue-message: Closed because the information asked for did not arrive. Comment with it and we will open the issue again.

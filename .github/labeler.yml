@@ -1,0 +1,18 @@
+"area: android":
+  - changed-files:
+      - any-glob-to-any-file: "apps/android/**"
+"area: daemon":
+  - changed-files:
+      - any-glob-to-any-file: ["crates/**", "api/**"]
+"area: window":
+  - changed-files:
+      - any-glob-to-any-file: "window/**"
+"area: packaging":
+  - changed-files:
+      - any-glob-to-any-file: ["dist/**", ".github/**"]
+"area: tests":
+  - changed-files:
+      - any-glob-to-any-file: "tests/**"
+documentation:
+  - changed-files:
+      - any-glob-to-any-file: ["docs/**", "*.md"]
