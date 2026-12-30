@@ -5,6 +5,7 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.media.MediaCodec
 import android.media.MediaFormat
+import android.os.Build
 import android.util.Log
 import kotlinx.coroutines.channels.ReceiveChannel
 import org.andromeda.link.core.domain.RemoteUnit
@@ -12,8 +13,9 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * Decodes 48 kHz stereo Opus [packets] into a low-latency [AudioTrack] until the channel closes. A late packet is
- * dropped rather than delaying the ones after it.
+ * Decodes 48 kHz stereo Opus [packets] into a low-latency [AudioTrack] until the channel closes. [CUSHION_MS]
+ * of silence before the sound, and again after a gap, absorbs the network's jitter; what does not fit in [BUFFER_MS]
+ * is dropped, so the sound never falls further behind.
  */
 suspend fun playSound(packets: ReceiveChannel<RemoteUnit>) {
     val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, RATE, 2)
@@ -43,9 +45,15 @@ suspend fun playSound(packets: ReceiveChannel<RemoteUnit>) {
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                     .build(),
             ).setTransferMode(AudioTrack.MODE_STREAM)
+            // The default for a low-latency track may be 4 ms, which cuts most of every 20 ms packet.
+            .setBufferSizeInBytes(BUFFER_MS * BYTES_PER_MS)
             .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
             .build()
+    // A stream otherwise waits for a full buffer before it starts.
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) track.setStartThresholdInFrames(1)
     track.play()
+    val cushion = ByteArray(CUSHION_MS * BYTES_PER_MS)
+    var gaps = -1
     var heard = false
     try {
         for (packet in packets) {
@@ -64,7 +72,10 @@ suspend fun playSound(packets: ReceiveChannel<RemoteUnit>) {
                     codec.getOutputBuffer(output)?.let { pcm ->
                         if (!heard) Log.i(TAG, "playing the desktop's sound")
                         heard = true
-                        // Non-blocking: a late packet is dropped rather than delaying the ones after it.
+                        if (track.underrunCount != gaps) {
+                            gaps = track.underrunCount
+                            track.write(cushion, 0, cushion.size, AudioTrack.WRITE_NON_BLOCKING)
+                        }
                         track.write(pcm, info.size, AudioTrack.WRITE_NON_BLOCKING)
                     }
                     codec.releaseOutputBuffer(output, false)
@@ -101,6 +112,9 @@ private fun nanos(value: Long): ByteBuffer =
 
 private const val TAG = "SoundPlayer"
 private const val RATE = 48_000
+private const val BYTES_PER_MS = RATE / 1000 * 4
+private const val BUFFER_MS = 240
+private const val CUSHION_MS = 80
 private const val OPUS_HEAD_SIZE = 19
 private const val SEEK_PREROLL_NS = 80_000_000L
 private const val INPUT_WAIT_US = 10_000L
