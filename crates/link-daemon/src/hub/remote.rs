@@ -1,8 +1,26 @@
+use std::net::IpAddr;
+
 use crate::mirror::Failure;
 
 use link_core::proto::message::{MIRROR_CODECS, MirrorRequest, SPEAKER};
 
 use super::{DeviceId, Event, Feature, Hub, Message, Parked, RemoteStream, net};
+
+/// Set to 1, a paired phone may control this desktop over an overlay network (Tailscale) too.
+const REMOTE_FROM_ANYWHERE: &str = "LINK_REMOTE_FROM_ANYWHERE";
+
+/// Why a phone at `phone` (None on Bluetooth, which is too slow) may not have the screen. An overlay network may be
+/// far away, where nobody sees the desktop being controlled, so it needs the user's `from_anywhere`.
+fn remote_refusal(phone: Option<IpAddr>, from_anywhere: bool, can_screen: bool) -> Option<&'static str> {
+    match phone {
+        None => Some("remote control needs the same Wi-Fi as the desktop"),
+        Some(ip) if net::is_overlay(ip) && !from_anywhere => {
+            Some("remote control works only on the same Wi-Fi as the desktop")
+        }
+        Some(_) if !can_screen => Some("this desktop cannot share its screen"),
+        Some(_) => None,
+    }
+}
 
 impl Hub {
     /// Asks the phone to mirror, only over IP: on Bluetooth, which video does not fit through, the request waits for
@@ -42,26 +60,17 @@ impl Hub {
         }
     }
 
-    /// Passes a phone's request for the desktop's screen to `link-session`, only over the same network: a Bluetooth
-    /// session is too slow, and an overlay network may be far away, where nobody sees the desktop being controlled.
+    /// Passes a phone's request for the desktop's screen to `link-session`, or tells the phone why not.
     pub(super) async fn remote_request(&mut self, id: DeviceId, source: Option<u32>) {
         use link_core::proto::message::CAN_SCREEN;
-        let quic = self
+        let phone = self
             .sessions
             .get(&id)
             .filter(|session| !session.on_bluetooth())
-            .map(|session| session.connection().quic().clone());
-        let refusal = match quic {
-            None => Some("remote control needs the same Wi-Fi as the desktop"),
-            Some(quic) if net::is_overlay(quic.remote_address().ip()) => {
-                Some("remote control works only on the same Wi-Fi as the desktop")
-            }
-            Some(_) if !self.capabilities().iter().any(|can| can == CAN_SCREEN) => {
-                Some("this desktop cannot share its screen")
-            }
-            Some(_) => None,
-        };
-        if let Some(reason) = refusal {
+            .map(|session| session.connection().quic().remote_address().ip());
+        let from_anywhere = std::env::var_os(REMOTE_FROM_ANYWHERE).is_some_and(|value| value == "1");
+        let can_screen = self.capabilities().iter().any(|can| can == CAN_SCREEN);
+        if let Some(reason) = remote_refusal(phone, from_anywhere, can_screen) {
             log::info!("{id}: refusing remote control: {reason}");
             return self.tell_remote_stop(&id, reason).await;
         }
@@ -135,7 +144,7 @@ impl Hub {
             stream.width,
             stream.height,
             None,
-            false,
+            true,
         )
         .await
         {
@@ -147,9 +156,15 @@ impl Hub {
             }
         };
         log::info!("{id}: showing the screen at {}x{}", stream.width, stream.height);
-        self.remotes.serve(id, socket, sender);
+        self.remotes.serve(id, socket, sender.live());
         self.publish();
         Ok(())
+    }
+
+    /// Adds the sound to the phone's running remote control.
+    pub(super) fn serve_remote_sound(&mut self, id: &DeviceId, socket: crate::local::Handle) -> Result<(), String> {
+        let socket = crate::local::adopt(socket).map_err(|error| error.to_string())?;
+        if self.remotes.serve_sound(id, socket) { Ok(()) } else { Err(format!("{id} is not in remote control")) }
     }
 
     /// Ends remote control from the desktop's side; `RemoteStopped` makes `link-session` stop its screen capture.
@@ -169,6 +184,27 @@ impl Hub {
         {
             log::info!("{id}: telling the phone to stop remote control: {error}");
         }
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use std::net::IpAddr;
+
+    use super::remote_refusal;
+
+    #[test]
+    fn a_phone_on_an_overlay_network_gets_the_screen_only_when_the_user_allows_it() {
+        let ip = |octets: [u8; 4]| Some(IpAddr::from(octets));
+        let (lan, tailnet) = (ip([192, 168, 1, 7]), ip([100, 64, 0, 7]));
+        let tailnet_v6 = Some(IpAddr::from([0xfd7a, 0x115c, 0xa1e0, 0, 0, 0, 0, 1]));
+        for phone in [tailnet, tailnet_v6] {
+            assert!(remote_refusal(phone, false, true).is_some());
+            assert_eq!(remote_refusal(phone, true, true), None);
+            assert!(remote_refusal(phone, true, false).is_some(), "no screen to share");
+        }
+        assert_eq!(remote_refusal(lan, false, true), None);
+        assert!(remote_refusal(None, true, true).is_some(), "Bluetooth stays too slow");
     }
 }
 

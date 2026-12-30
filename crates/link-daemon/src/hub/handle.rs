@@ -118,6 +118,14 @@ impl HubHandle {
         answer.await.unwrap_or_else(|_| Err("the daemon is stopping".to_owned()))
     }
 
+    /// Adds `socket`'s sound to a phone's running remote control.
+    #[cfg_attr(windows, expect(dead_code, reason = "only the Unix Link1 members that pass a descriptor use it"))]
+    pub async fn serve_remote_sound(&self, id: DeviceId, socket: crate::local::Handle) -> Result<(), String> {
+        let (reply, answer) = oneshot::channel();
+        self.tell(Command::ServeRemoteSound { id, socket, reply }).await;
+        answer.await.unwrap_or_else(|_| Err("the daemon is stopping".to_owned()))
+    }
+
     /// Asks the phone for its microphone, sound or camera (whose video may come in `codecs` besides H.264); answered
     /// once the user allowed it there and its stream arrived.
     #[cfg_attr(windows, expect(dead_code, reason = "only the Unix Link1 members that pass a descriptor use it"))]
