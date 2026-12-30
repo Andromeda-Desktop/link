@@ -955,6 +955,65 @@ mod tests {
         Ok(())
     }
 
+    /// A live picture fills a 3 Mbit/s path: the sound sent beside it still comes at a steady pace, not in bursts.
+    #[tokio::test]
+    async fn sound_stays_steady_while_a_live_picture_fills_a_slow_path() -> Result {
+        use crate::mirror::{MirrorSender, Unit, VideoKind};
+        use crate::transfer::TransferEvent;
+        use link_proto::message::{MIRROR_AUDIO, MIRROR_KEYFRAME};
+        const PACKET: Duration = Duration::from_millis(20);
+
+        let mut pair = pair_through("sound", 1024, Some(375_000)).await?;
+        let phone = pair.handles[0].clone();
+        let sender = MirrorSender::open(&phone, VideoKind::Mirror, 16, 16, None, true).await?.live();
+        let sender = std::sync::Arc::new(sender);
+        let picture = sender.clone();
+        let video = tokio::spawn(async move {
+            for pts_us in 0.. {
+                let flags = if pts_us % 30 == 0 { MIRROR_KEYFRAME } else { 0 };
+                picture.send(&Unit { pts_us, flags, data: vec![1; 32 * 1024] }).await?;
+            }
+            Ok::<_, Error>(())
+        });
+        let sound = tokio::spawn(async move {
+            let mut tick = tokio::time::interval(PACKET);
+            for pts_us in 0.. {
+                tick.tick().await;
+                sender.send(&Unit { pts_us, flags: MIRROR_AUDIO, data: vec![3; 320] }).await?;
+            }
+            Ok::<_, Error>(())
+        });
+        let transfers = pair.transfers.as_mut().ok_or("no transfer events")?;
+        let mut receiver = loop {
+            match tokio::time::timeout(Duration::from_secs(10), transfers.recv()).await? {
+                Some(TransferEvent::Mirror { stream, .. }) => break stream.take().ok_or("the stream was taken")?,
+                Some(_) => {}
+                None => return Err("the transfer actor ended".into()),
+            }
+        };
+        let (start, mut last) = (Instant::now(), Instant::now());
+        let (mut packets, mut late, mut pictures) = (0u32, 0u32, 0u32);
+        while start.elapsed() < Duration::from_secs(8) {
+            let unit = receiver.next().await?.ok_or("the stream ended")?;
+            if unit.flags & MIRROR_AUDIO == 0 {
+                pictures += 1;
+                continue;
+            }
+            // The first second includes the connection's start.
+            if start.elapsed() > Duration::from_secs(1) {
+                packets += 1;
+                late += u32::from(last.elapsed() > PACKET * 5);
+            }
+            last = Instant::now();
+        }
+        video.abort();
+        sound.abort();
+        assert!(pictures > 20, "only {pictures} pictures crossed, so the path was not full");
+        assert!(packets > 300, "only {packets} of 350 sound packets came");
+        assert!(late <= 3, "{late} gaps over 100 ms between {packets} sound packets");
+        Ok(())
+    }
+
     /// A phone mirrors and streams its camera at once: each keyframe's stream joins its own video, never the other's.
     #[tokio::test]
     async fn a_mirror_and_a_camera_at_once_keep_their_own_video() -> Result {
