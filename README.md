@@ -50,6 +50,20 @@ Open Link on the desktop, choose to pair a phone, and scan the code with the pho
 
 Link is part of the [Andromeda desktop](https://github.com/Andromeda-Desktop/desktop).
 
+### Control the desktop from anywhere
+
+The phone reaches the desktop over [Tailscale](https://tailscale.com) when both are signed in to the same account.
+Screen control stays off there, as nobody at the desktop may see it. To allow it on Linux, run
+`systemctl --user edit andromeda-linkd`, add these lines, and restart the service:
+
+```ini
+[Service]
+Environment=LINK_REMOTE_FROM_ANYWHERE=1
+```
+
+If tailscaled runs with `--tun=userspace-networking`, the desktop has no Tailscale interface to announce. Add its address
+too, from `tailscale ip -4`: `Environment=LINK_EXTRA_ADDRESSES=100.x.y.z`. The phone learns it when it next connects.
+
 ## License
 
 GPL-3.0-or-later. See [LICENSE](LICENSE) and [NOTICE](NOTICE). Releases up to and including v0.2.8 are MIT.
