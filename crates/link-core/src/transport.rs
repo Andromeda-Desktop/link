@@ -22,7 +22,7 @@ pub const PHONE_KEEP_ALIVE: Duration = Duration::from_secs(10);
 /// Bulk streams a peer may open at once: a transfer streams four files, the rest is room for other transfers.
 const MAX_BULK_STREAMS: u8 = 8;
 pub(crate) const STREAM_WINDOW: u32 = 8 << 20;
-const CONNECTION_WINDOW: u32 = 32 << 20;
+pub(crate) const CONNECTION_WINDOW: u32 = 32 << 20;
 
 /// A connection the phone dialled, handshake complete. `resumed` is set when the desktop accepted the TLS session
 /// ticket (0-RTT), skipping the full handshake. No application data rides in 0-RTT, so nothing can be replayed.
