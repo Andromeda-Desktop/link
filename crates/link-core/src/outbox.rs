@@ -360,16 +360,13 @@ mod tests {
         let (near, far) = crate::transport::connected(&key(), &key()).await.expect("connected");
         let near = crate::wire::Connection::from(near);
         let control = crate::control::Control::open(&near, None).await.expect("control");
-        let dir = std::env::temp_dir().join(format!("link-outbox-inbox-{}", std::process::id()));
+        let peer = key().device_id();
+        let dir = std::env::temp_dir().join(format!("link-outbox-inbox-{peer}"));
         std::fs::create_dir_all(&dir).expect("dir");
-        let inbox = crate::inbox::Inbox::new(dir.clone(), &dir).expect("inbox");
-        let route = Route {
-            peer: key().device_id(),
-            events: mpsc::channel(1).0,
-            transfers: crate::transfer::transfers(inbox).0,
-            heartbeat: HeartbeatMode::TransportOnly,
-            path: None,
-        };
+        let transfers = crate::transfer::transfers(crate::inbox::Inbox::new(dir.clone(), &dir).expect("inbox")).0;
+        std::fs::remove_dir_all(&dir).expect("dir removed");
+        let route =
+            Route { peer, events: mpsc::channel(1).0, transfers, heartbeat: HeartbeatMode::TransportOnly, path: None };
         (session(near, control, link_proto::session::Role::Phone, route).0, far)
     }
 
