@@ -147,6 +147,16 @@ jobs:
           generate_release_notes: true
           draft: ${{ github.ref_type != 'tag' }}
 
+  # A job that never got a runner runs again (release-retry.yml, which leaves a real failure alone).
+  retry:
+    needs: [android, deb, rpm, arch, window, proof, publish]
+    if: always() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+    runs-on: ubuntu-24.04
+    permissions: { actions: write }
+    steps:
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh workflow run release-retry.yml -R "$GITHUB_REPOSITORY" --ref main -f run="$GITHUB_RUN_ID"
+
   # andromeda-link-bin on the AUR follows each published release. Secret: AUR_SSH_KEY, the AUR account's private key.
   aur:
     needs: publish
