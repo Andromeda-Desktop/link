@@ -3,9 +3,10 @@
 
 use link_core::identity::Identity;
 use link_core::proto::message::{Call, CallState, Message, Presenting};
+use tokio::sync::oneshot;
 
 use super::testing::{Rig, events, players};
-use super::{Admission, CARRIED_FOR, CloseCode, Event, Feature, Request};
+use super::{Admission, CARRIED_FOR, CloseCode, Event, Feature, Instant, Parked, Request, Waiting};
 
 fn call(state: CallState) -> Message {
     Message::Call(Call { state, number: Some("123".to_owned()), name: None, app: None })
@@ -89,6 +90,24 @@ async fn a_replaced_sessions_call_ends_unless_the_phone_reports_it_again() {
     assert!(!rig.hub.snapshots.borrow().keep_awake);
     assert!(rig.hub.in_call.is_empty() && rig.hub.carried.is_empty());
     assert!(matches!(players(&mut rig)[..], [Request::ResumePaused]));
+}
+
+/// Work parked for the hotspot has only that session to move there, so it fails when the session ends.
+#[tokio::test]
+async fn a_disconnect_fails_what_waits_for_the_phones_hotspot() {
+    let mut rig = Rig::new("waiting");
+    let phone = rig.connect().await;
+    let (reply, mut sent) = oneshot::channel();
+    let (mirror, mut mirrored) = oneshot::channel();
+    let ask = crate::mirror::Ask { codecs: Vec::new(), reply: mirror };
+    for work in [Parked::Send { sources: Vec::new(), reply }, Parked::Mirror(ask)] {
+        let deadline = Instant::now() + link_core::hotspot::UPGRADE_TIMEOUT;
+        rig.hub.waiting.push(Waiting { peer: rig.id.clone(), work, deadline });
+    }
+    rig.hub.disconnected(rig.id.clone(), phone.stable_id).await;
+    assert!(matches!(sent.try_recv(), Ok(Err(link_core::Error::NotConnected))), "the send still waits");
+    assert!(matches!(mirrored.try_recv(), Ok(Err(crate::mirror::Failure::NotConnected))), "the mirror still waits");
+    assert!(rig.hub.waiting.is_empty());
 }
 
 /// Input that the phone holds down is let go when the grant goes, since its release is dropped from then on.

@@ -68,6 +68,18 @@ impl Hub {
         }
     }
 
+    /// Fails what waits for `id`'s session to move to its hotspot: that session is gone.
+    pub(super) fn drop_waiting(&mut self, id: &DeviceId) {
+        let (lost, rest) = std::mem::take(&mut self.waiting).into_iter().partition(|waiting| waiting.peer == *id);
+        self.waiting = rest;
+        for Waiting { work, .. } in lost {
+            match work {
+                Parked::Send { reply, .. } => drop(reply.send(Err(link_core::Error::NotConnected))),
+                Parked::Mirror(ask) => drop(ask.reply.send(Err(crate::mirror::Failure::NotConnected))),
+            }
+        }
+    }
+
     pub(super) async fn expire_waiting(&mut self) {
         let now = Instant::now();
         let (expired, rest) =

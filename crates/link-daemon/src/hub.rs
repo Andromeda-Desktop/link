@@ -1803,6 +1803,7 @@ impl Hub {
         self.hotspot_due.remove(id);
         self.browsing.disconnected(id);
         self.messages.disconnected(id);
+        self.drop_waiting(id);
         self.mirrors.fail(id, crate::mirror::Failure::NotConnected);
         self.mics.stopped(id, Some("the phone disconnected".to_owned()));
         self.sounds.stopped(id, Some("the phone disconnected".to_owned()));
