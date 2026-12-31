@@ -713,7 +713,8 @@ class LinkRepository(
         try {
             Result.success(block(client()))
         } catch (error: LinkException) {
-            Result.failure(LinkFailureException(error.toFailure()))
+            val blocked = error is LinkException.Unreachable && !LocalNetwork.allowed(context)
+            Result.failure(LinkFailureException(if (blocked) LinkFailure.LocalNetworkBlocked else error.toFailure()))
         }
 
     private suspend fun client(): LinkClient =
@@ -739,6 +740,8 @@ class LinkRepository(
         }
 
     private suspend fun follow(client: LinkClient) {
+        // A process Android started in the background shows no screen that would ask for the list.
+        refresh()
         while (true) {
             val event = client.nextEvent() ?: return
             val started = SystemClock.elapsedRealtime()

@@ -18,6 +18,8 @@ enum class NotificationId {
     Webcam,
     SharingAsk,
     StayConnected,
+    LocalNetwork,
+    Speaker,
     ;
 
     /** Android refuses 0 for a foreground service. */

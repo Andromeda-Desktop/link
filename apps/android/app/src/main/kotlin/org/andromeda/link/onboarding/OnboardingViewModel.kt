@@ -21,6 +21,7 @@ import kotlinx.coroutines.launch
 import org.andromeda.link.clipboard.ClipboardWatcher
 import org.andromeda.link.clipboard.LogAccess
 import org.andromeda.link.core.data.LinkRepository
+import org.andromeda.link.core.data.LocalNetwork
 import org.andromeda.link.core.domain.Feature
 import org.andromeda.link.core.domain.LinkFailure
 import org.andromeda.link.core.domain.linkFailure
@@ -29,10 +30,27 @@ import org.andromeda.link.notifications.NotificationMirror
 import org.andromeda.link.ring.Ringer
 
 /** One grant the app asks for, and how it is given: a Settings page, or runtime permissions. */
-enum class Grant { NotificationAccess, DoNotDisturb, PostNotifications, Battery, Calls, Bluetooth, Texts, Files, AutoClipboard }
+enum class Grant {
+    LocalNetwork,
+    NotificationAccess,
+    DoNotDisturb,
+    PostNotifications,
+    Battery,
+    Calls,
+    Bluetooth,
+    Texts,
+    Files,
+    AutoClipboard,
+}
 
 /** Grants the setup banner does not ask for: automatic clipboard needs a computer once, and texts and files are a choice. */
-internal val OPTIONAL = setOf(Grant.Texts, Grant.Files, Grant.AutoClipboard)
+private val OPTIONAL = setOf(Grant.Texts, Grant.Files, Grant.AutoClipboard)
+
+/** Every grant this Android version has. */
+internal val GRANTS = Grant.entries.filter { it != Grant.LocalNetwork || LocalNetwork.permissions.isNotEmpty() }
+
+/** The grants the setup banner asks for, in setup order. */
+internal val REQUIRED = GRANTS - OPTIONAL
 
 data class OnboardingState(
     val granted: Set<Grant> = emptySet(),
@@ -41,9 +59,9 @@ data class OnboardingState(
     val complete: Boolean get() = missing.isEmpty()
 
     /** Required grants not given yet, in setup order. */
-    val missing: List<Grant> get() = Grant.entries - OPTIONAL - granted
+    val missing: List<Grant> get() = REQUIRED - granted
 
-    val required: Int get() = Grant.entries.size - OPTIONAL.size
+    val required: Int get() = REQUIRED.size
 
     /** Optional grants not given yet that Settings offers; automatic clipboard has its own row there. */
     val choices: List<Grant> get() = listOf(Grant.Texts, Grant.Files) - granted
@@ -100,6 +118,7 @@ class OnboardingViewModel(
     /** The runtime permissions a grant asks for; empty for one given in Settings. */
     fun permissions(grant: Grant): Array<String> =
         when (grant) {
+            Grant.LocalNetwork -> LocalNetwork.permissions.toTypedArray()
             Grant.PostNotifications ->
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     arrayOf(Manifest.permission.POST_NOTIFICATIONS)
@@ -140,6 +159,7 @@ class OnboardingViewModel(
 
     private fun check(): Set<Grant> =
         buildSet {
+            if (LocalNetwork.allowed(application)) add(Grant.LocalNetwork)
             if (ringer.dndGranted()) add(Grant.DoNotDisturb)
             if (permissions(Grant.PostNotifications).all(::held)) add(Grant.PostNotifications)
             if (application.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(application.packageName)) {

@@ -44,6 +44,14 @@ class Presence(
 
     val stayConnected: StateFlow<Boolean> = _stayConnected.asStateFlow()
 
+    private val _maySound = MutableStateFlow(Build.VERSION.SDK_INT < Build.VERSION_CODES.CINNAMON_BUN)
+
+    /**
+     * Whether media Link plays is heard. From Android 17 it is silent, without an error, while the service that keeps
+     * Link running was started in the background, as after a reboot; starting it again from a screen ends that.
+     */
+    val maySound: StateFlow<Boolean> = _maySound.asStateFlow()
+
     fun start() {
         ProcessLifecycleOwner.get().lifecycle.addObserver(
             object : DefaultLifecycleObserver {
@@ -51,6 +59,7 @@ class Presence(
                     policy.setForeground(true)
                     // The service may start only from the foreground, so a process restarted in the background waits here.
                     syncService()
+                    _maySound.value = true
                 }
 
                 override fun onStop(owner: LifecycleOwner) {
@@ -118,6 +127,9 @@ class Presence(
 
     /** A service notification posted before the grant stays hidden; starting the service again posts it. */
     fun notificationsAllowed() = syncService()
+
+    /** Dials again at once: what kept the desktops out of reach is gone. */
+    fun redial() = policy.networkChanged()
 
     private fun syncService() {
         val intent = Intent(application, PresenceService::class.java)

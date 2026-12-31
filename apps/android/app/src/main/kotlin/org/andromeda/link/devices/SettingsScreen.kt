@@ -48,7 +48,7 @@ import org.andromeda.link.clipboard.LogAccess.Method
 import org.andromeda.link.clipboard.title
 import org.andromeda.link.core.domain.Desktop
 import org.andromeda.link.onboarding.Grant
-import org.andromeda.link.onboarding.OPTIONAL
+import org.andromeda.link.onboarding.REQUIRED
 import org.andromeda.link.ui.kit.BottomFade
 import org.andromeda.link.ui.kit.GroupCard
 import org.andromeda.link.ui.kit.Icons
@@ -223,7 +223,7 @@ private fun ColumnScope.Main(
         ValueRow(stringResource(R.string.pair_action), icon = Icons.Plus, accent = true, onClick = onPair)
     }
 
-    val required = Grant.entries - OPTIONAL
+    val required = REQUIRED
     SectionTitle(
         stringResource(R.string.setup_title),
         detail = stringResource(R.string.settings_grants_on, required.size - missing.size, required.size),
@@ -386,6 +386,7 @@ private fun Advanced(
 
 internal fun Grant.title(): Int =
     when (this) {
+        Grant.LocalNetwork -> R.string.settings_grant_local_network
         Grant.NotificationAccess -> R.string.settings_grant_notifications
         Grant.DoNotDisturb -> R.string.settings_grant_dnd
         Grant.PostNotifications -> R.string.settings_grant_post
@@ -399,6 +400,7 @@ internal fun Grant.title(): Int =
 
 private fun Grant.icon(): ImageVector =
     when (this) {
+        Grant.LocalNetwork -> Icons.Wifi
         Grant.NotificationAccess, Grant.PostNotifications -> Icons.Bell
         Grant.DoNotDisturb -> Icons.Dnd
         Grant.Battery -> Icons.Battery

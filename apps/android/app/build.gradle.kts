@@ -9,7 +9,7 @@ android {
     defaultConfig {
         applicationId = "org.andromeda.link"
         minSdk = 29
-        targetSdk = 36
+        targetSdk = 37
         // The release workflow sets these from the tag and run number.
         versionCode = System.getenv("LINK_VERSION_CODE")?.toInt() ?: 1
         versionName = System.getenv("LINK_VERSION_NAME") ?: "0.1.0"

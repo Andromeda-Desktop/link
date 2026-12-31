@@ -88,6 +88,14 @@ private data class Page(
 private val PAGES =
     listOf(
         Page(
+            Grant.LocalNetwork,
+            R.string.onboarding_local_network_title,
+            R.string.onboarding_local_network_body,
+            Icons.Wifi,
+            listOf(R.string.onboarding_local_network_p1, R.string.onboarding_local_network_p2),
+            R.string.onboarding_foot_ask,
+        ),
+        Page(
             Grant.NotificationAccess,
             R.string.onboarding_notifications_title,
             R.string.onboarding_notifications_body,
@@ -159,7 +167,7 @@ private val PAGES =
             emptyList(),
             R.string.onboarding_foot_clipboard,
         ),
-    )
+    ).filter { it.grant in GRANTS }
 
 /** A short paged flow through the grants, each explained before Android's own screen asks. */
 @Composable
