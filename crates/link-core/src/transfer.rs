@@ -909,6 +909,12 @@ impl TransferActor {
                     Err(Error::Closed(_) | Error::Timeout | Error::Connection(_)) => {
                         log::info!("{peer}: sending file {file} of {id} stopped with the connection");
                     }
+                    // The receiver's `cancel` travels on another stream and can arrive after this.
+                    Err(Error::StreamCancelled) => {
+                        log::info!("{peer}: cancelled transfer {id}");
+                        self.finish_outgoing(id, Status::Cancelled);
+                        return;
+                    }
                     Err(error) => {
                         log::info!("{peer}: sending file {file} of {id} failed: {error}");
                         self.send_to(&peer, Message::Cancel(TransferRef { transfer: id })).await;
@@ -1865,6 +1871,39 @@ mod tests {
             }
             assert_eq!(failed, !kept, "{message}");
         }
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    /// A receiver that cancels drops the file's stream, and the sender can see that before the `cancel` message.
+    #[tokio::test]
+    #[expect(clippy::expect_used, reason = "a failed step fails the test")]
+    async fn a_receivers_cancel_seen_first_on_the_stream_is_a_cancel() {
+        let dir = std::env::temp_dir().join(format!("link-transfer-stream-cancel-{}", std::process::id()));
+        let (mut actor, mut events) = actor(&dir);
+        let (peer, id) = (device(), TransferId([1; 16]));
+        actor.outgoing.insert(id, sending(&peer, id, 2));
+
+        let key = || crate::identity::Identity::generate().expect("key");
+        let (near, far) = crate::transport::connected(&key(), &key()).await.expect("connected");
+        let (near, far) = (crate::wire::Connection::from(near), crate::wire::Connection::from(far));
+        let mut stream = near.open_uni().await.expect("stream");
+        let chunk = vec![0; CHUNK];
+        stream.write_all(&chunk).await.expect("write");
+        drop(far.accept_uni().await.expect("stream"));
+        let error = loop {
+            if let Err(error) = stream.write_all(&chunk).await {
+                break error;
+            }
+        };
+
+        actor.task_ended(TaskEnd::Sent { id, file: 0, seq: 1, result: Err(error) }).await;
+        let mut ended = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if let TransferEvent::Finished { id, status, .. } = event {
+                ended.push((id, status));
+            }
+        }
+        assert_eq!(ended, [(id, Status::Cancelled)]);
         drop(std::fs::remove_dir_all(&dir));
     }
 }
