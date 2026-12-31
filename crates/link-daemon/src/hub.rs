@@ -788,8 +788,24 @@ impl Hub {
         (hub, handle, snapshots_rx, events_rx)
     }
 
+    /// [`Hub::run`] beside the `rest` of the daemon: when that ends first, the hub shuts down as it does on a signal.
+    pub async fn run_beside(
+        &mut self,
+        rest: impl std::future::Future<Output = anyhow::Result<()>>,
+    ) -> anyhow::Result<()> {
+        let (over, ended) = oneshot::channel();
+        let mut serving = std::pin::pin!(self.run(async { ended.await? }));
+        tokio::select! {
+            result = &mut serving => result,
+            result = rest => {
+                drop(over.send(result));
+                serving.await
+            }
+        }
+    }
+
     /// Runs until `shutdown` ends, then leaves any phone hotspot or group this desktop joined.
-    pub async fn run(mut self, shutdown: impl std::future::Future<Output = anyhow::Result<()>>) -> anyhow::Result<()> {
+    pub async fn run(&mut self, shutdown: impl std::future::Future<Output = anyhow::Result<()>>) -> anyhow::Result<()> {
         tokio::pin!(shutdown);
         if let Some(outbox) = self.outbox_actor.take() {
             tokio::spawn(outbox.run());

@@ -8,6 +8,7 @@ use tokio::sync::oneshot;
 use super::Waiting;
 use super::testing::{Rig, events, players};
 use super::{Admission, CARRIED_FOR, CloseCode, Command, Event, Feature, Instant, Parked, Request, SessionEvent};
+use super::{Nearby, NearbyKind};
 
 fn call(state: CallState) -> Message {
     Message::Call(Call { state, number: Some("123".to_owned()), name: None, app: None })
@@ -151,6 +152,16 @@ async fn a_wrong_pairing_code_keeps_each_phones_report_and_a_few_end_it() {
     reports(&mut rig, &first, 111_111).await;
     assert!(rig.hub.unpair(&first).await);
     assert!(!confirms(&mut rig, 111_111).await, "an unpaired phone's code still counts");
+}
+
+/// The API or a backend can end linkd without a signal, and the desktop still leaves the phone's network.
+#[tokio::test]
+async fn the_hub_leaves_the_phones_networks_when_the_rest_of_the_daemon_ends() {
+    let mut rig = Rig::new("beside");
+    rig.hub.nearby.insert(rig.id.clone(), Nearby::Joining { kind: NearbyKind::Group, asked: None });
+    let ended = rig.hub.run_beside(async { Err(anyhow::anyhow!("the API stopped")) }).await;
+    assert_eq!(ended.map_err(|error| error.to_string()), Err("the API stopped".to_owned()));
+    assert!(rig.hub.nearby.is_empty(), "the hub was dropped without leaving");
 }
 
 /// Input that the phone holds down is let go when the grant goes, since its release is dropped from then on.
