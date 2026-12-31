@@ -81,7 +81,8 @@ impl Rig {
         phone
     }
 
-    async fn session(&self) -> (SessionHandle, Hello, PhoneEnd) {
+    /// A session from the phone that the hub has not been told of.
+    pub async fn session(&self) -> (SessionHandle, Hello, PhoneEnd) {
         let server = server_endpoint(&self.desktop, SocketAddr::from(([127, 0, 0, 1], 0))).expect("server");
         let phone_dialer = Dialer::new(&self.phone).expect("dialer");
         let pin = ServerPin::Key(self.desktop.spki().fingerprint());
