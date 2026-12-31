@@ -412,7 +412,7 @@ async fn serve(session: &SessionHandle, header: ClipPull, content: Option<Conten
                 let want = usize::try_from(size - offset).map_or(CHUNK, |left| left.min(CHUNK));
                 let read = crate::sys::read_at(&file, &mut buf[..want], offset)?;
                 if read == 0 {
-                    break;
+                    return Err(Error::Io(std::io::Error::other("the file shrank while it was sent")));
                 }
                 out.stream.write_all(&buf[..read]).await?;
                 offset += read as u64;
@@ -479,6 +479,9 @@ async fn copy(mut recv: RecvStream, sink: File, mut budget: Budget) -> Result<u6
         }
         sink.write_all(&chunk).await?;
     }
+    if budget.finish().is_err() {
+        return Err(Error::Unexpected("clipboard bytes short of the offered size"));
+    }
     sink.finish().await?;
     Ok(budget.offset())
 }
@@ -515,6 +518,42 @@ mod tests {
         assert_eq!(text(clips.pulled(&peer, &pull)), Ok(Some("<b>two</b>".to_owned())));
         clips.withdraw(&peer);
         assert_eq!(text(clips.pulled(&peer, &pull)), Err(ClipRefused::Stale), "the switch is off");
+    }
+
+    #[tokio::test]
+    #[expect(clippy::expect_used, reason = "a failed step fails the test")]
+    async fn a_clip_short_of_the_offered_size_fails_on_both_ends() {
+        use crate::session::{HeartbeatMode, Route, session};
+
+        let key = || crate::identity::Identity::generate().expect("key");
+        let (near, far) = crate::transport::connected(&key(), &key()).await.expect("connected");
+        let (near, far) = (crate::wire::Connection::from(near), crate::wire::Connection::from(far));
+        let path = std::env::temp_dir().join(format!("link-clip-short-{}", std::process::id()));
+        std::fs::write(&path, b"four").expect("source");
+
+        let mut short = far.open_uni().await.expect("stream");
+        short.write_all(b"four").await.expect("write");
+        short.finish().expect("finish");
+        let recv = near.accept_uni().await.expect("incoming");
+        let sink = File::create(path.with_extension("sink")).expect("sink");
+        assert!(copy(recv, sink, Budget::new(10)).await.is_err(), "4 of 10 bytes passed as the whole clip");
+
+        let control = crate::control::Control::open(&near, None).await.expect("control");
+        let route = Route {
+            peer: key().device_id(),
+            events: tokio::sync::mpsc::channel(1).0,
+            transfers: super::super::TransferHandle(tokio::sync::mpsc::channel(1).0),
+            heartbeat: HeartbeatMode::TransportOnly,
+            path: None,
+        };
+        let session = session(near, control, link_proto::session::Role::Phone, route).0;
+        let header = ClipPull { id: 1, mime: "image/png".to_owned() };
+        let shrunk = Content::File(Arc::new(File::open(&path).expect("open")), 10);
+        assert!(serve(&session, header, Some(shrunk)).await.is_err(), "the sender called 4 of 10 bytes done");
+        let mut recv = far.accept_uni().await.expect("clip data");
+        assert!(recv.was_reset().await, "the short stream finished as a whole one");
+        drop(std::fs::remove_file(path.with_extension("sink")));
+        drop(std::fs::remove_file(path));
     }
 
     /// A copy's (`at`, origin).
