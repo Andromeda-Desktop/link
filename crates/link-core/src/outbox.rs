@@ -110,8 +110,17 @@ impl Seen {
 /// A peer's session as the outbox sees it. `items`: the peer announced [`link_proto::message::SHARE_OUTBOX`].
 enum Link {
     Down,
-    Idle { session: SessionHandle, items: bool },
-    Sending { session: SessionHandle, items: bool, item: u64 },
+    Idle {
+        session: SessionHandle,
+        items: bool,
+    },
+    /// `session` is the peer's newest; `sent_on` is the stable id of the one the send runs on.
+    Sending {
+        session: SessionHandle,
+        items: bool,
+        item: u64,
+        sent_on: usize,
+    },
 }
 
 enum Command {
@@ -202,13 +211,13 @@ impl OutboxActor {
                 self.pump(&peer);
             }
             Command::Live { peer, session, items } => {
-                if let Some(Link::Sending { session: current, .. }) = self.links.get(&peer)
-                    && current.stable_id() == session.stable_id()
-                {
-                    return;
+                // One send at a time: a session that comes during one gets the next once its result is in.
+                if let Some(Link::Sending { session: newest, items: takes_items, .. }) = self.links.get_mut(&peer) {
+                    (*newest, *takes_items) = (session, items);
+                } else {
+                    self.links.insert(peer.clone(), Link::Idle { session, items });
+                    self.pump(&peer);
                 }
-                self.links.insert(peer.clone(), Link::Idle { session, items });
-                self.pump(&peer);
             }
             Command::Sent { peer, item, result } => self.on_sent(&peer, item, result),
             Command::Retry { peer } => self.pump(&peer),
@@ -228,7 +237,9 @@ impl OutboxActor {
 
     fn on_sent(&mut self, peer: &DeviceId, item: u64, result: Result<(), Error>) {
         let current = match self.links.remove(peer) {
-            Some(Link::Sending { session, items, item: sending }) if sending == item => Some((session, items)),
+            Some(Link::Sending { session, items, item: sending, sent_on }) if sending == item => {
+                Some((session, items, sent_on))
+            }
             Some(other) => {
                 self.links.insert(peer.clone(), other);
                 None
@@ -246,7 +257,7 @@ impl OutboxActor {
                 if let Some(reply) = self.waiting.remove(&item) {
                     drop(reply.send(Ok(Sent::Delivered)));
                 }
-                if let Some((session, items)) = current {
+                if let Some((session, items, _)) = current {
                     self.links.insert(peer.clone(), Link::Idle { session, items });
                 }
             }
@@ -255,12 +266,15 @@ impl OutboxActor {
                 if let Some(reply) = self.waiting.remove(&item) {
                     drop(reply.send(Ok(Sent::Queued)));
                 }
-                if let Some((session, items)) = current {
-                    if session.is_live() {
+                if let Some((session, items, sent_on)) = current {
+                    if !session.is_live() {
+                        self.links.insert(peer.clone(), Link::Down);
+                    } else if session.stable_id() == sent_on {
                         self.links.insert(peer.clone(), Link::Idle { session, items });
                         self.retry_later(peer.clone());
                     } else {
-                        self.links.insert(peer.clone(), Link::Down);
+                        self.links.insert(peer.clone(), Link::Idle { session, items });
+                        self.pump(peer);
                     }
                 }
                 return;
@@ -282,7 +296,8 @@ impl OutboxActor {
         if !items {
             share.item = None;
         }
-        self.links.insert(peer.clone(), Link::Sending { session: session.clone(), items, item });
+        let sent_on = session.stable_id();
+        self.links.insert(peer.clone(), Link::Sending { session: session.clone(), items, item, sent_on });
         let (me, peer) = (self.me.clone(), peer.clone());
         tokio::spawn(async move {
             let result = session.share(share).await;
@@ -314,6 +329,97 @@ mod tests {
     use link_proto::message::ShareKind;
 
     use super::*;
+
+    /// A live session whose sends fail at once, since nothing runs its actor, and the far end that keeps it live.
+    #[expect(clippy::expect_used, reason = "a failed step fails the test")]
+    async fn live_session() -> (SessionHandle, quinn::Connection) {
+        use crate::session::{HeartbeatMode, Route, session};
+
+        let key = || crate::identity::Identity::generate().expect("key");
+        let (near, far) = crate::transport::connected(&key(), &key()).await.expect("connected");
+        let near = crate::wire::Connection::from(near);
+        let control = crate::control::Control::open(&near, None).await.expect("control");
+        let dir = std::env::temp_dir().join(format!("link-outbox-inbox-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let inbox = crate::inbox::Inbox::new(dir.clone(), &dir).expect("inbox");
+        let route = Route {
+            peer: key().device_id(),
+            events: mpsc::channel(1).0,
+            transfers: crate::transfer::transfers(inbox).0,
+            heartbeat: HeartbeatMode::TransportOnly,
+            path: None,
+        };
+        (session(near, control, link_proto::session::Role::Phone, route).0, far)
+    }
+
+    /// The items of the sends that started since the last call; their results arrive as soon as they run.
+    async fn started(actor: &mut OutboxActor) -> Vec<u64> {
+        for _ in 0..4 {
+            tokio::task::yield_now().await;
+        }
+        std::iter::from_fn(|| actor.commands.try_recv().ok())
+            .filter_map(|command| match command {
+                Command::Sent { item, .. } => Some(item),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Random shares, new sessions, retries and send results in any order: one send runs at a time, and once every
+    /// send succeeds each share was delivered once, in order.
+    #[tokio::test]
+    async fn a_new_session_never_starts_a_second_send() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move |bound: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % bound
+        };
+        let peer = DeviceId::from_fingerprint(&[9; 32]);
+        let sessions = [live_session().await, live_session().await, live_session().await];
+        let path = std::env::temp_dir().join(format!("link-outbox-race-{}.json", std::process::id()));
+        for _ in 0..200 {
+            drop(fs::remove_file(&path));
+            let (_outbox, mut actor) = outbox(path.clone());
+            let (mut in_flight, mut queued, mut delivered) = (Vec::new(), Vec::new(), Vec::new());
+            for _ in 0..40 {
+                match next(4) {
+                    0 => {
+                        let share = Share { kind: ShareKind::Text, text: "text".to_owned(), item: None };
+                        actor.on(Command::Share { peer: peer.clone(), share, reply: oneshot::channel().0 });
+                        queued.push(actor.queues.0[&peer].back().and_then(|share| share.item));
+                    }
+                    1 => {
+                        let session = &sessions[usize::try_from(next(3)).unwrap_or(0)].0;
+                        actor.on(Command::Live { peer: peer.clone(), session: session.clone(), items: true });
+                    }
+                    2 => {
+                        let Some(item) = in_flight.pop() else { continue };
+                        let ok = next(2) == 0;
+                        if ok {
+                            delivered.push(Some(item));
+                        }
+                        let result = if ok { Ok(()) } else { Err(Error::Timeout) };
+                        actor.on(Command::Sent { peer: peer.clone(), item, result });
+                    }
+                    _ => actor.on(Command::Retry { peer: peer.clone() }),
+                }
+                in_flight.extend(started(&mut actor).await);
+                assert!(in_flight.len() <= 1, "two sends in flight: {in_flight:?}");
+            }
+            actor.on(Command::Live { peer: peer.clone(), session: sessions[0].0.clone(), items: true });
+            in_flight.extend(started(&mut actor).await);
+            while let Some(item) = in_flight.pop() {
+                delivered.push(Some(item));
+                actor.on(Command::Sent { peer: peer.clone(), item, result: Ok(()) });
+                in_flight.extend(started(&mut actor).await);
+                assert!(in_flight.len() <= 1, "two sends in flight: {in_flight:?}");
+            }
+            assert_eq!(delivered, queued);
+        }
+        drop(fs::remove_file(&path));
+    }
 
     /// Random queue, send, ack-loss and restart sequences, as the actor drives them: once every send succeeds, the
     /// receiver has applied each queued share exactly once, in queue order, and the queue is empty.
