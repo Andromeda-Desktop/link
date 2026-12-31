@@ -147,10 +147,11 @@ jobs:
           generate_release_notes: true
           draft: ${{ github.ref_type != 'tag' }}
 
-  # A job that never got a runner runs again (release-retry.yml, which leaves a real failure alone).
+  # A job that never got a runner runs again (release-retry.yml, which leaves a real failure alone). `window` counts as
+  # skipped when only its Mac job got none, so this asks whether the release is out.
   retry:
     needs: [android, deb, rpm, arch, window, proof, publish]
-    if: always() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+    if: always() && needs.publish.result != 'success'
     runs-on: ubuntu-24.04
     permissions: { actions: write }
     steps:
