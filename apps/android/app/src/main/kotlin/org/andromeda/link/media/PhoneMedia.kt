@@ -8,11 +8,12 @@ import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.os.Handler
-import android.os.Looper
+import android.os.HandlerThread
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.net.toUri
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.android.asCoroutineDispatcher
 import kotlinx.coroutines.launch
 import org.andromeda.link.core.data.LinkRepository
 import org.andromeda.link.core.domain.MediaCommandKind
@@ -31,7 +32,7 @@ import android.media.session.PlaybackState as AndroidPlaybackState
  * This phone's media sessions for desktops: every active session, each reported as its own player, so a desktop
  * sees them all and picks the one that plays. `getActiveSessions` is allowed to a notification listener, so this
  * works only while notification access is granted and is attached from [MirrorService]. A desktop's command goes to
- * the session it names.
+ * the session it names. Its state lives on one thread of its own: reading artwork can take long.
  */
 class PhoneMedia(
     private val context: Context,
@@ -40,7 +41,8 @@ class PhoneMedia(
 ) {
     private val sessions = context.getSystemService(MediaSessionManager::class.java)
     private val listener = ComponentName(context, MirrorService::class.java)
-    private val main = Handler(Looper.getMainLooper())
+    private val handler = Handler(HandlerThread("phone-media").apply { start() }.looper)
+    private val dispatcher = handler.asCoroutineDispatcher()
 
     /** Followed sessions by player id (the package name); a second session of the same app is not followed. */
     private val followed = LinkedHashMap<String, Followed>()
@@ -72,7 +74,7 @@ class PhoneMedia(
 
     fun start() {
         // A desktop that came on Bluetooth needs smaller artwork, so every player is described afresh.
-        scope.launch {
+        scope.launch(dispatcher) {
             repository.connections.collect {
                 for (session in followed.values) {
                     val fresh = describe(session) ?: session.sent?.let { old -> old.copy(positionMs = position(old)) }
@@ -80,19 +82,23 @@ class PhoneMedia(
                 }
             }
         }
-        scope.launch { repository.mediaCommands.collect(::obey) }
+        scope.launch(dispatcher) { repository.mediaCommands.collect(::obey) }
     }
 
     fun attach() {
-        runCatching {
-            sessions.addOnActiveSessionsChangedListener(changed, listener, main)
-            follow(sessions.getActiveSessions(listener))
-        }.onFailure { Log.w(TAG, "media sessions: ${it.message}") }
+        handler.post {
+            runCatching {
+                sessions.addOnActiveSessionsChangedListener(changed, listener, handler)
+                follow(sessions.getActiveSessions(listener))
+            }.onFailure { Log.w(TAG, "media sessions: ${it.message}") }
+        }
     }
 
     fun detach() {
-        runCatching { sessions.removeOnActiveSessionsChangedListener(changed) }
-        follow(emptyList())
+        handler.post {
+            runCatching { sessions.removeOnActiveSessionsChangedListener(changed) }
+            follow(emptyList())
+        }
     }
 
     private fun follow(active: List<MediaController>) {
@@ -106,7 +112,7 @@ class PhoneMedia(
             if (player in followed) continue
             val session = Followed(controller)
             followed[player] = session
-            controller.registerCallback(session.callback, main)
+            controller.registerCallback(session.callback, handler)
             update(session)
         }
     }

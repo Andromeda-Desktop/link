@@ -1,6 +1,5 @@
 plugins {
     alias(libs.plugins.android.library)
-    alias(libs.plugins.kotlin.android)
 }
 
 val linkDir: File = rootDir.parentFile.parentFile
@@ -10,7 +9,7 @@ val abis = listOf("arm64-v8a", "x86_64")
 
 android {
     namespace = "org.andromeda.link.core"
-    compileSdk = 36
+    compileSdk { version = release(37) { minorApiLevel = 1 } }
     ndkVersion = "28.2.13676358"
     defaultConfig {
         minSdk = 29
@@ -24,8 +23,8 @@ android {
         warningsAsErrors = true
         baseline = file("lint-baseline.xml")
     }
-    sourceSets["main"].jniLibs.srcDir(rustLibs)
-    sourceSets["main"].kotlin.srcDir(bindings)
+    sourceSets["main"].jniLibs.directories.add(rustLibs.get().asFile.path)
+    sourceSets["main"].kotlin.directories.add(bindings.get().asFile.path)
 }
 
 kotlin {
@@ -43,7 +42,8 @@ val cargoNdk by tasks.registering(Exec::class) {
     inputs.file(linkDir.resolve("Cargo.lock"))
     inputs.property("rustProfile", rustProfile)
     outputs.dir(rustLibs)
-    environment("ANDROID_NDK_HOME", android.ndkDirectory.absolutePath)
+    val ndk = androidComponents.sdkComponents.ndkDirectory.get()
+    environment("ANDROID_NDK_HOME", ndk.asFile.absolutePath)
     val targets = abis.flatMap { listOf("-t", it) }
     commandLine(
         listOf("cargo", "ndk") + targets +
