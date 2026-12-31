@@ -1999,9 +1999,9 @@ mod tests {
             localsend,
             localsend_signals: mpsc::unbounded_channel().1,
         };
-        let (hub, handle, snapshots, events) =
+        let (mut hub, handle, snapshots, events) =
             Hub::new(desk.spki().clone(), store, paths, desktop_media, hub_transfers, server.puncher.clone(), None);
-        tokio::spawn(hub.run(std::future::pending()));
+        tokio::spawn(async move { hub.run(std::future::pending()).await });
         let (server_sock, client_sock) = tokio::net::UnixStream::pair().expect("pair");
         let (_nearby_tx, nearby) = watch::channel(Vec::new());
         let link = Link::new(handle.clone(), snapshots.clone(), nearby.clone(), None);

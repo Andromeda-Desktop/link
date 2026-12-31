@@ -590,8 +590,8 @@ pub struct Hub {
     nearby: HashMap<DeviceId, Nearby>,
     /// Spare-interface lookups and joins, off the actor.
     joining: JoinSet<JoinStep>,
-    /// The code a phone with a session reported while Android pairs Bluetooth with it, until when it counts.
-    bt_pairing: Option<(u32, Instant)>,
+    /// The codes phones with a session reported while Android pairs Bluetooth with them.
+    bt_pairing: bluetooth::Passkeys,
     /// This desktop's Bluetooth adapter, named in the QR code, and the deadline that keeps it open to pairing.
     bluetooth: Option<(String, watch::Sender<crate::bluetooth::Accept>)>,
     /// True while the adapter advertises the pairing window over LE.
@@ -754,7 +754,7 @@ impl Hub {
             open: HashMap::new(),
             nearby: HashMap::new(),
             joining: JoinSet::new(),
-            bt_pairing: None,
+            bt_pairing: bluetooth::Passkeys::default(),
             bluetooth: None,
             beacon: None,
             waiting: Vec::new(),
@@ -788,8 +788,24 @@ impl Hub {
         (hub, handle, snapshots_rx, events_rx)
     }
 
+    /// [`Hub::run`] beside the `rest` of the daemon: when that ends first, the hub shuts down as it does on a signal.
+    pub async fn run_beside(
+        &mut self,
+        rest: impl std::future::Future<Output = anyhow::Result<()>>,
+    ) -> anyhow::Result<()> {
+        let (over, ended) = oneshot::channel();
+        let mut serving = std::pin::pin!(self.run(async { ended.await? }));
+        tokio::select! {
+            result = &mut serving => result,
+            result = rest => {
+                drop(over.send(result));
+                serving.await
+            }
+        }
+    }
+
     /// Runs until `shutdown` ends, then leaves any phone hotspot or group this desktop joined.
-    pub async fn run(mut self, shutdown: impl std::future::Future<Output = anyhow::Result<()>>) -> anyhow::Result<()> {
+    pub async fn run(&mut self, shutdown: impl std::future::Future<Output = anyhow::Result<()>>) -> anyhow::Result<()> {
         tokio::pin!(shutdown);
         if let Some(outbox) = self.outbox_actor.take() {
             tokio::spawn(outbox.run());
@@ -897,11 +913,7 @@ impl Hub {
             Command::UsbCables(cables) => self.usb_cables(cables).await,
             Command::Port(port) => self.set_port(port),
             Command::Bluetooth { address, open, beacon } => self.set_bluetooth(address, open, beacon),
-            Command::ConfirmBtPairing { passkey, reply } => {
-                let confirmed =
-                    self.bt_pairing.take().is_some_and(|(code, until)| code == passkey && Instant::now() < until);
-                let _ = reply.send(confirmed);
-            }
+            Command::ConfirmBtPairing { passkey, reply } => drop(reply.send(self.bt_pairing.confirm(passkey))),
             Command::AnswerHotspot { id, allow } => {
                 let asked = match self.nearby.get_mut(&id) {
                     Some(Nearby::Joining { asked, .. }) => asked.take(),
@@ -1121,7 +1133,7 @@ impl Hub {
                 let until = Instant::now() + BT_PAIRING_WINDOW;
                 self.open_bluetooth_until(until);
                 if let Some(passkey) = pairing.passkey {
-                    self.bt_pairing = Some((passkey, until));
+                    self.bt_pairing.report(from, passkey, until);
                 }
             }
             SessionEvent::Message { from, message: Message::Sharing(sharing) } => {
@@ -1151,6 +1163,7 @@ impl Hub {
         self.sessions.remove(&from);
         self.end_session(&from).await;
         self.store.remove(&from);
+        self.bt_pairing.forget(&from);
         self.outbox.forget(from.clone());
         self.messages.forget(&from);
         self.save();
@@ -1803,6 +1816,7 @@ impl Hub {
         self.hotspot_due.remove(id);
         self.browsing.disconnected(id);
         self.messages.disconnected(id);
+        self.drop_waiting(id);
         self.mirrors.fail(id, crate::mirror::Failure::NotConnected);
         self.mics.stopped(id, Some("the phone disconnected".to_owned()));
         self.sounds.stopped(id, Some("the phone disconnected".to_owned()));
@@ -1884,6 +1898,7 @@ impl Hub {
             self.end_session(id).await;
         }
         self.store.revoked.push(id.clone());
+        self.bt_pairing.forget(id);
         self.outbox.forget(id.clone());
         self.messages.forget(id);
         self.save();

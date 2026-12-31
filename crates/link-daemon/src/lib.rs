@@ -142,7 +142,7 @@ async fn run() -> anyhow::Result<()> {
     let (desktop_media, media_requests) = desktop_media::channel();
     wifi_direct::remove_stale().await;
     let mdns = link_core::discovery::responder().inspect_err(|error| log::warn!("mdns: {error}")).ok();
-    let (hub, handle, snapshots, events) =
+    let (mut hub, handle, snapshots, events) =
         hub::Hub::new(identity.spki().clone(), store, paths, desktop_media, transfers, puncher, mdns.clone());
     #[cfg(windows)]
     win_net::start(handle.clone(), mdns.clone(), endpoint.clone());
@@ -220,16 +220,20 @@ async fn run() -> anyhow::Result<()> {
         drop(tokio::time::timeout(SHUTDOWN_CLOSE, closing.wait_idle()).await);
         stopped
     };
-    let result = tokio::select! {
-        result = hub.run(stop) => result,
-        () = follow_addresses(mdns) => Ok(()),
-        () = transfer_actor.run() => Ok(()),
-        result = listener.run() => result,
-        result = serve_api(transport, api, (events, qs_events), media_requests) => result,
-        () = localsend_actor.run() => Ok(()),
-        result = quick_share.run() => result,
-        () = session => Ok(()),
+    let rest = async {
+        tokio::select! {
+            result = stop => result,
+            () = follow_addresses(mdns) => Ok(()),
+            () = transfer_actor.run() => Ok(()),
+            result = listener.run() => result,
+            result = serve_api(transport, api, (events, qs_events), media_requests) => result,
+            () = localsend_actor.run() => Ok(()),
+            result = quick_share.run() => result,
+            () = session => Ok(()),
+        }
     };
+    let result = Box::pin(hub.run_beside(rest)).await;
+    drop(hub);
     endpoint.close(quinn::VarInt::from_u32(0), b"shutdown");
     // A connection whose only path was a link dropped above drains only at its idle timeout.
     drop(tokio::time::timeout(SHUTDOWN_CLOSE, endpoint.wait_idle()).await);

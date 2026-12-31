@@ -12,7 +12,7 @@ use link_core::proto::message::{
 use link_core::session::SessionHandle;
 use tokio::io::AsyncWriteExt as _;
 use tokio::sync::{oneshot, watch};
-use tokio::task::JoinSet;
+use tokio::task::{Id, JoinSet};
 use tokio::time::Instant;
 
 /// Android asks the user every time; they may take a while to find the phone.
@@ -129,11 +129,10 @@ impl Capture {
 #[derive(Default)]
 pub struct Mirrors {
     waiting: HashMap<DeviceId, (Ask, Instant)>,
-    /// Each running pump's generation and its stop, which ends it with [`MIRROR_END`].
-    running: HashMap<DeviceId, (u64, oneshot::Sender<()>)>,
-    /// A stopped pump may end after the phone's next one started, so each returns its generation too.
-    pumps: JoinSet<(DeviceId, u64)>,
-    generation: u64,
+    /// Each running pump's task and its stop, which ends it with [`MIRROR_END`].
+    running: HashMap<DeviceId, (Id, oneshot::Sender<()>)>,
+    /// A stopped pump may end after the phone's next one started, so an ended one is found by its task.
+    pumps: JoinSet<()>,
     wifi: WifiPower,
     /// Wi-Fi power save stays with the screen mirrors' instance, which runs its helper.
     kind: Kind,
@@ -265,30 +264,25 @@ impl Mirrors {
     }
 
     fn start(&mut self, id: DeviceId, stop: oneshot::Sender<()>, pump: impl Future<Output = ()> + Send + 'static) {
-        self.generation += 1;
-        let generation = self.generation;
-        let pumped = id.clone();
-        self.pumps.spawn(async move {
-            pump.await;
-            (pumped, generation)
-        });
-        self.running.insert(id, (generation, stop));
+        let task = self.pumps.spawn(pump).id();
+        self.running.insert(id, (task, stop));
     }
 
     /// The phone of the next pump to end by itself; it is told to stop in case the viewer closed first. A pump that
     /// was stopped says nothing about the phone's present stream.
     pub async fn ended(&mut self) -> Option<DeviceId> {
         loop {
-            let (id, generation) = match self.pumps.join_next().await? {
-                Ok(ended) => ended,
+            let task = match self.pumps.join_next_with_id().await? {
+                Ok((task, ())) => task,
                 Err(join) => {
                     if !join.is_cancelled() {
                         log::warn!("mirror pump: {join}");
                     }
-                    continue;
+                    join.id()
                 }
             };
-            if self.running.get(&id).is_some_and(|(running, _)| *running == generation) {
+            let ended = self.running.iter().find(|(_, (running, _))| *running == task).map(|(id, _)| id.clone());
+            if let Some(id) = ended {
                 self.running.remove(&id);
                 self.changed = true;
                 self.wifi_awake(self.active());
@@ -467,6 +461,16 @@ mod tests {
         drop(second_ends);
         assert_eq!(mics.ended().await, Some(id.clone()));
         assert_eq!(mics.state(&id), None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_pump_that_panics_ends_its_mirror() -> anyhow::Result<()> {
+        let id = link_core::identity::Identity::generate()?.device_id();
+        let mut mics = Mirrors::capture(Capture::Mic);
+        mics.start(id.clone(), oneshot::channel().0, async { std::panic::resume_unwind(Box::new("pump")) });
+        assert_eq!(mics.ended().await, Some(id.clone()));
+        assert!(!mics.busy(&id) && !mics.active(), "the phone still counts as mirroring");
         Ok(())
     }
 
