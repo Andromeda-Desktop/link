@@ -1935,6 +1935,7 @@ dependencies = [
  "env_logger",
  "fuser",
  "log",
+ "nix 0.32.0",
  "tokio",
  "zbus",
 ]

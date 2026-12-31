@@ -15,6 +15,7 @@ anyhow.workspace = true
 env_logger.workspace = true
 fuser.workspace = true
 log.workspace = true
+nix = { version = "0.32", default-features = false, features = ["process"] }
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 zbus.workspace = true
 
