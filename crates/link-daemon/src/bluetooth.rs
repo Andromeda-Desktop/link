@@ -67,14 +67,16 @@ pub type Connection = std::os::fd::OwnedFd;
 pub enum Connection {}
 
 impl Bluetooth {
-    /// Opens the adapter to unbonded devices as each [`Accept`] asks; the test socket needs no radio.
+    /// Opens the adapter to unbonded devices as each [`Accept`] asks; the test socket needs no radio. `restored` is
+    /// dropped once the sender is gone and the adapter has its own setting back.
     #[cfg_attr(not(target_os = "linux"), expect(clippy::unused_self, reason = "only BlueZ refuses unbonded devices"))]
-    pub fn unbonded(&self) -> watch::Sender<Accept> {
+    pub fn unbonded(&self, restored: mpsc::Sender<()>) -> watch::Sender<Accept> {
         #[cfg(target_os = "linux")]
         if self.radio {
-            return accept_unbonded();
+            return accept_unbonded(restored);
         }
         // macOS asks the user itself when an unpaired device connects.
+        drop(restored);
         watch::channel(Accept::default()).0
     }
 
@@ -267,9 +269,12 @@ impl Accept {
 #[cfg(target_os = "linux")]
 /// Keeps the adapter's `Connectable` as each [`Accept`] sent asks, turning it back on when something else turns it
 /// off or the adapter powers on again. Restores the setting only if it was the one to change it.
-pub fn accept_unbonded() -> watch::Sender<Accept> {
+fn accept_unbonded(restored: mpsc::Sender<()>) -> watch::Sender<Accept> {
     let (tx, rx) = watch::channel(Accept::default());
-    tokio::spawn(keep_connectable(rx, BluezRadio(None)));
+    tokio::spawn(async move {
+        keep_connectable(rx, BluezRadio(None)).await;
+        drop(restored);
+    });
     tx
 }
 

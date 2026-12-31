@@ -150,7 +150,8 @@ async fn run() -> anyhow::Result<()> {
         tokio::spawn(take_default_port(server.socket.clone(), handle.clone()));
     }
     let (bluetooth_ready, bluetooth) = oneshot::channel();
-    tokio::spawn({
+    let (restored, mut adapter_restored) = mpsc::channel(1);
+    let bluetooth_start = tokio::spawn({
         let hub = handle.clone();
         #[cfg(target_os = "linux")]
         let socket = server.socket.clone();
@@ -158,7 +159,7 @@ async fn run() -> anyhow::Result<()> {
         async move {
             #[cfg_attr(not(target_os = "linux"), expect(unused_mut, reason = "only BlueZ takes LE channels"))]
             let mut bluetooth = bluetooth::Bluetooth::start().await;
-            let accept = bluetooth.unbonded();
+            let accept = bluetooth.unbonded(restored);
             #[cfg(target_os = "linux")]
             {
                 bluetooth.le = l2cap::start(socket, bluetooth.on_radio(), accept.subscribe()).await;
@@ -234,9 +235,12 @@ async fn run() -> anyhow::Result<()> {
     };
     let result = Box::pin(hub.run_beside(rest)).await;
     drop(hub);
+    bluetooth_start.abort();
     endpoint.close(quinn::VarInt::from_u32(0), b"shutdown");
-    // A connection whose only path was a link dropped above drains only at its idle timeout.
-    drop(tokio::time::timeout(SHUTDOWN_CLOSE, endpoint.wait_idle()).await);
+    // A connection whose only path was a link dropped above drains only at its idle timeout. The hub's end also closes
+    // the adapter to unbonded devices, which would stay open if the process left first.
+    let ended = async { tokio::join!(endpoint.wait_idle(), adapter_restored.recv()) };
+    drop(tokio::time::timeout(SHUTDOWN_CLOSE, ended).await);
     result
 }
 
