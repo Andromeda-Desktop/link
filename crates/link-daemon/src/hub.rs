@@ -590,8 +590,8 @@ pub struct Hub {
     nearby: HashMap<DeviceId, Nearby>,
     /// Spare-interface lookups and joins, off the actor.
     joining: JoinSet<JoinStep>,
-    /// The code a phone with a session reported while Android pairs Bluetooth with it, until when it counts.
-    bt_pairing: Option<(u32, Instant)>,
+    /// The codes phones with a session reported while Android pairs Bluetooth with them.
+    bt_pairing: bluetooth::Passkeys,
     /// This desktop's Bluetooth adapter, named in the QR code, and the deadline that keeps it open to pairing.
     bluetooth: Option<(String, watch::Sender<crate::bluetooth::Accept>)>,
     /// True while the adapter advertises the pairing window over LE.
@@ -754,7 +754,7 @@ impl Hub {
             open: HashMap::new(),
             nearby: HashMap::new(),
             joining: JoinSet::new(),
-            bt_pairing: None,
+            bt_pairing: bluetooth::Passkeys::default(),
             bluetooth: None,
             beacon: None,
             waiting: Vec::new(),
@@ -897,11 +897,7 @@ impl Hub {
             Command::UsbCables(cables) => self.usb_cables(cables).await,
             Command::Port(port) => self.set_port(port),
             Command::Bluetooth { address, open, beacon } => self.set_bluetooth(address, open, beacon),
-            Command::ConfirmBtPairing { passkey, reply } => {
-                let confirmed =
-                    self.bt_pairing.take().is_some_and(|(code, until)| code == passkey && Instant::now() < until);
-                let _ = reply.send(confirmed);
-            }
+            Command::ConfirmBtPairing { passkey, reply } => drop(reply.send(self.bt_pairing.confirm(passkey))),
             Command::AnswerHotspot { id, allow } => {
                 let asked = match self.nearby.get_mut(&id) {
                     Some(Nearby::Joining { asked, .. }) => asked.take(),
@@ -1121,7 +1117,7 @@ impl Hub {
                 let until = Instant::now() + BT_PAIRING_WINDOW;
                 self.open_bluetooth_until(until);
                 if let Some(passkey) = pairing.passkey {
-                    self.bt_pairing = Some((passkey, until));
+                    self.bt_pairing.report(from, passkey, until);
                 }
             }
             SessionEvent::Message { from, message: Message::Sharing(sharing) } => {
@@ -1151,6 +1147,7 @@ impl Hub {
         self.sessions.remove(&from);
         self.end_session(&from).await;
         self.store.remove(&from);
+        self.bt_pairing.forget(&from);
         self.outbox.forget(from.clone());
         self.messages.forget(&from);
         self.save();
@@ -1885,6 +1882,7 @@ impl Hub {
             self.end_session(id).await;
         }
         self.store.revoked.push(id.clone());
+        self.bt_pairing.forget(id);
         self.outbox.forget(id.clone());
         self.messages.forget(id);
         self.save();

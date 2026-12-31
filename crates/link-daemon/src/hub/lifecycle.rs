@@ -1,12 +1,13 @@
 //! Tests of what a phone's session leaves behind, however it ends, and of the pairing window.
 #![expect(clippy::expect_used, reason = "a failed step fails the test")]
 
-use link_core::identity::Identity;
-use link_core::proto::message::{Call, CallState, Message, Presenting};
+use link_core::identity::{DeviceId, Identity};
+use link_core::proto::message::{BtPairing, Call, CallState, Message, Presenting};
 use tokio::sync::oneshot;
 
+use super::Waiting;
 use super::testing::{Rig, events, players};
-use super::{Admission, CARRIED_FOR, CloseCode, Event, Feature, Instant, Parked, Request, Waiting};
+use super::{Admission, CARRIED_FOR, CloseCode, Command, Event, Feature, Instant, Parked, Request, SessionEvent};
 
 fn call(state: CallState) -> Message {
     Message::Call(Call { state, number: Some("123".to_owned()), name: None, app: None })
@@ -108,6 +109,48 @@ async fn a_disconnect_fails_what_waits_for_the_phones_hotspot() {
     assert!(matches!(sent.try_recv(), Ok(Err(link_core::Error::NotConnected))), "the send still waits");
     assert!(matches!(mirrored.try_recv(), Ok(Err(crate::mirror::Failure::NotConnected))), "the mirror still waits");
     assert!(rig.hub.waiting.is_empty());
+}
+
+async fn reports(rig: &mut Rig, from: &DeviceId, passkey: u32) {
+    let message = Message::BtPairing(BtPairing { passkey: Some(passkey) });
+    rig.hub.on_session_event(SessionEvent::Message { from: from.clone(), message }).await;
+}
+
+async fn confirms(rig: &mut Rig, passkey: u32) -> bool {
+    let (reply, answer) = oneshot::channel();
+    rig.hub.handle(Command::ConfirmBtPairing { passkey, reply }).await;
+    answer.await.expect("answered")
+}
+
+#[tokio::test]
+async fn a_wrong_pairing_code_keeps_each_phones_report_and_a_few_end_it() {
+    let mut rig = Rig::new("passkey");
+    let _phone = rig.connect().await;
+    let (first, second) = (rig.id.clone(), Identity::generate().expect("key").device_id());
+    let session = rig.hub.sessions[&first].clone();
+    rig.hub.sessions.insert(second.clone(), session);
+    reports(&mut rig, &first, 111_111).await;
+    reports(&mut rig, &second, 222_222).await;
+    for _ in 0..40 {
+        assert!(!confirms(&mut rig, 333_333).await, "the agent repeats its call while it waits");
+    }
+    assert!(confirms(&mut rig, 111_111).await, "a wrong code or the second phone took the first one's report");
+    assert!(!confirms(&mut rig, 111_111).await, "a report counts once");
+    assert!(confirms(&mut rig, 222_222).await);
+
+    reports(&mut rig, &first, 111_111).await;
+    for wrong in [1, 2, 3] {
+        assert!(!confirms(&mut rig, wrong).await);
+    }
+    assert!(!confirms(&mut rig, 111_111).await, "the code can be guessed");
+
+    reports(&mut rig, &first, 111_111).await;
+    assert!(!confirms(&mut rig, 1).await && !confirms(&mut rig, 2).await);
+    assert!(confirms(&mut rig, 111_111).await, "a new report starts over");
+
+    reports(&mut rig, &first, 111_111).await;
+    assert!(rig.hub.unpair(&first).await);
+    assert!(!confirms(&mut rig, 111_111).await, "an unpaired phone's code still counts");
 }
 
 /// Input that the phone holds down is let go when the grant goes, since its release is dropped from then on.
