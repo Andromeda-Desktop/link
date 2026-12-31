@@ -12,6 +12,7 @@ use link_proto::message::Share;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
+use tokio::task::AbortHandle;
 
 use crate::Error;
 use crate::control::STEP_TIMEOUT;
@@ -28,8 +29,10 @@ pub enum Sent {
     Queued,
 }
 
-/// After a failed send on a session that is still live, the next try waits this long.
+/// After a failed send on a session that is still live, the next try waits this long, twice as long after each failure
+/// that follows, up to [`RETRY_MAX`].
 const RETRY: Duration = Duration::from_secs(5);
+const RETRY_MAX: Duration = Duration::from_secs(5 * 60);
 
 /// How many item ids a receiver remembers per peer.
 const SEEN: usize = 256;
@@ -132,6 +135,18 @@ enum Command {
     Depths { reply: oneshot::Sender<BTreeMap<DeviceId, usize>> },
 }
 
+/// A peer's latest retry: how long it waits, and its timer, which ends with it.
+struct Retry {
+    wait: Duration,
+    timer: AbortHandle,
+}
+
+impl Drop for Retry {
+    fn drop(&mut self) {
+        self.timer.abort();
+    }
+}
+
 #[derive(Clone)]
 pub struct Outbox(mpsc::UnboundedSender<Command>);
 
@@ -139,6 +154,7 @@ pub struct OutboxActor {
     path: PathBuf,
     queues: Queues,
     links: HashMap<DeviceId, Link>,
+    retries: HashMap<DeviceId, Retry>,
     waiting: HashMap<u64, oneshot::Sender<Result<Sent, Error>>>,
     commands: mpsc::UnboundedReceiver<Command>,
     me: mpsc::WeakUnboundedSender<Command>,
@@ -148,8 +164,8 @@ pub struct OutboxActor {
 pub fn outbox(path: PathBuf) -> (Outbox, OutboxActor) {
     let (tx, commands) = mpsc::unbounded_channel();
     let queues = Queues::load(&path);
-    let actor =
-        OutboxActor { path, queues, links: HashMap::new(), waiting: HashMap::new(), commands, me: tx.downgrade() };
+    let (links, retries, waiting) = (HashMap::new(), HashMap::new(), HashMap::new());
+    let actor = OutboxActor { path, queues, links, retries, waiting, commands, me: tx.downgrade() };
     (Outbox(tx), actor)
 }
 
@@ -211,6 +227,7 @@ impl OutboxActor {
                 self.pump(&peer);
             }
             Command::Live { peer, session, items } => {
+                self.retries.remove(&peer);
                 // One send at a time: a session that comes during one gets the next once its result is in.
                 if let Some(Link::Sending { session: newest, items: takes_items, .. }) = self.links.get_mut(&peer) {
                     (*newest, *takes_items) = (session, items);
@@ -226,6 +243,7 @@ impl OutboxActor {
             }
             Command::Forget { peer } => {
                 self.links.remove(&peer);
+                self.retries.remove(&peer);
                 if self.queues.0.remove(&peer).is_some()
                     && let Err(error) = self.queues.save(&self.path)
                 {
@@ -248,6 +266,7 @@ impl OutboxActor {
         };
         match result {
             Ok(()) => {
+                self.retries.remove(peer);
                 if self.queues.remove(peer, item)
                     && let Err(error) = self.queues.save(&self.path)
                 {
@@ -307,14 +326,16 @@ impl OutboxActor {
         });
     }
 
-    fn retry_later(&self, peer: DeviceId) {
-        let me = self.me.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(RETRY).await;
+    fn retry_later(&mut self, peer: DeviceId) {
+        let wait = self.retries.get(&peer).map_or(RETRY, |retry| (retry.wait * 2).min(RETRY_MAX));
+        let (me, to) = (self.me.clone(), peer.clone());
+        let timer = tokio::spawn(async move {
+            tokio::time::sleep(wait).await;
             if let Some(me) = me.upgrade() {
-                drop(me.send(Command::Retry { peer }));
+                drop(me.send(Command::Retry { peer: to }));
             }
         });
+        self.retries.insert(peer, Retry { wait, timer: timer.abort_handle() });
     }
 }
 
@@ -418,6 +439,42 @@ mod tests {
             }
             assert_eq!(delivered, queued);
         }
+        drop(fs::remove_file(&path));
+    }
+
+    #[tokio::test]
+    #[expect(clippy::expect_used, reason = "a failed step fails the test")]
+    async fn a_failing_send_waits_longer_each_time_until_the_link_comes_up() {
+        let peer = DeviceId::from_fingerprint(&[11; 32]);
+        let (session, _far) = live_session().await;
+        let path = std::env::temp_dir().join(format!("link-outbox-retry-{}.json", std::process::id()));
+        drop(fs::remove_file(&path));
+        let (_outbox, mut actor) = outbox(path.clone());
+        tokio::time::pause();
+        let share = Share { kind: ShareKind::Text, text: "text".to_owned(), item: None };
+        actor.on(Command::Share { peer: peer.clone(), share, reply: oneshot::channel().0 });
+        let live = || Command::Live { peer: peer.clone(), session: session.clone(), items: true };
+        actor.on(live());
+        for seconds in [5, 10, 20, 40] {
+            let failed = actor.commands.recv().await.expect("the send's result");
+            actor.on(failed);
+            let from = tokio::time::Instant::now();
+            let retry = actor.commands.recv().await.expect("the retry");
+            assert!(matches!(retry, Command::Retry { .. }));
+            assert_eq!(from.elapsed().as_secs(), seconds);
+            actor.on(retry);
+        }
+        // Up to the cap, without waiting the timers out.
+        for _ in 0..8 {
+            let failed = actor.commands.recv().await.expect("the send's result");
+            actor.on(failed);
+            actor.on(Command::Retry { peer: peer.clone() });
+        }
+        assert_eq!(actor.retries[&peer].wait, RETRY_MAX);
+        actor.on(live());
+        let failed = actor.commands.recv().await.expect("the send's result");
+        actor.on(failed);
+        assert_eq!(actor.retries[&peer].wait, RETRY, "the link came up again");
         drop(fs::remove_file(&path));
     }
 
