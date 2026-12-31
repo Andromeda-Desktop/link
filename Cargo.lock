@@ -1653,6 +1653,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "if-addrs"
+version = "0.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "66e27d2dfde140aa27f47efd755d684f7149e8144084b1ccca0c09870b1fca05"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "image"
 version = "0.25.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1830,7 +1840,7 @@ dependencies = [
  "base64",
  "bluer",
  "bytes",
- "if-addrs",
+ "if-addrs 0.16.0",
  "link-proto",
  "log",
  "mdns-sd",
@@ -1982,7 +1992,7 @@ dependencies = [
  "cbc",
  "clap",
  "env_logger",
- "if-addrs",
+ "if-addrs 0.16.0",
  "log",
  "mdns-sd",
  "prost",
@@ -2122,7 +2132,7 @@ checksum = "1067efe2aadc6967f84c95977dca910e98f3edfd6403efc8fa8508d289ce012d"
 dependencies = [
  "fastrand",
  "flume",
- "if-addrs",
+ "if-addrs 0.15.0",
  "log",
  "mio",
  "socket-pktinfo",
