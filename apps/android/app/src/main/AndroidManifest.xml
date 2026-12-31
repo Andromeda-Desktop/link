@@ -49,6 +49,9 @@
     <!-- "Display over other apps": the watcher reads the clipboard from the background through a focused overlay window. -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
+    <!-- Find my phone is an alarm. Without this, Android 17 mutes the ring and ignores every volume change while Link's
+         service was started in the background, as after a reboot. -->
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <!-- Find my phone rings through Do Not Disturb once the user grants this in Settings. -->
     <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
     <!-- Calls: the state, the caller's number, the contact's name, and declining. Each is asked for in onboarding. -->

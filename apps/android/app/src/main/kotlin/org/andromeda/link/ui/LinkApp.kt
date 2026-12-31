@@ -138,6 +138,7 @@ fun LinkApp(
     // Grants change in Settings and over adb, so they are rechecked whenever the app returns.
     LifecycleResumeEffect(Unit) {
         onboarding.refresh()
+        container.localNetwork.refresh()
         onPauseOrDispose {}
     }
 

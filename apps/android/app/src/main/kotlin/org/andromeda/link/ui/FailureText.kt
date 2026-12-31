@@ -9,6 +9,7 @@ fun LinkFailure.text(resources: Resources): String =
         LinkFailure.WrongCode -> resources.getString(R.string.failure_wrong_code)
         LinkFailure.Unpaired -> resources.getString(R.string.failure_unpaired)
         LinkFailure.Unreachable -> resources.getString(R.string.failure_unreachable)
+        LinkFailure.LocalNetworkBlocked -> resources.getString(R.string.failure_local_network)
         is LinkFailure.Rejected -> resources.getString(R.string.failure_rejected, reason)
         is LinkFailure.Other -> resources.getString(R.string.failure_other, message)
     }
