@@ -54,7 +54,7 @@ mod win_media;
 #[cfg(windows)]
 mod win_net;
 
-use std::net::{Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
 use anyhow::Context;
@@ -269,9 +269,16 @@ async fn serve_api(
 const SHUTDOWN_CLOSE: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Binds [`DEFAULT_PORT`], the one the firewall opens, else the port of the last run, where phones dial first, else
-/// any.
+/// any. On IPv4 alone where the kernel has no IPv6, as the phone does.
 fn bind(identity: &Identity, last: u16) -> anyhow::Result<PathServer> {
-    let addr = |port| SocketAddr::from((Ipv6Addr::UNSPECIFIED, port));
+    let any: IpAddr = match std::net::UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)) {
+        Ok(_) => Ipv6Addr::UNSPECIFIED.into(),
+        Err(error) => {
+            log::info!("no IPv6 here ({error}); listening on IPv4 alone");
+            Ipv4Addr::UNSPECIFIED.into()
+        }
+    };
+    let addr = |port| SocketAddr::from((any, port));
     PathServer::bind(identity, addr(DEFAULT_PORT))
         .or_else(|error| {
             log::warn!("port {DEFAULT_PORT}: {error}; choosing another");
