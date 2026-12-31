@@ -54,6 +54,9 @@ pub enum Error {
     Closed(CloseCode),
     #[error("control stream ended")]
     StreamEnded,
+    /// The receiver dropped the stream unread, as it does when it cancels what the stream carries.
+    #[error("the peer cancelled the stream")]
+    StreamCancelled,
     #[error(transparent)]
     Frame(#[from] FrameTooLarge),
     #[error(transparent)]
@@ -130,6 +133,7 @@ impl From<quinn::WriteError> for Error {
     fn from(error: quinn::WriteError) -> Self {
         match error {
             quinn::WriteError::ConnectionLost(lost) => lost.into(),
+            quinn::WriteError::Stopped(code) if code.into_inner() == 0 => Self::StreamCancelled,
             _ => Self::StreamEnded,
         }
     }
