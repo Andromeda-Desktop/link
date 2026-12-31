@@ -1162,19 +1162,24 @@ impl LinkClient {
         self.run(async move { client.calls_changed().await }).await
     }
 
-    /// Pairs from the QR code's URI and keeps the session open.
+    /// Pairs from the QR code's URI and keeps the session open. Cancelling the call ends the pairing.
     pub async fn pair_uri(&self, uri: String) -> Result<Desktop, LinkError> {
         let target = PairTarget::Uri(PairingUri::parse(&uri)?);
         let client = self.client.clone();
-        self.run(async move { client.pair(target).await }).await.map(|peer| describe(&peer, DesktopLink::Live, false))
+        self.run_while_wanted(async move { client.pair(target).await })
+            .await
+            .map(|peer| describe(&peer, DesktopLink::Live, false))
     }
 
-    /// Pairs with a typed code. `addresses` may be empty: the core then finds the pairing desktop by mDNS.
+    /// Pairs with a typed code. `addresses` may be empty: the core then finds the pairing desktop by mDNS. Cancelling the
+    /// call ends the pairing.
     pub async fn pair_code(&self, code: String, addresses: Vec<String>) -> Result<Desktop, LinkError> {
         let candidates = addresses.iter().filter_map(|text| text.parse().ok()).collect();
         let target = PairTarget::Code { code, candidates };
         let client = self.client.clone();
-        self.run(async move { client.pair(target).await }).await.map(|peer| describe(&peer, DesktopLink::Live, false))
+        self.run_while_wanted(async move { client.pair(target).await })
+            .await
+            .map(|peer| describe(&peer, DesktopLink::Live, false))
     }
 
     /// Opens a session now unless one is live.
@@ -1311,6 +1316,16 @@ impl LinkClient {
     pub async fn send_input(&self, desktop_id: String, input: InputEvent) -> Result<(), LinkError> {
         let (client, id) = (self.client.clone(), parse_id(&desktop_id)?);
         self.run(async move { client.send(id, Message::RemoteInput(input.into())).await }).await
+    }
+
+    /// Non-blocking fast path for remote input when a session is already live: avoids async Future and actor
+    /// round-trips on every pointer frame; returns false when disconnected or full so callers can fall back to
+    /// [`LinkClient::send_input`].
+    #[must_use]
+    #[expect(clippy::needless_pass_by_value, reason = "UniFFI exports owned String arguments")]
+    pub fn post_input(&self, desktop_id: String, input: InputEvent) -> bool {
+        let Ok(id) = parse_id(&desktop_id) else { return false };
+        self.client.try_post(&id, Message::RemoteInput(input.into()))
     }
 
     /// Tells the desktop that this phone's presenter for it opened or closed; the desktop stays awake while it is open.

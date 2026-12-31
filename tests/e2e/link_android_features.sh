@@ -337,8 +337,10 @@ wait_for 10 "the desktop player was not paused for the call" eval '[[ $(grep -cx
 link CallAction "$ID" mute > /dev/null || fail "D-Bus CallAction mute"
 wait_for 10 "the ringer was not muted" eval 'adb shell dumpsys audio | grep -A2 "\- STREAM_RING:" | grep -q "Muted: true"'
 screenshot 6-incoming-call
+# The phone also reports idle at each connect, so only a new one counts.
+IDLES=$(count Call "'$ID', 'idle'")
 link CallAction "$ID" decline > /dev/null || fail "D-Bus CallAction decline"
-wait_for 20 "the call was not declined: $(adb emu gsm list 2>&1)" heard Call "'$ID', 'idle'"
+wait_for 20 "the call was not declined: $(adb emu gsm list 2>&1)" eval "(( \$(count Call \"'\$ID', 'idle'\") > IDLES ))"
 adb emu gsm list | grep -q 5551234 && fail "the declined call is still up"
 wait_for 10 "the desktop player was not resumed" eval '[[ $(grep -cx Play "$OUT/player-calls.txt") -gt $PLAYS ]]'
 wait_for 10 "the ringer stayed muted" eval 'adb shell dumpsys audio | grep -A2 "\- STREAM_RING:" | grep -q "Muted: false"'
@@ -346,8 +348,9 @@ record '{"step":"call-from-contact","name":"Ada Lovelace","mute":"STREAM_RING mu
 
 adb emu gsm call 5550000 > /dev/null
 wait_for 30 "no Call for an unknown number" heard Call "'5550000', ''"
+IDLES=$(count Call "'$ID', 'idle'")
 adb emu gsm cancel 5550000 > /dev/null
-wait_for 20 "no idle Call after the caller hung up" eval '[[ $(grep -c "org.andromeda.Link1.Call (.*idle" "$OUT/signals.txt") -ge 2 ]]'
+wait_for 20 "no idle Call after the caller hung up" eval "(( \$(count Call \"'\$ID', 'idle'\") > IDLES ))"
 record '{"step":"call-from-number","name":"","cancel":"idle"}'
 
 python3 - "$OUT" <<'PY'

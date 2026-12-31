@@ -199,7 +199,8 @@ plain-command = { player: player-id, command: "play" / "pause" / "play-pause" / 
 ring-msg = { type: "ring", id: uint, body: { on: bool } }
 ringing-msg = { type: "ringing", id: uint, body: { on: bool } }
 
-; Phone to desktop: the call state as Android reports it. number only with READ_CALL_LOG, name only for a contact.
+; Phone to desktop: the call state as Android reports it, and again after each connect. number only with READ_CALL_LOG,
+; name only for a contact.
 call-msg = { type: "call", id: uint, body: call-body }
 call-body = {
   state: "ringing" / "active" / "idle",
@@ -508,6 +509,7 @@ desktop-status = {
   ? idle: bool,
   ? dnd: bool,
   ? profile: "power-saver" / "balanced" / "performance",
+  ? screen_off: bool,       ; every output off; absent when the desktop cannot tell
 }
 system-command-msg = { type: "system-command", id: uint, body:
   { command: "set-volume" / "set-brightness" / "set-media-volume", value: uint .le 100 } /

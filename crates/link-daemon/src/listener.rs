@@ -5,7 +5,7 @@ use std::sync::{Arc, OnceLock};
 
 use link_core::control::Control;
 use link_core::identity::Spki;
-use link_core::pairing::pair_as_server;
+use link_core::pairing::{client_guess, pair_as_server};
 use link_core::path::Route;
 #[cfg(unix)]
 use link_core::path::{LinkKind, StreamLink};
@@ -53,7 +53,7 @@ struct Context {
     hub: HubHandle,
     own: Spki,
     name: String,
-    port: u16,
+    endpoint: quinn::Endpoint,
     /// Set once the adapter serves Link: its address, and whether it takes LE channels too.
     bluetooth: OnceLock<(String, bool)>,
     relay: Option<String>,
@@ -71,8 +71,8 @@ impl Listener {
         own: Spki,
         name: String,
     ) -> Self {
-        let port = server.endpoint.local_addr().map_or(0, |addr| addr.port());
-        let context = Arc::new(Context { hub, own, name, port, bluetooth: OnceLock::new(), relay, relay_seen });
+        let endpoint = server.endpoint.clone();
+        let context = Arc::new(Context { hub, own, name, endpoint, bluetooth: OnceLock::new(), relay, relay_seen });
         Self { server, bluetooth: BluetoothState::Starting(bluetooth), context }
     }
 
@@ -196,19 +196,8 @@ async fn pairing(
     attempt: &Attempt,
     context: &Context,
 ) -> Result<(), Error> {
-    let greeting = async {
-        let mut control = Control::accept(connection, None).await?;
-        let hello = control.hello_as_server(context.hello()).await?;
-        Ok::<_, Error>((control, hello))
-    };
-    // A peer that idles or sends garbage before its code guess must not use up the window (any LAN host can connect).
-    let (control, hello) = match greeting.await {
-        Ok(greeted) => greeted,
-        Err(error) => {
-            context.hub.release_window(attempt.window).await;
-            return Err(error);
-        }
-    };
+    let mut control = Control::accept(connection, None).await?;
+    let hello = control.hello_as_server(context.hello()).await?;
     pair_and_serve(connection, peer, path, control, hello, attempt, context).await
 }
 
@@ -221,9 +210,20 @@ async fn pair_and_serve(
     attempt: &Attempt,
     context: &Context,
 ) -> Result<(), Error> {
-    match pair_as_server(connection, &mut control, &attempt.secrets, &context.own, peer).await {
+    // Any host on the network can connect: one that idles or sends garbage before its guess must not use up the window.
+    let guess = client_guess(&mut control).await?;
+    if let Err(code) = context.hub.claim_window(attempt.window).await {
+        log::info!("{}: pairing refused: {}", peer.device_id(), code.reason());
+        connection.close(code);
+        return Ok(());
+    }
+    match pair_as_server(connection, &mut control, &attempt.secrets, &guess, &context.own, peer).await {
         Ok(()) => {
-            context.hub.paired(peer.clone(), hello.name.clone(), attempt.window).await;
+            if !context.hub.paired(peer.clone(), hello.name.clone(), attempt.window).await {
+                // The phone has already stored this desktop; `unpaired` makes it forget it.
+                connection.close(CloseCode::Unpaired);
+                return Ok(());
+            }
             serve(connection, peer, path, control, hello, context).await
         }
         Err(error) => {
@@ -272,7 +272,8 @@ async fn serve(
 
 impl Context {
     fn hello(&self) -> Hello {
-        let mut addresses: Vec<String> = net::local_addresses(self.port).iter().map(ToString::to_string).collect();
+        let port = self.endpoint.local_addr().map_or(0, |addr| addr.port());
+        let mut addresses: Vec<String> = net::local_addresses(port).iter().map(ToString::to_string).collect();
         addresses.extend(self.bluetooth.get().iter().map(|(address, _)| format!("{BLUETOOTH_SCHEME}{address}")));
         addresses.extend(self.relay.iter().map(|spec| format!("{RELAY_SCHEME}{spec}")));
         addresses.extend(self.relay_seen.borrow().map(|seen| format!("{PUBLIC_SCHEME}{seen}")));

@@ -38,6 +38,13 @@ pub use clip::{ClipBytes, ClipPeer, LocalClip};
 pub const CONSENT_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long an unfinished transfer is kept for a resume.
 pub const KEEP: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long after its session is lost a peer with an open transfer still counts as busy, so a phone redials it in the
+/// background. The transfer itself is kept for [`KEEP`] and resumes in whatever session comes next.
+const REDIAL_FOR: Duration = Duration::from_secs(10 * 60);
+/// How long a sender has to resume an accepted transfer once its new session starts. It asks at the start of the
+/// session, so one that stays silent lost the transfer, as when its process restarted: only the receiver keeps
+/// transfers on disk.
+const RESUME_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_OPEN_PER_PEER: usize = 8;
 const CHUNK: usize = 256 * 1024;
 /// Disk reads and writes go in batches of this size to the blocking pool, off the thread that drives QUIC.
@@ -76,7 +83,8 @@ pub enum TransferEvent {
     Progress { id: TransferId, bytes: u64, total: u64 },
     /// `files` holds what an incoming transfer published.
     Finished { id: TransferId, peer: DeviceId, incoming: bool, status: Status, files: Vec<ReceivedFile> },
-    /// Whether any transfer with `peer` is open; a phone keeps its session alive while one is.
+    /// Whether any transfer with `peer` is open, on a session or shortly after losing one; a phone keeps its session
+    /// alive, or redials it, meanwhile.
     Busy { peer: DeviceId, busy: bool },
     /// A peer's clipboard changed; pull it with [`TransferHandle::pull_clip`]. `text` is inline, set at once.
     ClipOffered { from: DeviceId, id: u64, mimes: Vec<String>, size: u64, text: Option<String> },
@@ -117,6 +125,7 @@ enum Command {
     Decide { id: TransferId, accept: bool, reply: oneshot::Sender<bool> },
     Cancel { id: TransferId, reply: oneshot::Sender<bool> },
     OfferClip { peers: Vec<DeviceId>, clip: LocalClip, reply: oneshot::Sender<Result<(), Error>> },
+    WithdrawClip { peer: DeviceId },
     PullClip { peer: DeviceId, id: u64, mime: String, sink: File, reply: oneshot::Sender<Result<u64, Error>> },
 }
 
@@ -142,6 +151,8 @@ struct In {
     state: Incoming,
     record: Record,
     deadline: Option<Instant>,
+    /// Accepted before the live session, whose sender has yet to resume it: when to give it up.
+    resume_by: Option<Instant>,
     running: HashMap<u64, (AbortHandle, u64)>,
     received: HashMap<u64, u64>,
     last_progress: Option<Instant>,
@@ -220,9 +231,13 @@ pub struct TransferActor {
     ticks: mpsc::Receiver<Tick>,
     next_seq: u64,
     busy: HashSet<DeviceId>,
+    /// Busy peers whose session was lost, and when they stop counting as busy.
+    away: HashMap<DeviceId, Instant>,
     clips: Clips,
     /// Each peer's latest mirror, which takes its later video streams.
     mirrors: HashMap<(DeviceId, crate::mirror::VideoKind), crate::mirror::MirrorParts>,
+    /// A GOP stream whose header finished reading slightly before its `main` (`gop: None`) stream.
+    pending_gop: HashMap<(DeviceId, crate::mirror::VideoKind), (u64, RecvStream)>,
 }
 
 /// The caller runs the actor in a task it owns and reads the events.
@@ -243,8 +258,10 @@ pub fn transfers(inbox: Inbox) -> (TransferHandle, TransferActor, mpsc::Unbounde
         ticks,
         next_seq: 0,
         busy: HashSet::new(),
+        away: HashMap::new(),
         clips: Clips::default(),
         mirrors: HashMap::new(),
+        pending_gop: HashMap::new(),
     };
     actor.restore();
     (TransferHandle(commands_tx), actor, events_rx)
@@ -343,6 +360,11 @@ impl TransferHandle {
         self.request(|reply| Command::OfferClip { peers, clip, reply }).await?
     }
 
+    /// Forgets what `peer` was offered, once its clipboard switch is off; the peer pulls nothing until a new offer.
+    pub async fn withdraw_clip(&self, peer: DeviceId) {
+        self.tell(Command::WithdrawClip { peer }).await;
+    }
+
     /// Writes `mime` of `peer`'s clipboard offer `id` into `sink` and returns the byte count.
     pub async fn pull_clip(&self, peer: DeviceId, id: u64, mime: String, sink: File) -> Result<u64, Error> {
         self.request(|reply| Command::PullClip { peer, id, mime, sink, reply }).await?
@@ -409,6 +431,7 @@ impl TransferActor {
             Command::Decide { id, accept, reply } => drop(reply.send(self.decide(id, accept).await)),
             Command::Cancel { id, reply } => drop(reply.send(self.cancel(id, true).await)),
             Command::OfferClip { peers, clip, reply } => drop(reply.send(self.offer_clip(&peers, clip).await)),
+            Command::WithdrawClip { peer } => self.clips.withdraw(&peer),
             Command::PullClip { peer, id, mime, sink, reply } => self.pull_clip(peer, id, mime, sink, reply).await,
         }
     }
@@ -443,6 +466,7 @@ impl TransferActor {
                 state,
                 record,
                 deadline: None,
+                resume_by: None,
                 running: HashMap::new(),
                 received: HashMap::new(),
                 last_progress: None,
@@ -453,8 +477,13 @@ impl TransferActor {
     }
 
     async fn attach(&mut self, peer: DeviceId, session: SessionHandle) {
-        self.sessions.insert(peer.clone(), session);
         self.expire();
+        self.sessions.insert(peer.clone(), session);
+        self.away.remove(&peer);
+        self.update_busy(&peer);
+        for incoming in self.incoming.values_mut().filter(|incoming| incoming.record.peer == peer) {
+            incoming.resume_by = incoming.state.is_accepted().then(|| Instant::now() + RESUME_TIMEOUT);
+        }
         let resumable: Vec<TransferId> =
             self.outgoing.iter().filter(|(_, out)| out.peer == peer).map(|(id, _)| *id).collect();
         for id in resumable {
@@ -476,7 +505,19 @@ impl TransferActor {
             return;
         }
         self.sessions.remove(peer);
+        self.away.insert(peer.clone(), Instant::now() + REDIAL_FOR);
         self.mirrors.retain(|(id, _), _| id != peer);
+        self.pending_gop.retain(|(id, _), (_, recv)| {
+            if id == peer {
+                recv.stop(0);
+                false
+            } else {
+                true
+            }
+        });
+        for incoming in self.incoming.values_mut().filter(|incoming| incoming.record.peer == *peer) {
+            incoming.resume_by = None;
+        }
         let withdrawn: Vec<TransferId> = self
             .outgoing
             .iter()
@@ -497,12 +538,17 @@ impl TransferActor {
         for id in pending {
             self.finish_incoming(id, Status::Cancelled);
         }
+        if !self.busy.contains(peer) {
+            self.away.remove(peer);
+        }
     }
 
+    /// Either side may end a transfer while the other's message about it is on its way, so one about a transfer this
+    /// side does not hold with `peer` is dropped; one a held transfer does not allow is an error.
     async fn on_control(&mut self, peer: &DeviceId, message: Message) -> Result<(), Error> {
         match message {
             Message::Offer(offer) => self.on_offer(peer, offer).await,
-            Message::OfferReply(reply) => self.on_reply(peer, &reply),
+            Message::OfferReply(reply) => self.on_reply(peer, &reply).await,
             Message::Resume(resume) => {
                 self.on_resume(peer, resume.transfer).await;
                 Ok(())
@@ -581,6 +627,7 @@ impl TransferActor {
             state: Incoming::new(&offer),
             record,
             deadline: Some(Instant::now() + CONSENT_TIMEOUT),
+            resume_by: None,
             running: HashMap::new(),
             received: HashMap::new(),
             last_progress: None,
@@ -646,6 +693,7 @@ impl TransferActor {
             self.finish_incoming(id, Status::Cancelled);
             return;
         }
+        incoming.resume_by = None;
         for (file, (task, _)) in incoming.running.drain() {
             task.abort();
             let durable = incoming.record.file_mut(file).map_or(0, |record| record.durable);
@@ -659,9 +707,14 @@ impl TransferActor {
         self.send_to(peer, Message::ResumeAt(at)).await;
     }
 
-    fn on_reply(&mut self, peer: &DeviceId, reply: &OfferReply) -> Result<(), Error> {
+    async fn on_reply(&mut self, peer: &DeviceId, reply: &OfferReply) -> Result<(), Error> {
         let Some(out) = self.outgoing.get_mut(&reply.transfer).filter(|out| out.peer == *peer) else {
-            return Err(Error::Unexpected("offer-reply"));
+            log::info!("{peer}: offer-reply for transfer {}, which is over", reply.transfer);
+            // An offer that ran out of time here ended without a word, and its receiver now waits for the files.
+            if reply.accepted {
+                self.send_to(peer, Message::Cancel(TransferRef { transfer: reply.transfer })).await;
+            }
+            return Ok(());
         };
         let state = out.state.as_mut().ok_or(Error::Unexpected("offer-reply"))?;
         if let Some(reason) = state.on_reply(reply)? {
@@ -678,7 +731,8 @@ impl TransferActor {
 
     fn on_resume_at(&mut self, peer: &DeviceId, at: &ResumeAt) -> Result<(), Error> {
         let Some(out) = self.outgoing.get_mut(&at.transfer).filter(|out| out.peer == *peer) else {
-            return Err(Error::Unexpected("resume-at"));
+            log::info!("{peer}: resume-at for transfer {}, which is over", at.transfer);
+            return Ok(());
         };
         let state = out.state.as_mut().ok_or(Error::Unexpected("resume-at"))?;
         out.queue = state.on_resume_at(at)?.into();
@@ -691,7 +745,8 @@ impl TransferActor {
 
     fn on_file_done(&mut self, peer: &DeviceId, done: &FileDone) -> Result<(), Error> {
         let Some(out) = self.outgoing.get_mut(&done.transfer).filter(|out| out.peer == *peer) else {
-            return Err(Error::Unexpected("file-done"));
+            log::info!("{peer}: file-done for transfer {}, which is over", done.transfer);
+            return Ok(());
         };
         let state = out.state.as_mut().ok_or(Error::Unexpected("file-done"))?;
         let outcome = state.on_file_done(done)?;
@@ -709,17 +764,17 @@ impl TransferActor {
 
     /// A file's digest, after its last byte; the file is checked now if its bytes all arrived, else when they do.
     async fn on_file_hash(&mut self, peer: &DeviceId, hash: FileHash) -> Result<(), Error> {
-        let unexpected = Error::Unexpected("file-hash");
         let Some(incoming) = self.incoming.get_mut(&hash.transfer).filter(|incoming| incoming.record.peer == *peer)
         else {
-            return Err(unexpected);
+            log::info!("{peer}: file-hash for transfer {}, which is over", hash.transfer);
+            return Ok(());
         };
         let record = incoming.record.file_mut(hash.file).ok_or(Error::Unexpected("file-hash"))?;
         if record.done.is_some() || record.sha256 == hash.sha256 {
             return Ok(());
         }
         if !record.sha256.is_empty() {
-            return Err(unexpected);
+            return Err(Error::Unexpected("file-hash"));
         }
         record.sha256 = hash.sha256;
         let digest = incoming.unverified.remove(&hash.file);
@@ -867,13 +922,27 @@ impl TransferActor {
     ) {
         let key = (peer.clone(), kind);
         if let Some(gop) = header.gop {
-            match self.mirrors.get(&key).filter(|parts| !parts.is_closed()) {
-                Some(parts) => parts.add(gop, recv),
-                None => recv.stop(0),
+            if let Some(parts) = self.mirrors.get(&key).filter(|parts| !parts.is_closed()) {
+                parts.add(gop, recv);
+            } else {
+                // The GOP stream may finish reading its header microseconds before the `main` (`gop: None`)
+                // stream; hold the newest one briefly so the `main` stream adopts it instead of killing GOP 1.
+                if let Some((held, mut older)) = self.pending_gop.remove(&key) {
+                    if held > gop {
+                        recv.stop(0);
+                        self.pending_gop.insert(key, (held, older));
+                        return;
+                    }
+                    older.stop(0);
+                }
+                self.pending_gop.insert(key, (gop, recv));
             }
             return;
         }
         let (receiver, parts) = crate::mirror::MirrorReceiver::new(recv, header);
+        if let Some((gop, pending)) = self.pending_gop.remove(&key) {
+            parts.add(gop, pending);
+        }
         self.mirrors.insert(key, parts);
         let (from, stream) = (peer.clone(), crate::mirror::MirrorStream::new(receiver));
         self.emit(match kind {
@@ -930,6 +999,7 @@ impl TransferActor {
                 return;
             }
         };
+        incoming.resume_by = None;
         let Some(record) = incoming.record.files.iter().find(|file| file.id == header.file) else { return };
         let part = record.part.clone();
         *next_seq += 1;
@@ -1082,12 +1152,14 @@ impl TransferActor {
     }
 
     fn next_deadline(&self) -> Option<Instant> {
-        let incoming = self.incoming.values().filter_map(|incoming| incoming.deadline);
+        let incoming = self.incoming.values().flat_map(|incoming| [incoming.deadline, incoming.resume_by]).flatten();
         let outgoing = self.outgoing.values().filter_map(|out| out.deadline);
-        incoming.chain(outgoing).chain(self.clips.next_deadline()).min()
+        let away = self.away.values().copied();
+        incoming.chain(outgoing).chain(away).chain(self.next_expiry()).chain(self.clips.next_deadline()).min()
     }
 
-    /// Unanswered offers: the receiver declines them, the sender gives up.
+    /// Unanswered offers: the receiver declines them, the sender gives up. Accepted transfers whose sender did not
+    /// resume them end on both sides, and those no session came back for expire.
     async fn deadlines(&mut self) {
         self.clip_deadlines();
         let now = Instant::now();
@@ -1103,23 +1175,59 @@ impl TransferActor {
             self.send_to(&peer, Message::OfferReply(declined(id))).await;
             self.finish_incoming(id, Status::Declined);
         }
+        let abandoned: Vec<(TransferId, DeviceId)> = self
+            .incoming
+            .iter()
+            .filter(|(_, incoming)| due(incoming.resume_by))
+            .map(|(id, incoming)| (*id, incoming.record.peer.clone()))
+            .collect();
+        for (id, peer) in abandoned {
+            log::info!("{peer}: did not resume transfer {id}");
+            self.send_to(&peer, Message::Cancel(TransferRef { transfer: id })).await;
+            self.finish_incoming(id, Status::Failed);
+        }
         let unanswered: Vec<TransferId> =
             self.outgoing.iter().filter(|(_, out)| due(out.deadline)).map(|(id, _)| *id).collect();
         for id in unanswered {
             self.finish_outgoing(id, Status::Failed);
         }
+        let given_up: Vec<DeviceId> =
+            self.away.iter().filter(|(_, until)| **until <= now).map(|(peer, _)| peer.clone()).collect();
+        for peer in given_up {
+            log::info!("{peer}: not back for its transfer; no longer waiting for it");
+            self.away.remove(&peer);
+            self.update_busy(&peer);
+        }
+        self.expire();
     }
 
-    /// Drops transfers older than [`KEEP`].
+    /// When the next transfer without a session is older than [`KEEP`].
+    fn next_expiry(&self) -> Option<Instant> {
+        let out = self.outgoing.values().filter(|out| !self.sessions.contains_key(&out.peer));
+        let incoming = self.incoming.values().filter(|incoming| !self.sessions.contains_key(&incoming.record.peer));
+        let left = incoming.map(|incoming| Instant::now() + kept_for(&incoming.record));
+        out.map(|out| out.created + KEEP).chain(left).min()
+    }
+
+    /// Drops transfers older than [`KEEP`] whose peer has no session.
     fn expire(&mut self) {
-        let old_out: Vec<TransferId> =
-            self.outgoing.iter().filter(|(_, out)| out.created.elapsed() > KEEP).map(|(id, _)| *id).collect();
+        let old_out: Vec<TransferId> = self
+            .outgoing
+            .iter()
+            .filter(|(_, out)| !self.sessions.contains_key(&out.peer) && out.created.elapsed() >= KEEP)
+            .map(|(id, _)| *id)
+            .collect();
         for id in old_out {
             self.finish_outgoing(id, Status::Failed);
         }
-        let cutoff = inbox::now().saturating_sub(KEEP.as_secs());
-        let old_in: Vec<TransferId> =
-            self.incoming.iter().filter(|(_, incoming)| incoming.record.created < cutoff).map(|(id, _)| *id).collect();
+        let old_in: Vec<TransferId> = self
+            .incoming
+            .iter()
+            .filter(|(_, incoming)| {
+                !self.sessions.contains_key(&incoming.record.peer) && kept_for(&incoming.record).is_zero()
+            })
+            .map(|(id, _)| *id)
+            .collect();
         for id in old_in {
             self.finish_incoming(id, Status::Failed);
         }
@@ -1172,8 +1280,9 @@ impl TransferActor {
     }
 
     fn update_busy(&mut self, peer: &DeviceId) {
-        let busy = self.outgoing.values().any(|out| out.peer == *peer)
+        let open = self.outgoing.values().any(|out| out.peer == *peer)
             || self.incoming.values().any(|incoming| incoming.record.peer == *peer);
+        let busy = open && (self.sessions.contains_key(peer) || self.away.contains_key(peer));
         let changed = if busy { self.busy.insert(peer.clone()) } else { self.busy.remove(peer) };
         if changed {
             self.emit(TransferEvent::Busy { peer: peer.clone(), busy });
@@ -1401,6 +1510,11 @@ fn frame_len(message: &Message) -> usize {
     Envelope::new(0, message.clone()).to_cbor().len()
 }
 
+/// How much longer an incoming transfer is kept; at most [`KEEP`], also when the clock was set back since.
+fn kept_for(record: &Record) -> Duration {
+    Duration::from_secs(record.created.saturating_add(KEEP.as_secs()).saturating_sub(inbox::now())).min(KEEP)
+}
+
 fn declined(id: TransferId) -> OfferReply {
     OfferReply { transfer: id, accepted: false, reason: Some(RefuseReason::Declined) }
 }
@@ -1422,6 +1536,183 @@ async fn sleep_until(deadline: Option<Instant>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[expect(clippy::expect_used, reason = "a failed step fails the test")]
+    fn actor(dir: &std::path::Path) -> (TransferActor, mpsc::UnboundedReceiver<TransferEvent>) {
+        std::fs::create_dir_all(dir).expect("dir");
+        let (_handle, actor, events) = transfers(Inbox::new(dir.to_owned(), dir).expect("inbox"));
+        (actor, events)
+    }
+
+    #[expect(clippy::expect_used, reason = "a failed step fails the test")]
+    fn device() -> DeviceId {
+        crate::identity::Identity::generate().expect("key").device_id()
+    }
+
+    fn offer(id: TransferId, files: u64) -> Offer {
+        let file = |id| FileMeta { id, name: format!("f{id}"), size: 3, mime: String::new(), sha256: Vec::new() };
+        Offer { transfer: id, files: (0..files).map(file).collect() }
+    }
+
+    /// An outgoing transfer of `files` files, which `peer` has accepted.
+    fn sending(peer: &DeviceId, id: TransferId, files: u64) -> Out {
+        let offer = offer(id, files);
+        let mut state = Outgoing::new(&offer);
+        assert_eq!(state.on_reply(&OfferReply { transfer: id, accepted: true, reason: None }), Ok(None));
+        Out {
+            peer: peer.clone(),
+            sources: HashMap::new(),
+            offer: Some(offer),
+            state: Some(state),
+            deadline: None,
+            created: Instant::now(),
+            queue: VecDeque::new(),
+            running: HashMap::new(),
+            sent: HashMap::new(),
+            last_progress: None,
+            late_hash: false,
+        }
+    }
+
+    /// An incoming transfer of `files` files from `peer`, which this side has accepted.
+    fn receiving(peer: &DeviceId, id: TransferId, files: u64) -> In {
+        let mut state = Incoming::new(&offer(id, files));
+        state.accept();
+        In {
+            state,
+            record: Record { transfer: id.to_hex(), peer: peer.clone(), created: inbox::now(), files: Vec::new() },
+            deadline: None,
+            resume_by: None,
+            running: HashMap::new(),
+            received: HashMap::new(),
+            last_progress: None,
+            unverified: HashMap::new(),
+        }
+    }
+
+    /// A session with `peer` whose actor is gone, so nothing sent on it arrives.
+    #[expect(clippy::expect_used, reason = "a failed step fails the test")]
+    async fn mute_session(peer: &DeviceId) -> SessionHandle {
+        use crate::session::{HeartbeatMode, Route, session};
+
+        let key = || crate::identity::Identity::generate().expect("key");
+        let (connection, _far) = crate::transport::connected(&key(), &key()).await.expect("connected");
+        let connection = crate::wire::Connection::from(connection);
+        let control = crate::control::Control::open(&connection, None).await.expect("control");
+        let route = Route {
+            peer: peer.clone(),
+            events: mpsc::channel(1).0,
+            transfers: TransferHandle(mpsc::channel(1).0),
+            heartbeat: HeartbeatMode::TransportOnly,
+            path: None,
+        };
+        session(connection, control, link_proto::session::Role::Phone, route).0
+    }
+
+    /// A sender resumes what it still has when its session starts; an accepted transfer it stays silent about ends.
+    #[tokio::test]
+    async fn an_accepted_transfer_its_sender_does_not_resume_ends() {
+        let dir = std::env::temp_dir().join(format!("link-transfer-unresumed-{}", std::process::id()));
+        let (mut actor, mut events) = actor(&dir);
+        let (peer, resumed, lost) = (device(), TransferId([1; 16]), TransferId([2; 16]));
+        for id in [resumed, lost] {
+            actor.incoming.insert(id, receiving(&peer, id, 1));
+        }
+        actor.attach(peer.clone(), mute_session(&peer).await).await;
+        let resume = Message::Resume(TransferRef { transfer: resumed });
+        assert!(actor.on_control(&peer, resume).await.is_ok());
+        assert!(actor.next_deadline().is_some_and(|at| at <= Instant::now() + RESUME_TIMEOUT));
+        tokio::time::pause();
+        tokio::time::advance(RESUME_TIMEOUT).await;
+        actor.deadlines().await;
+        assert!(actor.incoming.contains_key(&resumed), "the resumed transfer ended too");
+        assert!(!actor.incoming.contains_key(&lost), "a transfer its sender lost stayed open");
+        let mut ended = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if let TransferEvent::Finished { id, status, .. } = event {
+                ended.push((id, status));
+            }
+        }
+        assert_eq!(ended, [(lost, Status::Failed)]);
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    /// A peer that lost its session with a transfer open counts as busy for a while, then no more; the transfer waits
+    /// on, counts again in the next session, and expires on its own when none comes.
+    #[tokio::test]
+    async fn a_transfer_without_a_session_stops_counting_as_busy_and_expires() {
+        let dir = std::env::temp_dir().join(format!("link-transfer-away-{}", std::process::id()));
+        let (mut actor, mut events) = actor(&dir);
+        let (peer, id) = (device(), TransferId([1; 16]));
+        let mut busy_or_ended = || {
+            let mut out = Vec::new();
+            while let Ok(event) = events.try_recv() {
+                match event {
+                    TransferEvent::Busy { busy, .. } => out.push(if busy { "busy" } else { "idle" }),
+                    TransferEvent::Finished { status, .. } => out.push(status.as_str()),
+                    _ => {}
+                }
+            }
+            out
+        };
+        let (first, second) = (mute_session(&peer).await, mute_session(&peer).await);
+        tokio::time::pause();
+        actor.outgoing.insert(id, sending(&peer, id, 1));
+        for session in [first, second] {
+            let stable_id = session.stable_id();
+            actor.attach(peer.clone(), session).await;
+            assert_eq!(busy_or_ended(), ["busy"], "in a session");
+            actor.detach(&peer, stable_id);
+            assert!(busy_or_ended().is_empty(), "not redialled after losing the session");
+            assert_eq!(actor.next_deadline(), Some(Instant::now() + REDIAL_FOR));
+            tokio::time::advance(REDIAL_FOR).await;
+            actor.deadlines().await;
+            assert_eq!(busy_or_ended(), ["idle"], "after {REDIAL_FOR:?} without a session");
+        }
+        assert!(actor.outgoing.contains_key(&id), "a transfer the next session could resume is gone");
+        let expiry = actor.next_deadline();
+        assert!(expiry.is_some_and(|at| at > Instant::now()), "{expiry:?}");
+        tokio::time::advance(KEEP).await;
+        actor.deadlines().await;
+        assert_eq!(busy_or_ended(), ["failed"], "after {KEEP:?}");
+        assert_eq!(actor.next_deadline(), None);
+        let mut old = receiving(&peer, id, 1);
+        old.record.created -= KEEP.as_secs();
+        actor.incoming.insert(id, old);
+        assert!(actor.next_deadline().is_some_and(|at| at <= Instant::now()));
+        actor.deadlines().await;
+        assert!(actor.incoming.is_empty(), "an incoming transfer outlived {KEEP:?}");
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    /// What the peer sent about a transfer before it learnt that this side ended it is dropped, since an error closes
+    /// the session and everything else on it; a message a running transfer does not allow still is one.
+    #[tokio::test]
+    async fn messages_about_an_ended_transfer_are_dropped() {
+        let dir = std::env::temp_dir().join(format!("link-transfer-late-{}", std::process::id()));
+        let (mut actor, _events) = actor(&dir);
+        let (peer, other, id) = (device(), device(), TransferId([1; 16]));
+        let done = |file| Message::FileDone(FileDone { transfer: id, file, ok: true });
+        let late = [
+            done(0),
+            Message::OfferReply(OfferReply { transfer: id, accepted: true, reason: None }),
+            Message::OfferReply(declined(id)),
+            Message::ResumeAt(ResumeAt { transfer: id, offsets: Vec::new() }),
+            Message::FileHash(FileHash { transfer: id, file: 0, sha256: vec![0; 32] }),
+        ];
+        actor.outgoing.insert(id, sending(&peer, id, 2));
+        for message in late.clone() {
+            let kind = message.kind();
+            assert!(actor.on_control(&other, message).await.is_ok(), "{kind} about another device's transfer");
+        }
+        assert!(actor.on_control(&peer, done(7)).await.is_err(), "a result for a file the transfer lacks");
+        assert!(actor.cancel(id, true).await);
+        for message in late {
+            let kind = message.kind();
+            assert!(actor.on_control(&peer, message).await.is_ok(), "{kind} after the cancel");
+        }
+        drop(std::fs::remove_dir_all(&dir));
+    }
 
     /// A file send that ends with the connection keeps the accepted transfer for the reconnect's resume; any other
     /// failure ends the transfer as failed, so it never stays accepted with an unfinished file on a live session.

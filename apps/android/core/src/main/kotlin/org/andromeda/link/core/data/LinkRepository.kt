@@ -127,6 +127,8 @@ class LinkRepository(
     /** Lives as long as the process: it reads the core's events for every screen and service. */
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val clientLock = Mutex()
+
+    @Volatile
     private var client: LinkClient? = null
     private val presenceLock = Mutex()
     private var present = false
@@ -140,7 +142,7 @@ class LinkRepository(
     private val _incoming = MutableSharedFlow<IncomingShare>(extraBufferCapacity = INCOMING_BUFFER)
     private val _transfers = MutableSharedFlow<TransferEvent>(extraBufferCapacity = INCOMING_BUFFER)
     private val downloads = Downloads(context)
-    private val _activeTransfers = MutableStateFlow<Set<String>>(emptySet())
+    private val running = ActiveTransfers()
     private val activityStore = ActivityStore(context.filesDir.resolve("activity.json"))
 
     /** One writer at a time, in update order. */
@@ -310,7 +312,7 @@ class LinkRepository(
     ): Result<Long> = call { it.pullClip(desktopId, clipId.toULong(), mime, fd).toLong() }
 
     /** Transfers sent or accepted here that have not finished. */
-    val activeTransfers: StateFlow<Set<String>> = _activeTransfers.asStateFlow()
+    val activeTransfers: StateFlow<Set<String>> = running.ids
 
     /** The latest 30 transfers observed during this app process, newest first. */
     val transferActivity: StateFlow<List<TransferRecord>> = _transferActivity.asStateFlow()
@@ -465,6 +467,12 @@ class LinkRepository(
         desktopId: String,
         input: RemoteInput,
     ): Result<Unit> = call { it.sendInput(desktopId, input.toFfi()) }
+
+    /** Non-blocking fast path when already connected; returns false if disconnected or full. */
+    fun postInput(
+        desktopId: String,
+        input: RemoteInput,
+    ): Boolean = client?.postInput(desktopId, input.toFfi()) == true
 
     suspend fun setPresenting(
         desktopId: String,
@@ -652,7 +660,7 @@ class LinkRepository(
         }
         val files = opened.map { OutgoingFile(it.fd, it.name, it.size.toULong(), it.mime) }
         return call { it.sendFiles(desktopId, files) }.onSuccess { id ->
-            _activeTransfers.update { it + id }
+            running.started(id)
             updateTransfer(id) { existing ->
                 (existing ?: TransferRecord(id)).copy(
                     desktopName = nameOf(desktopId),
@@ -668,7 +676,7 @@ class LinkRepository(
         call { it.acceptTransfer(transferId) }
             .onSuccess { accepted ->
                 if (accepted) {
-                    _activeTransfers.update { it + transferId }
+                    running.started(transferId)
                     updateTransfer(transferId) { existing ->
                         val record = existing ?: TransferRecord(transferId)
                         if (record.status == "offered") record.copy(status = "transferring") else record
@@ -899,7 +907,7 @@ class LinkRepository(
                     uri?.let { SavedFile(file.name, it.toString()) }
                 }
             }
-        _activeTransfers.update { it - event.transferId }
+        running.ended(event.transferId)
         val status = if (saved.any { it == null }) "failed" else event.status
         emitTransfer(
             TransferEvent.Finished(event.transferId, nameOf(event.desktopId), event.incoming, status, saved.filterNotNull()),

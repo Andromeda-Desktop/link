@@ -2,16 +2,17 @@
 //! phone look for it in the first place.
 
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{SocketAddr, SocketAddrV6};
 use std::time::Duration;
 
-use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
+use mdns_sd::{ScopedIp, ServiceDaemon, ServiceEvent, ServiceInfo};
 use ring::rand::{SecureRandom, SystemRandom};
 use zbus::{ObjectPath, OwnedVariant, Variant};
 
 use crate::endpoint::{self, Endpoint, SERVICE_TYPE};
 use crate::error::{Error, Result};
 
+const ADDRESS_LIMIT_MS: u64 = 5000;
 const BLE_SERVICE: &str = "fe2c";
 const BLE_PATH: &str = "/org/andromeda/QuickShare/advertisement";
 /// Android's "a Quick Share receiver is nearby" marker; the random tail makes each advertisement distinct.
@@ -55,24 +56,20 @@ pub struct Found {
 /// Receivers seen within `window`, or only until one named `want` resolves with an IPv4 address.
 pub async fn browse(window: Duration, want: Option<&str>) -> Result<Vec<Found>> {
     let daemon = ServiceDaemon::new().map_err(mdns_error)?;
-    let events = daemon.browse(SERVICE_TYPE).map_err(mdns_error)?;
+    let browser = Browser::start(&daemon)?;
     let deadline = tokio::time::Instant::now() + window;
     let mut found: Vec<Found> = Vec::new();
-    while let Ok(Ok(event)) = tokio::time::timeout_at(deadline, events.recv_async()).await {
-        let ServiceEvent::ServiceResolved(service) = event else { continue };
-        let Some(info) = service.get_property_val_str("n").and_then(decode_txt) else { continue };
-        let Ok(peer) = endpoint::parse_info(&info) else { continue };
-        let port = service.get_port();
-        let addresses: Vec<SocketAddr> =
-            service.get_addresses().iter().map(|ip| SocketAddr::new(ip.to_ip_addr(), port)).collect();
-        let done = want == Some(peer.name.as_str()) && addresses.iter().any(SocketAddr::is_ipv4);
+    while let Ok(Some(nearby)) = tokio::time::timeout_at(deadline, browser.next()).await {
+        let Nearby::Found { name, addresses, .. } = nearby else { continue };
+        let done = want == Some(name.as_str()) && addresses.iter().any(SocketAddr::is_ipv4);
         // A service resolves again as more of its addresses arrive; keep the latest.
-        found.retain(|known| known.name != peer.name);
-        found.push(Found { name: peer.name, addresses });
+        found.retain(|known| known.name != name);
+        found.push(Found { name, addresses });
         if done {
             break;
         }
     }
+    drop(browser);
     drop(daemon.shutdown());
     Ok(found)
 }
@@ -108,8 +105,11 @@ impl Browser {
                     let Some(info) = service.get_property_val_str("n").and_then(decode_txt) else { continue };
                     let Ok(peer) = endpoint::parse_info(&info) else { continue };
                     let port = service.get_port();
-                    let addresses =
-                        service.get_addresses().iter().map(|ip| SocketAddr::new(ip.to_ip_addr(), port)).collect();
+                    let addresses: Vec<SocketAddr> =
+                        service.get_addresses().iter().map(|ip| socket_addr(ip, port)).collect();
+                    if !addresses.iter().any(SocketAddr::is_ipv4) {
+                        self.ask_addresses(service.get_hostname());
+                    }
                     let id = instance(service.get_fullname());
                     return Some(Nearby::Found { id, name: peer.name, addresses });
                 }
@@ -118,11 +118,31 @@ impl Browser {
             }
         }
     }
+
+    /// An answer over IPv6 carries no IPv4 address, and mdns-sd asks no more once a service has any address. The answer
+    /// to this comes as another `ServiceResolved`.
+    fn ask_addresses(&self, host: &str) {
+        match self.daemon.resolve_hostname(host, Some(ADDRESS_LIMIT_MS)) {
+            // The search runs only while its receiver lives.
+            Ok(answers) => drop(tokio::spawn(async move { while answers.recv_async().await.is_ok() {} })),
+            Err(error) => log::warn!("mdns addresses of {host}: {error}"),
+        }
+    }
 }
 
 impl Drop for Browser {
     fn drop(&mut self) {
         drop(self.daemon.stop_browse(SERVICE_TYPE));
+    }
+}
+
+/// A link-local address reaches its device only through the interface it was heard on.
+fn socket_addr(ip: &ScopedIp, port: u16) -> SocketAddr {
+    match ip {
+        ScopedIp::V6(v6) if v6.addr().is_unicast_link_local() => {
+            SocketAddrV6::new(*v6.addr(), port, 0, v6.scope_id().index).into()
+        }
+        _ => SocketAddr::new(ip.to_ip_addr(), port),
     }
 }
 

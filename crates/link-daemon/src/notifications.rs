@@ -51,6 +51,11 @@ impl Mirror {
         Some(alert)
     }
 
+    /// Every notification on show, a device's oldest first.
+    pub fn live(&self) -> Vec<(DeviceId, NotificationPosted)> {
+        self.live.iter().flat_map(|(id, live)| live.iter().map(move |shown| (id.clone(), shown.clone()))).collect()
+    }
+
     /// Device id to its number on show, sorted.
     pub fn counts(&self) -> Vec<(String, u32)> {
         let mut counts: Vec<_> = self
@@ -164,6 +169,9 @@ mod tests {
         assert_eq!(mirror.trim(&device), vec!["0".to_owned()]);
         assert_eq!(mirror.post(&device, &posted("resynced", true)), Some(false));
         assert_eq!(mirror.trim(&device), vec!["1".to_owned()]);
+        let live: Vec<String> = mirror.live().into_iter().map(|(_, shown)| shown.id).collect();
+        assert_eq!((live.first().map(String::as_str), live.len()), (Some("2"), MAX_SNAPSHOT));
+        assert_eq!(live.last().map(String::as_str), Some("resynced"));
         assert_eq!(Mirror::load(dir.clone()).live[&device].len(), MAX_SNAPSHOT);
         fs::remove_dir_all(dir)?;
         Ok(())

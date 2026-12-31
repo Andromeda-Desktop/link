@@ -1,0 +1,40 @@
+# A comment of `/assign` on an issue gives it to the commenter when nobody has it; `/unassign` gives it back.
+name: Take an issue
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+jobs:
+  assign:
+    if: >-
+      !github.event.issue.pull_request && github.event.issue.state == 'open' &&
+      (github.event.comment.body == '/assign' || github.event.comment.body == '/unassign')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    concurrency:
+      group: take-issue-${{ github.event.issue.number }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ISSUE: repos/${{ github.repository }}/issues/${{ github.event.issue.number }}
+      COMMENT: repos/${{ github.repository }}/issues/comments/${{ github.event.comment.id }}
+      WHO: ${{ github.event.comment.user.login }}
+      SAID: ${{ github.event.comment.body }}
+    steps:
+      - name: Assign or unassign
+        run: |
+          if [ "$SAID" = /unassign ]; then
+            gh api -X DELETE "$ISSUE/assignees" -f "assignees[]=$WHO" --silent
+          else
+            owner=$(gh api "$ISSUE" --jq '[.assignees[].login] | join(", ")')
+            if [ -n "$owner" ]; then
+              gh api -X POST "$ISSUE/comments" -f "body=$owner already has this issue. Ask here if you want to help with it." --silent
+              exit 0
+            fi
+            gh api -X POST "$ISSUE/assignees" -f "assignees[]=$WHO" --jq '.assignees[].login' | grep -qix -- "$WHO"
+          fi
+          gh api -X POST "$COMMENT/reactions" -f content=+1 --silent

@@ -40,6 +40,11 @@ impl ClipState {
         offer
     }
 
+    /// Forgets what this side offered, so every pull is refused until the next offer.
+    pub fn withdraw(&mut self) {
+        self.sent = None;
+    }
+
     /// Whether and from what the peer's pull is answered.
     pub fn on_pull(&self, pull: &ClipPull) -> Result<Serve, ClipRefused> {
         let offer = self.sent.as_ref().filter(|offer| offer.id == pull.id).ok_or(ClipRefused::Stale)?;
@@ -148,6 +153,9 @@ mod tests {
         assert_eq!(state.on_pull(&pull(second.id, "image/jpeg")), Err(ClipRefused::NoSuchType));
         assert_eq!(state.on_pull(&pull(second.id, "text/plain")), Ok(Serve::Text("hello".to_owned())));
         assert_eq!(state.on_pull(&pull(second.id, "image/png")), Ok(Serve::Stream { size: 5 }));
+        state.withdraw();
+        assert_eq!(state.on_pull(&pull(second.id, "text/plain")), Err(ClipRefused::Stale));
+        assert_eq!(state.on_pull(&pull(second.id, "image/png")), Err(ClipRefused::Stale));
     }
 
     #[test]

@@ -1,6 +1,7 @@
 package org.andromeda.link.calls
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -14,6 +15,8 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.andromeda.link.LinkApplication
 import org.andromeda.link.core.data.LinkRepository
 import org.andromeda.link.core.domain.CallAction
@@ -25,7 +28,8 @@ import org.andromeda.link.notifications.AppCall
 /**
  * The phone's calls for desktops: each state change from [CallStateReceiver], with the number when Android gives it
  * (`READ_CALL_LOG`) and the contact's name when the app may read contacts. A call without a number (Messenger) takes
- * the caller and app from its call notification. Desktops mute the ringer or decline.
+ * the caller and app from its call notification. A desktop forgets the call with its session, so the state goes out
+ * again on each connect. Desktops mute the ringer or decline.
  */
 class Calls(
     private val context: Context,
@@ -38,8 +42,14 @@ class Calls(
     private var number: String? = null
     private var muted = false
 
+    /** Reports go out in the order they were made: an old state that arrived last would stay on the desktop. */
+    private val reports = Mutex()
+
     fun start() {
+        state = phoneState()
         scope.launch { repository.callActions.collect(::act) }
+        // The call may have ended while no session was open. Desktops that know the state already change nothing.
+        scope.launch { repository.connections.collect { report() } }
     }
 
     fun changed(
@@ -67,8 +77,19 @@ class Calls(
         val appName = app?.app?.truncateUtf8(CallLimits.NAME)
         val next = state
         scope.launch {
-            repository.reportCall(next, shownNumber, name, appName).onFailure { Log.w(TAG, "reporting a call: ${it.message}") }
+            reports.withLock {
+                repository.reportCall(next, shownNumber, name, appName).onFailure { Log.w(TAG, "reporting a call: ${it.message}") }
+            }
         }
+    }
+
+    /** The state as the app starts, which may be during a call; [CallStateReceiver] brings only changes. */
+    @SuppressLint("MissingPermission") // granted() checks it; lint knows only checkSelfPermission itself
+    @Suppress("DEPRECATION")
+    private fun phoneState(): CallState {
+        if (!granted(Manifest.permission.READ_PHONE_STATE)) return CallState.Idle
+        return runCatching { callState(context.getSystemService(TelephonyManager::class.java).callState) }
+            .getOrDefault(CallState.Idle)
     }
 
     private fun act(action: CallAction) {
@@ -109,6 +130,14 @@ class Calls(
         const val TAG = "Calls"
     }
 }
+
+/** [state] is one of [TelephonyManager]'s `CALL_STATE_` values. */
+internal fun callState(state: Int): CallState =
+    when (state) {
+        TelephonyManager.CALL_STATE_RINGING -> CallState.Ringing
+        TelephonyManager.CALL_STATE_OFFHOOK -> CallState.Active
+        else -> CallState.Idle
+    }
 
 /**
  * Android's call-state broadcast, which reaches a manifest receiver of an app holding `READ_PHONE_STATE`; it carries

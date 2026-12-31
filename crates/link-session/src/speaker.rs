@@ -83,7 +83,7 @@ impl Sink {
         let pipeline = gst::parse::launch(&format!(
             "appsrc name=src is-live=true do-timestamp=true format=time block=false max-bytes=96000 leaky-type=downstream \
              caps=audio/x-raw,format=S16LE,layout=interleaved,rate={RATE},channels={CHANNELS} \
-             ! opusenc name=enc bitrate=128000 frame-size=10 ! appsink name=sink sync=false"
+             ! opusenc name=enc bitrate=128000 frame-size=10 audio-type=restricted-lowdelay inband-fec=true packet-loss-percentage=5 ! appsink name=sink sync=false"
         ))?
         .downcast::<gst::Pipeline>()
         .map_err(|_| anyhow::anyhow!("not a pipeline"))?;

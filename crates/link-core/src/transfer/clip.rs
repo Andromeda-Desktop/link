@@ -87,6 +87,8 @@ fn replaces(
 #[derive(Default)]
 pub(super) struct Clips {
     peers: HashMap<DeviceId, ClipState>,
+    /// The (`at`, origin) of the copy each peer's latest offer described: a pull never gets a newer one.
+    offered: HashMap<DeviceId, (u64, u64)>,
     /// Each connected peer's features, and when it connected.
     connected: HashMap<DeviceId, (ClipPeer, Instant)>,
     clock: ClipClock,
@@ -119,6 +121,26 @@ struct Pull {
 impl Clips {
     pub(super) fn next_deadline(&self) -> Option<Instant> {
         self.pulls.iter().filter(|pull| pull.sink.is_some()).map(|pull| pull.deadline).min()
+    }
+
+    /// `peer`'s clipboard switch went off: it pulls nothing until a new offer.
+    pub(super) fn withdraw(&mut self, peer: &DeviceId) {
+        if let Some(state) = self.peers.get_mut(peer) {
+            state.withdraw();
+        }
+    }
+
+    /// What answers `peer`'s pull.
+    fn pulled(&self, peer: &DeviceId, pull: &ClipPull) -> Result<Content, ClipRefused> {
+        let state = self.peers.get(peer).ok_or(ClipRefused::Stale)?;
+        match state.on_pull(pull)? {
+            Serve::Text(text) => Ok(Content::Text(text.into())),
+            Serve::Stream { .. } => {
+                let local =
+                    self.local.as_ref().filter(|local| self.offered.get(peer) == Some(&(local.at, local.origin)));
+                local.ok_or(ClipRefused::Stale)?.content(&pull.mime).ok_or(ClipRefused::NoSuchType)
+            }
+        }
     }
 }
 
@@ -242,6 +264,7 @@ impl TransferActor {
         let items = self.clips.connected.get(peer).is_some_and(|(clip, _)| clip.items);
         let Some(local) = &self.clips.local else { return };
         let offer = self.clips.peers.entry(peer.clone()).or_default().offer(local.offer(items));
+        self.clips.offered.insert(peer.clone(), (local.at, local.origin));
         log::info!("{peer}: clip {:016x} offered ({} bytes)", local.origin, offer.size);
         self.send_to(peer, Message::ClipOffer(offer)).await;
     }
@@ -289,16 +312,11 @@ impl TransferActor {
     /// Answers a pull on a new stream; a stale one gets a stream that is reset at once.
     pub(super) fn on_clip_pull(&mut self, peer: &DeviceId, pull: &ClipPull) {
         let Some(session) = self.sessions.get(peer).filter(|session| session.is_live()).cloned() else { return };
-        let served =
-            self.clips.peers.get(peer).map_or(Err(link_proto::clip::ClipRefused::Stale), |state| state.on_pull(pull));
-        let content = match served {
-            Ok(Serve::Text(text)) => Some(Content::Text(text.into())),
-            Ok(Serve::Stream { .. }) => self.clips.local.as_ref().and_then(|local| local.content(&pull.mime)),
-            Err(refused) => {
-                log::info!("{peer}: clipboard pull refused: {refused}");
-                None
-            }
-        };
+        let content = self
+            .clips
+            .pulled(peer, pull)
+            .inspect_err(|refused| log::info!("{peer}: clipboard pull refused: {refused}"))
+            .ok();
         let (peer, header) = (peer.clone(), pull.clone());
         self.tasks.spawn(async move {
             let result = serve(&session, header, content).await;
@@ -468,6 +486,36 @@ async fn copy(mut recv: RecvStream, sink: File, mut budget: Budget) -> Result<u6
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[expect(clippy::expect_used, reason = "a failed step fails the test")]
+    fn copy_of(html: &str) -> Local {
+        let types = vec![("text/html".to_owned(), ClipBytes::Text(html.to_owned()))];
+        LocalClip { types, copied: None }.local().expect("a clip")
+    }
+
+    /// Offers `clips`' copy to `peer`, as `send_clip` does, and returns the pull the peer answers it with.
+    fn offered(clips: &mut Clips, peer: &DeviceId) -> ClipPull {
+        let local = clips.local.as_ref().map(|local| (local.offer(true), (local.at, local.origin)));
+        let (offer, stamp) = local.unwrap_or_default();
+        clips.offered.insert(peer.clone(), stamp);
+        ClipPull { id: clips.peers.entry(peer.clone()).or_default().offer(offer).id, mime: "text/html".to_owned() }
+    }
+
+    #[expect(clippy::expect_used, reason = "a failed step fails the test")]
+    #[test]
+    fn a_pull_gets_the_copy_it_was_offered_and_none_once_the_switch_is_off() {
+        let peer = crate::identity::Identity::generate().expect("key").device_id();
+        let mut clips = Clips { local: Some(copy_of("<b>one</b>")), ..Clips::default() };
+        let pull = offered(&mut clips, &peer);
+        let text = |served: Result<Content, ClipRefused>| served.map(|content| content.text());
+        assert_eq!(text(clips.pulled(&peer, &pull)), Ok(Some("<b>one</b>".to_owned())));
+        clips.local = Some(copy_of("<b>two</b>"));
+        assert_eq!(text(clips.pulled(&peer, &pull)), Err(ClipRefused::Stale), "a copy the peer was not offered");
+        let pull = offered(&mut clips, &peer);
+        assert_eq!(text(clips.pulled(&peer, &pull)), Ok(Some("<b>two</b>".to_owned())));
+        clips.withdraw(&peer);
+        assert_eq!(text(clips.pulled(&peer, &pull)), Err(ClipRefused::Stale), "the switch is off");
+    }
 
     /// A copy's (`at`, origin).
     type Stamp = (u64, u64);

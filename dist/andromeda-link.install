@@ -1,6 +1,8 @@
 # Phones reach the daemon only through the firewall; open whichever of ufw and firewalld runs.
 post_install() {
-  systemctl start andromeda-link-camera.service 2> /dev/null || true
+  systemctl start andromeda-link-camera.service andromeda-link-touchpad.socket 2> /dev/null || true
+  # An older version gave /dev/uinput to the user at the screen, by a rule that is gone.
+  udevadm control --reload 2> /dev/null && setfacl -b /dev/uinput 2> /dev/null || true
   if command -v ufw > /dev/null && ufw status 2> /dev/null | grep -q '^Status: active'; then
     if ufw allow 'Andromeda Link' > /dev/null 2>&1; then
       echo ':: ufw: allowed Andromeda Link (4717/udp, 4718/tcp, 5353/udp)'

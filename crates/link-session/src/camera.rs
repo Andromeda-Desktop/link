@@ -117,7 +117,11 @@ fn pipeline(
     let quote = |text: &str| text.replace(['"', '\\', ','], " ");
     let direction = direction(turns);
     let convert = if decoder.starts_with("va") {
-        format!("vapostproc name=turn add-borders=true video-direction={direction}")
+        // radeonsi's vapostproc cannot output YUY2.
+        format!(
+            "vapostproc ! video/x-raw,format=NV12 ! videoflip name=turn video-direction={direction} \
+             ! videoscale add-borders=true ! videoconvert"
+        )
     } else {
         format!("videoflip name=turn video-direction={direction} ! videoscale add-borders=true ! videoconvert")
     };

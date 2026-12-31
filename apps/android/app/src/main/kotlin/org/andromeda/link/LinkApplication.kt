@@ -23,6 +23,7 @@ import org.andromeda.link.clipboard.ClipboardWatcher
 import org.andromeda.link.clipboard.LogAccess
 import org.andromeda.link.clipboard.ScreenshotWatcher
 import org.andromeda.link.control.PhoneSpeaker
+import org.andromeda.link.control.Presenting
 import org.andromeda.link.core.data.LinkRepository
 import org.andromeda.link.core.data.MediaAccess
 import org.andromeda.link.core.data.MediaLibrary
@@ -88,6 +89,7 @@ class AppContainer(
     val ringer = Ringer(application, repository, scope)
     val screen = ScreenMirror(application, repository, scope)
     private val speaker = PhoneSpeaker(repository, scope)
+    val presenting = Presenting(repository::setPresenting)
     val mic = PhoneMic(application, repository, scope)
     val webcam = PhoneWebcam(application, repository, scope)
     private val mirrorAsk = MirrorAsk(application, repository, scope)
@@ -141,6 +143,7 @@ class AppContainer(
         )
         scope.launch { repository.incoming.collect(notifier::post) }
         scope.launch { repository.pings.collect(notifier::post) }
+        scope.launch { repository.connections.collect { desktopId -> scope.launch { presenting.connected(desktopId) } } }
         scope.launch { repository.transfers.collect(transferNotifier::post) }
         scope.launch {
             // Transfers start from the share target or a notification action, both of which may start the service.

@@ -1,8 +1,26 @@
+use std::net::IpAddr;
+
 use crate::mirror::Failure;
 
 use link_core::proto::message::{MIRROR_CODECS, MirrorRequest, SPEAKER};
 
 use super::{DeviceId, Event, Feature, Hub, Message, Parked, RemoteStream, net};
+
+/// Set to 1, a paired phone may control this desktop over an overlay network (Tailscale) too.
+const REMOTE_FROM_ANYWHERE: &str = "LINK_REMOTE_FROM_ANYWHERE";
+
+/// Why a phone at `phone` (None on Bluetooth, which is too slow) may not have the screen. An overlay network may be
+/// far away, where nobody sees the desktop being controlled, so it needs the user's `from_anywhere`.
+fn remote_refusal(phone: Option<IpAddr>, from_anywhere: bool, can_screen: bool) -> Option<&'static str> {
+    match phone {
+        None => Some("remote control needs the same Wi-Fi as the desktop"),
+        Some(ip) if net::is_overlay(ip) && !from_anywhere => {
+            Some("remote control works only on the same Wi-Fi as the desktop")
+        }
+        Some(_) if !can_screen => Some("this desktop cannot share its screen"),
+        Some(_) => None,
+    }
+}
 
 impl Hub {
     /// Asks the phone to mirror, only over IP: on Bluetooth, which video does not fit through, the request waits for
@@ -42,26 +60,17 @@ impl Hub {
         }
     }
 
-    /// Passes a phone's request for the desktop's screen to `link-session`, only over the same network: a Bluetooth
-    /// session is too slow, and an overlay network may be far away, where nobody sees the desktop being controlled.
+    /// Passes a phone's request for the desktop's screen to `link-session`, or tells the phone why not.
     pub(super) async fn remote_request(&mut self, id: DeviceId, source: Option<u32>) {
         use link_core::proto::message::CAN_SCREEN;
-        let quic = self
+        let phone = self
             .sessions
             .get(&id)
             .filter(|session| !session.on_bluetooth())
-            .map(|session| session.connection().quic().clone());
-        let refusal = match quic {
-            None => Some("remote control needs the same Wi-Fi as the desktop"),
-            Some(quic) if net::is_overlay(quic.remote_address().ip()) => {
-                Some("remote control works only on the same Wi-Fi as the desktop")
-            }
-            Some(_) if !self.capabilities().iter().any(|can| can == CAN_SCREEN) => {
-                Some("this desktop cannot share its screen")
-            }
-            Some(_) => None,
-        };
-        if let Some(reason) = refusal {
+            .map(|session| session.connection().quic().remote_address().ip());
+        let from_anywhere = std::env::var_os(REMOTE_FROM_ANYWHERE).is_some_and(|value| value == "1");
+        let can_screen = self.capabilities().iter().any(|can| can == CAN_SCREEN);
+        if let Some(reason) = remote_refusal(phone, from_anywhere, can_screen) {
             log::info!("{id}: refusing remote control: {reason}");
             return self.tell_remote_stop(&id, reason).await;
         }
@@ -120,10 +129,18 @@ impl Hub {
         Ok(theirs)
     }
 
+    /// Refused without the input grant, which may have gone while `link-session` started the capture.
     pub(super) async fn serve_remote(&mut self, id: DeviceId, stream: RemoteStream) -> Result<(), String> {
+        if !self.store.peer(&id).is_some_and(|peer| peer.grants.allows(Feature::Input)) {
+            return Err(format!("{id} may not control this desktop"));
+        }
         let socket = crate::local::adopt(stream.socket).map_err(|error| error.to_string())?;
         let session = self.sessions.get(&id).filter(|session| session.is_live()).cloned();
         let session = session.ok_or_else(|| format!("{id} is not connected"))?;
+        // Stop any previous stream for this phone before opening its replacement so old GOPs cannot race with it.
+        if self.remotes.running(&id) {
+            self.remotes.stop(&id);
+        }
         session.send(Message::RemoteStarted(stream.started)).await.map_err(|error| error.to_string())?;
         let sender = match link_core::mirror::MirrorSender::open(
             &session,
@@ -131,7 +148,7 @@ impl Hub {
             stream.width,
             stream.height,
             None,
-            false,
+            true,
         )
         .await
         {
@@ -143,15 +160,30 @@ impl Hub {
             }
         };
         log::info!("{id}: showing the screen at {}x{}", stream.width, stream.height);
-        self.remotes.serve(id, socket, sender);
+        self.remotes.serve(id, socket, sender.live());
+        self.mirrors.set_remote_awake(self.remotes.active());
         self.publish();
         Ok(())
+    }
+
+    /// Adds the sound to the phone's running remote control.
+    pub(super) fn serve_remote_sound(&mut self, id: &DeviceId, socket: crate::local::Handle) -> Result<(), String> {
+        let socket = crate::local::adopt(socket).map_err(|error| error.to_string())?;
+        if self.remotes.serve_sound(id, socket) { Ok(()) } else { Err(format!("{id} is not in remote control")) }
+    }
+
+    /// Reaped a remote control pump that ended by itself.
+    pub(super) fn remote_ended(&mut self, id: &DeviceId) {
+        log::debug!("{id}: a remote control stream ended");
+        self.mirrors.set_remote_awake(self.remotes.active());
+        self.publish();
     }
 
     /// Ends remote control from the desktop's side; `RemoteStopped` makes `link-session` stop its screen capture.
     pub(super) async fn stop_remote(&mut self, id: &DeviceId, reason: &str) {
         if self.remotes.running(id) {
             self.remotes.stop(id);
+            self.mirrors.set_remote_awake(self.remotes.active());
             self.publish();
             self.emit(Event::RemoteStopped { id: id.clone() }).await;
         }
@@ -168,24 +200,32 @@ impl Hub {
     }
 }
 
+#[cfg(test)]
+mod refusal_tests {
+    use std::net::IpAddr;
+
+    use super::remote_refusal;
+
+    #[test]
+    fn a_phone_on_an_overlay_network_gets_the_screen_only_when_the_user_allows_it() {
+        let ip = |octets: [u8; 4]| Some(IpAddr::from(octets));
+        let (lan, tailnet) = (ip([192, 168, 1, 7]), ip([100, 64, 0, 7]));
+        let tailnet_v6 = Some(IpAddr::from([0xfd7a, 0x115c, 0xa1e0, 0, 0, 0, 0, 1]));
+        for phone in [tailnet, tailnet_v6] {
+            assert!(remote_refusal(phone, false, true).is_some());
+            assert_eq!(remote_refusal(phone, true, true), None);
+            assert!(remote_refusal(phone, true, false).is_some(), "no screen to share");
+        }
+        assert_eq!(remote_refusal(lan, false, true), None);
+        assert!(remote_refusal(None, true, true).is_some(), "Bluetooth stays too slow");
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
-    use std::net::SocketAddr;
+    use link_core::proto::message::{RemoteSource, RemoteSourceKind, RemoteStarted};
 
-    use link_core::control::Control;
-    use link_core::identity::Identity;
-    use link_core::inbox::Inbox;
-    use link_core::proto::VERSION;
-    use link_core::proto::message::{Hello, RemoteSource, RemoteSourceKind, RemoteStarted};
-    use link_core::proto::session::Role;
-    use link_core::session::{HeartbeatMode, Route, session};
-    use link_core::store::{Peer, Store};
-    use link_core::tls::ServerPin;
-    use link_core::transport::{Dialer, PathServer, server_endpoint};
-    use link_core::wire::Connection;
-    use tokio::sync::mpsc;
-
-    use super::super::{Hub, RemoteStream, Transfers};
+    use super::super::testing::{Rig, events};
     use super::*;
 
     #[expect(clippy::expect_used, reason = "a failed step fails the test")]
@@ -195,103 +235,56 @@ mod tests {
         info.expect("a paired device has info").remote_control
     }
 
-    fn stopped(events: &mut mpsc::Receiver<Event>) -> Vec<DeviceId> {
-        let mut ids = Vec::new();
-        while let Ok(event) = events.try_recv() {
-            if let Event::RemoteStopped { id } = event {
-                ids.push(id);
-            }
-        }
-        ids
+    fn stopped(rig: &mut Rig) -> Vec<DeviceId> {
+        let stopped = |event| if let Event::RemoteStopped { id } = event { Some(id) } else { None };
+        events(rig).into_iter().filter_map(stopped).collect()
     }
 
     /// A desktop's `StopRemoteControl` ends the pump and emits `RemoteStopped`, which is what makes `link-session`
-    /// stop its screen capture; `DeviceInfo` shows the phone in remote control only meanwhile.
+    /// stop its screen capture; `DeviceInfo` shows the phone in remote control only meanwhile. Taking the input grant
+    /// away does the same, and without the grant no stream starts.
     #[tokio::test]
     #[expect(clippy::expect_used, reason = "a failed step fails the test")]
     async fn a_desktop_stop_ends_remote_control_with_one_remote_stopped() {
-        let dir = std::env::temp_dir().join(format!("link-hub-remote-stop-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("dir");
-        let (desktop, phone) = (Identity::generate().expect("key"), Identity::generate().expect("key"));
-        let id = phone.device_id();
-        let mut store = Store::default();
-        store.upsert(Peer::new(phone.spki(), "phone".to_owned()));
+        let mut rig = Rig::new("remote-stop");
+        let id = rig.id.clone();
+        let _phone = rig.connect().await;
 
-        let paths = crate::paths::Paths {
-            state: dir.clone(),
-            identity: dir.join("identity.pk8"),
-            sealed_identity: dir.join("identity.cred"),
-            devices: dir.join("devices.json"),
-            downloads: dir.join("downloads"),
-            art: dir.join("art"),
-            notifications: dir.join("notifications"),
-        };
-        let (transfer, transfer_actor, transfer_events) =
-            link_core::transfer::transfers(Inbox::new(dir.join("downloads"), &dir).expect("inbox"));
-        let (signals, localsend_signals) = mpsc::unbounded_channel();
-        let (_localsend_actor, localsend, _nearby) =
-            crate::localsend::LocalSend::new(&dir, dir.join("downloads"), "desktop".to_owned(), signals)
-                .expect("localsend");
-        let transfers = Transfers { handle: transfer, events: transfer_events, localsend, localsend_signals };
-        let (media, _requests) = crate::desktop_media::channel();
-        let puncher = PathServer::bind(&desktop, SocketAddr::from(([127, 0, 0, 1], 0))).expect("endpoint").puncher;
-        let (mut hub, _handle, _snapshots, mut events) =
-            Hub::new(desktop.spki().clone(), store, paths, media, transfers, puncher, None);
-
-        let server = server_endpoint(&desktop, SocketAddr::from(([127, 0, 0, 1], 0))).expect("server");
-        let phone_dialer = Dialer::new(&phone).expect("dialer");
-        let pin = ServerPin::Key(desktop.spki().fingerprint());
-        let accept = async { server.accept().await.expect("incoming").await.expect("accepted") };
-        let (dialed, accepted) = tokio::join!(phone_dialer.dial(server.local_addr().expect("address"), pin), accept);
-        let (phone_connection, desktop_connection) = (Connection::from(dialed.expect("dialed").connection), accepted);
-        let hello = |name: &str| Hello { version: VERSION, name: name.to_owned(), addresses: Vec::new() };
-        let (phone_control, desktop_control) = tokio::join!(
-            async {
-                let mut control = Control::open(&phone_connection, None).await.expect("phone control");
-                control.hello_as_client(hello("phone")).await.expect("phone hello");
-                control
-            },
-            async {
-                let desktop_connection = Connection::from(desktop_connection.clone());
-                let mut control = Control::accept(&desktop_connection, None).await.expect("desktop control");
-                control.hello_as_server(hello("desktop")).await.expect("desktop hello");
-                control
-            }
-        );
-        let (session_events, _received) = mpsc::channel(16);
-        let route = Route {
-            peer: id.clone(),
-            events: session_events,
-            transfers: hub.transfers.clone(),
-            heartbeat: HeartbeatMode::TransportOnly,
-            path: None,
-        };
-        let (handle, actor) = session(Connection::from(desktop_connection), desktop_control, Role::Desktop, route);
-        tokio::spawn(actor.run());
-        tokio::spawn(transfer_actor.run());
-        hub.sessions.insert(id.clone(), handle);
-
-        let (ours, theirs) = crate::local::pair().expect("socket pair");
         let started = RemoteStarted {
             sources: vec![RemoteSource { kind: RemoteSourceKind::Monitor, name: "DP-1".to_owned() }],
             current: 0,
         };
-        let stream = RemoteStream { socket: theirs, width: 1280, height: 720, started };
-        assert!(!remote_control(&hub, &id));
-        hub.serve_remote(id.clone(), stream).await.expect("serving remote control");
-        assert!(hub.remotes.running(&id));
-        assert!(remote_control(&hub, &id), "DeviceInfo shows the phone in remote control");
-        assert!(stopped(&mut events).is_empty());
+        let stream = || {
+            let (ours, theirs) = crate::local::pair().expect("socket pair");
+            (ours, RemoteStream { socket: theirs, width: 1280, height: 720, started: started.clone() })
+        };
+        assert!(!remote_control(&rig.hub, &id));
+        let (_refused, ungranted) = stream();
+        assert!(rig.hub.serve_remote(id.clone(), ungranted).await.is_err(), "no stream without the input grant");
+        assert!(rig.hub.set_grant(&id, "input", true).await);
+        let (ours, first) = stream();
+        rig.hub.serve_remote(id.clone(), first).await.expect("serving remote control");
+        assert!(rig.hub.remotes.running(&id));
+        assert!(remote_control(&rig.hub, &id), "DeviceInfo shows the phone in remote control");
+        assert_eq!(stopped(&mut rig), Vec::new());
 
-        hub.stop_remote(&id, "stopped on the desktop").await;
-        assert!(!hub.remotes.running(&id));
-        assert!(!remote_control(&hub, &id), "DeviceInfo no longer shows remote control");
-        assert_eq!(stopped(&mut events), vec![id.clone()], "RemoteStopped reaches link-session once");
+        rig.hub.stop_remote(&id, "stopped on the desktop").await;
+        assert!(!rig.hub.remotes.running(&id));
+        assert!(!remote_control(&rig.hub, &id), "DeviceInfo no longer shows remote control");
+        assert_eq!(stopped(&mut rig), vec![id.clone()], "RemoteStopped reaches link-session once");
 
-        hub.stop_remote(&id, "stopped again").await;
-        assert!(stopped(&mut events).is_empty(), "a stop with nothing running emits nothing");
+        rig.hub.stop_remote(&id, "stopped again").await;
+        assert!(stopped(&mut rig).is_empty(), "a stop with nothing running emits nothing");
 
-        drop((ours, phone_control, phone_connection));
-        drop(std::fs::remove_dir_all(&dir));
+        let (second, again) = stream();
+        rig.hub.serve_remote(id.clone(), again).await.expect("serving remote control again");
+        assert!(rig.hub.set_grant(&id, "input", false).await);
+        assert!(!rig.hub.remotes.running(&id), "the grant going away ends the stream");
+        assert!(!remote_control(&rig.hub, &id));
+        assert_eq!(stopped(&mut rig), vec![id.clone()], "link-session stops its capture");
+        let (_late, late) = stream();
+        assert!(rig.hub.serve_remote(id.clone(), late).await.is_err(), "a capture that was still starting is refused");
+
+        drop((ours, second));
     }
 }

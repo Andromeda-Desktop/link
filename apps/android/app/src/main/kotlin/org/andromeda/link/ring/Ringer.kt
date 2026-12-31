@@ -9,6 +9,7 @@ import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.RingtoneManager
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -30,7 +31,7 @@ import org.andromeda.link.notifications.NotificationId
 /**
  * Find my phone: rings on the alarm stream at full volume, through silent mode, until stopped here or by the desktop,
  * or for 2 minutes. Do Not Disturb lets alarms through unless the user blocked them; before Android 15 DND access also
- * lifts it for the ring. What it changed is put back.
+ * lifts it for the ring. What it changed is put back, at once when no sound plays: the desktop hears it does not ring.
  */
 class Ringer(
     private val context: Context,
@@ -77,28 +78,37 @@ class Ringer(
         }
         restoreVolume = audio.getStreamVolume(AudioManager.STREAM_ALARM)
         audio.setStreamVolume(AudioManager.STREAM_ALARM, audio.getStreamMaxVolume(AudioManager.STREAM_ALARM), 0)
-        val sound =
-            RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-        player =
-            runCatching {
-                MediaPlayer().apply {
-                    setAudioAttributes(
-                        AudioAttributes
-                            .Builder()
-                            .setUsage(AudioAttributes.USAGE_ALARM)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                            .build(),
-                    )
-                    setDataSource(context, sound)
-                    isLooping = true
-                    prepare()
-                    start()
-                }
-            }.onFailure { Log.w(TAG, "ringing: ${it.message}") }.getOrNull()
+        player = SOUNDS.firstNotNullOfOrNull { play(RingtoneManager.getDefaultUri(it)) }
+        if (player == null) {
+            restore()
+            return
+        }
         _ringing.value = true
         main.postDelayed(::stop, LIMIT_MS)
         showStop()
+    }
+
+    /** Loops [sound] on the alarm stream; null when it does not open, as when the user chose none. */
+    private fun play(sound: Uri?): MediaPlayer? {
+        val player = MediaPlayer()
+        return runCatching {
+            player.apply {
+                setAudioAttributes(
+                    AudioAttributes
+                        .Builder()
+                        .setUsage(AudioAttributes.USAGE_ALARM)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build(),
+                )
+                setDataSource(context, requireNotNull(sound) { "no default sound" })
+                isLooping = true
+                prepare()
+                start()
+            }
+        }.onFailure {
+            Log.w(TAG, "ringing: ${it.message}")
+            player.release()
+        }.getOrNull()
     }
 
     private fun end(playing: MediaPlayer) {
@@ -106,12 +116,17 @@ class Ringer(
         runCatching { playing.stop() }
         playing.release()
         player = null
+        restore()
+        _ringing.value = false
+        NotificationManagerCompat.from(context).cancel(NOTIFICATION_ID)
+    }
+
+    /** Puts back what [begin] changed. */
+    private fun restore() {
         restoreVolume?.let { audio.setStreamVolume(AudioManager.STREAM_ALARM, it, 0) }
         restoreVolume = null
         restoreFilter?.let { if (dndGranted()) notifications.setInterruptionFilter(it) }
         restoreFilter = null
-        _ringing.value = false
-        NotificationManagerCompat.from(context).cancel(NOTIFICATION_ID)
     }
 
     private fun report() {
@@ -147,6 +162,9 @@ class Ringer(
         const val TAG = "Ringer"
         val NOTIFICATION_ID = NotificationId.Ring.id
         const val LIMIT_MS = 2 * 60 * 1000L
+
+        /** The first of these that plays rings: the user can set the alarm sound to none. */
+        val SOUNDS = listOf(RingtoneManager.TYPE_ALARM, RingtoneManager.TYPE_RINGTONE)
     }
 }
 

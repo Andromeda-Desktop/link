@@ -10,7 +10,7 @@ mod upgrade;
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::os::fd::OwnedFd;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use link_proto::CloseCode;
@@ -151,7 +151,7 @@ enum Command {
     },
     Pair {
         target: PairTarget,
-        reply: oneshot::Sender<Result<Peer, Error>>,
+        reply: PairReply,
     },
     Session {
         id: DeviceId,
@@ -232,6 +232,8 @@ pub struct Client {
     commands: mpsc::Sender<Command>,
     transfers: TransferHandle,
     outbox: Outbox,
+    /// Fast read-only mirror of [`ClientActor::sessions`] so high-rate remote input bypasses the actor channel.
+    live_sessions: Arc<RwLock<HashMap<DeviceId, SessionHandle>>>,
 }
 
 pub struct ClientActor {
@@ -239,6 +241,7 @@ pub struct ClientActor {
     commands: mpsc::Receiver<Command>,
     events: mpsc::UnboundedSender<ClientEvent>,
     sessions: HashMap<DeviceId, SessionHandle>,
+    live_sessions: Arc<RwLock<HashMap<DeviceId, SessionHandle>>>,
     running: JoinSet<Ended>,
     session_events_tx: mpsc::Sender<SessionEvent>,
     session_events: mpsc::Receiver<SessionEvent>,
@@ -297,6 +300,8 @@ pub struct ClientActor {
     /// Dials off the actor, at most one per desktop: a desktop that does not answer takes seconds to give up on.
     dials: JoinSet<(DeviceId, Result<phone::Opened, Error>)>,
     dialing: HashMap<DeviceId, redial::Dial>,
+    /// Pairings off the actor, each with who waits for it.
+    pairings: JoinSet<(PairReply, Result<phone::Opened, Error>)>,
     /// The phone's group or hotspot, for one desktop at a time.
     slot: Slot,
     /// Desktops whose live session runs over the phone's hotspot.
@@ -315,6 +320,9 @@ pub struct ClientActor {
     /// Unanswered `sharing-ask`s per desktop and feature, so a repeated ask emits nothing until answered.
     sharing_asks: HashSet<(DeviceId, String)>,
 }
+
+/// Answers who asked to pair.
+type PairReply = oneshot::Sender<Result<Peer, Error>>;
 
 struct Ended {
     id: DeviceId,
@@ -342,11 +350,13 @@ pub fn client(phone: Phone, inbox: Inbox) -> (Client, ClientActor, mpsc::Unbound
     let (session_events_tx, session_events) = mpsc::channel(16);
     let (transfers, transfer_actor, transfer_events) = transfer::transfers(inbox);
     let (outbox, outbox_actor) = outbox::outbox(phone.store_path().with_file_name("outbox.json"));
+    let live_sessions = Arc::new(RwLock::new(HashMap::new()));
     let actor = ClientActor {
         phone,
         commands,
         events,
         sessions: HashMap::new(),
+        live_sessions: Arc::clone(&live_sessions),
         running: JoinSet::new(),
         session_events_tx,
         session_events,
@@ -381,6 +391,7 @@ pub fn client(phone: Phone, inbox: Inbox) -> (Client, ClientActor, mpsc::Unbound
         probe_round: 0,
         dials: JoinSet::new(),
         dialing: HashMap::new(),
+        pairings: JoinSet::new(),
         slot: Slot::Idle,
         on_hotspot: HashSet::new(),
         starting: JoinSet::new(),
@@ -392,7 +403,7 @@ pub fn client(phone: Phone, inbox: Inbox) -> (Client, ClientActor, mpsc::Unbound
         notifications: None,
         sharing_asks: HashSet::new(),
     };
-    (Client { commands: commands_tx, transfers, outbox }, actor, events_rx)
+    (Client { commands: commands_tx, transfers, outbox, live_sessions }, actor, events_rx)
 }
 
 impl ClientActor {
@@ -454,6 +465,10 @@ impl ClientActor {
                         self.dial_failed(join.id());
                     }
                 },
+                Some(joined) = self.pairings.join_next() => match joined {
+                    Ok((reply, opened)) => self.paired(reply, opened).await,
+                    Err(join) => log::warn!("pairing task: {join}"),
+                },
                 Some(Ok((id, stable_id))) = self.usb_ends.join_next() => self.usb_ended(id, stable_id).await,
                 Some(joined) = self.probes.join_next() => match joined {
                     Ok((id, reached)) => self.probed(id, reached).await,
@@ -466,10 +481,7 @@ impl ClientActor {
 
     async fn handle(&mut self, command: Command) {
         match command {
-            Command::Pair { target, reply } => {
-                let result = self.pair(target).await;
-                drop(reply.send(result));
-            }
+            Command::Pair { target, reply } => self.pair(target, reply),
             Command::Session { id, reply } => self.session_for(&id, reply),
             Command::Live { id, reply } => {
                 drop(reply.send(self.sessions.get(&id).filter(|handle| handle.is_live()).cloned()));
@@ -491,7 +503,10 @@ impl ClientActor {
                 self.slot_event(slot::Event::IdleChanged).await;
             }
             Command::Appeared { address } => self.appeared(&address),
-            Command::Forget { id, reply } => drop(reply.send(self.forget(&id))),
+            Command::Forget { id, reply } => {
+                let forgotten = self.forget(&id).await;
+                drop(reply.send(forgotten));
+            }
             Command::Desktops { reply } => drop(reply.send(self.desktops())),
             Command::SetStatus { status } => {
                 let before = self.status.map(|status| status.network);
@@ -558,16 +573,14 @@ impl ClientActor {
         }
     }
 
-    fn forget(&mut self, id: &DeviceId) -> Result<(), Error> {
+    async fn forget(&mut self, id: &DeviceId) -> Result<(), Error> {
         self.outbox.forget(id.clone());
         self.retries.remove(id);
-        self.controlled_by.remove(id);
-        self.status_to.remove(id);
         self.standby.remove(id);
-        self.relayed.remove(id);
-        self.sharing_asks.retain(|(peer, _)| peer != id);
         if let Some(handle) = self.sessions.remove(id) {
+            self.sync_remove_session(id);
             handle.close(CloseCode::Done);
+            self.session_over(id, "unpaired".to_owned()).await;
         }
         self.phone.forget(id)
     }
@@ -605,6 +618,7 @@ impl ClientActor {
             } else {
                 self.busy.remove(peer);
                 if !self.present
+                    && !self.is_busy(peer)
                     && let Some(handle) = self.sessions.get(peer)
                 {
                     handle.close(CloseCode::Done);
@@ -743,13 +757,10 @@ impl ClientActor {
         match event {
             SessionEvent::Message { from, message: Message::NotificationPull(pull) } => {
                 let Some(handle) = self.sessions.get(&from).cloned() else { return };
-                let Some(takes) = self
-                    .phone
-                    .desktops()
-                    .iter()
-                    .find(|peer| peer.id == from && peer.has(NOTIFICATION_SYNC))
-                    .map(Takes::of)
-                else {
+                let takes = self.phone.desktops().iter().find(|peer| {
+                    peer.id == from && peer.has(NOTIFICATION_SYNC) && peer.grants.allows(Feature::Notifications)
+                });
+                let Some(takes) = takes.map(Takes::of) else {
                     return log::info!("{from}: a notification pull without the notifications grant");
                 };
                 let held = self.notifications.as_ref();
@@ -1430,6 +1441,45 @@ mod tests {
         drop(std::fs::remove_dir_all(&dir));
     }
 
+    /// A pairing that hangs blocks no other command, and ends when nobody waits for it any more.
+    #[tokio::test]
+    #[expect(clippy::expect_used, reason = "a failed step fails the test")]
+    async fn a_hanging_pairing_blocks_no_other_command_and_ends_with_its_caller() {
+        let dir = std::env::temp_dir().join(format!("link-client-pairing-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let phone = Phone::new(
+            crate::identity::Identity::generate().expect("key"),
+            dir.join("store.json"),
+            "phone".to_owned(),
+            None,
+        )
+        .expect("phone");
+        let (client, mut actor, _events) = client(phone, Inbox::new(dir.clone(), &dir).expect("inbox"));
+        let silent = tokio::net::UdpSocket::bind("127.0.0.1:0").await.expect("a desktop that never answers");
+        let candidates = vec![silent.local_addr().expect("address")];
+        let target = move || PairTarget::Code { code: "123456".to_owned(), candidates: candidates.clone() };
+        let quick = Duration::from_secs(1);
+
+        let (reply, caller) = oneshot::channel();
+        actor.pair(target(), reply);
+        drop(caller);
+        let ended = tokio::time::timeout(quick, actor.pairings.join_next()).await.expect("outlived its caller");
+        let (_, opened) = ended.expect("a pairing").expect("join");
+        assert!(matches!(opened, Err(Error::Stopped)));
+
+        tokio::spawn(actor.run());
+        let pairing = tokio::spawn({
+            let client = client.clone();
+            async move { client.pair(target()).await }
+        });
+        let packet = tokio::time::timeout(quick, silent.recv_from(&mut [0; 2048])).await;
+        packet.expect("the pairing sent nothing").expect("the pairing's first packet");
+        tokio::time::timeout(quick, client.desktops()).await.expect("waited for the pairing").expect("desktops");
+        assert!(!pairing.is_finished());
+        pairing.abort();
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
     /// For every desktop feature mix, a snapshot's hash matches what the desktop computes over the post it gets, and
     /// the post carries no field the desktop does not take.
     #[test]
@@ -1521,6 +1571,96 @@ mod tests {
                 None => panic!("session closed"),
             }
         }
+    }
+
+    /// A client with one paired desktop and a live session to it: the actor, not running, the desktop's id, its side
+    /// of the session with the events there, and the client's events.
+    #[expect(clippy::expect_used, reason = "a failed step fails the test")]
+    async fn with_session(
+        dir: &std::path::Path,
+    ) -> (ClientActor, DeviceId, SessionHandle, mpsc::Receiver<SessionEvent>, mpsc::UnboundedReceiver<ClientEvent>)
+    {
+        std::fs::create_dir_all(dir).expect("dir");
+        let (phone_key, desk_key) =
+            (crate::identity::Identity::generate().expect("key"), crate::identity::Identity::generate().expect("key"));
+        let (phone_conn, desk_conn) = crate::transport::connected(&phone_key, &desk_key).await.expect("connected");
+        let mut store = crate::store::Store::default();
+        let mut peer = Peer::new(desk_key.spki(), "desk".to_owned());
+        peer.features = vec![NOTIFICATION_SYNC.to_owned()];
+        store.upsert(peer);
+        store.save(&dir.join("store.json")).expect("store");
+        let (phone_id, id) = (phone_key.device_id(), desk_key.device_id());
+        let phone = Phone::new(phone_key, dir.join("store.json"), "phone".to_owned(), None).expect("phone");
+        let (_client, mut actor, events) = client(phone, Inbox::new(dir.to_owned(), dir).expect("inbox"));
+        let (phone_s, desk_s, desk_events) = paired_session(
+            phone_conn,
+            desk_conn,
+            phone_id,
+            id.clone(),
+            actor.session_events_tx.clone(),
+            actor.transfers.clone(),
+        )
+        .await;
+        actor.sessions.insert(id.clone(), phone_s);
+        (actor, id, desk_s, desk_events, events)
+    }
+
+    #[tokio::test]
+    #[expect(clippy::expect_used, reason = "a failed step fails the test")]
+    async fn a_notification_pull_is_answered_only_with_the_switch_on() {
+        let dir = std::env::temp_dir().join(format!("link-client-pull-{}", std::process::id()));
+        let (mut actor, id, _desk, mut desk_events, _events) = with_session(&dir).await;
+        let posted = |id: &str| NotificationPosted {
+            id: id.to_owned(),
+            app: "Messages".to_owned(),
+            title: "Ann".to_owned(),
+            text: "Dinner?".to_owned(),
+            icon: None,
+            actions: Vec::new(),
+            alert_once: false,
+            replies: Vec::new(),
+        };
+        actor.notifications = Some(vec![posted("off"), posted("on")]);
+        for (switch, key) in [(false, "off"), (true, "on")] {
+            actor.phone.set_sharing(&id, Feature::Notifications, switch).expect("switch");
+            let message =
+                Message::NotificationPull(link_proto::message::NotificationPull { ids: vec![key.to_owned()] });
+            actor.relay(SessionEvent::Message { from: id.clone(), message }).await;
+        }
+        let Message::NotificationPosted(answer) = next_session_msg(&mut desk_events).await else { panic!("an answer") };
+        assert_eq!(answer.id, "on");
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    /// Unpairing a connected desktop ends what ran over its session as a lost session does: the hotspot serving it
+    /// stops, and the app hears of the end.
+    #[tokio::test]
+    async fn unpairing_ends_the_session_and_the_hotspot_under_it() {
+        let dir = std::env::temp_dir().join(format!("link-client-unpair-{}", std::process::id()));
+        let (mut actor, id, _desk, _desk_events, mut events) = with_session(&dir).await;
+        actor.set_mirroring(&id, true);
+        actor.on_hotspot.insert(id.clone());
+        actor.slot = Slot::Up { peer: id.clone(), kind: Kind::Hotspot, idle_at: None };
+        assert!(actor.forget(&id).await.is_ok());
+        assert_eq!(actor.slot, Slot::Idle, "the hotspot stayed up");
+        assert!(!actor.is_busy(&id) && actor.on_hotspot.is_empty());
+        assert!(matches!(events.try_recv(), Ok(ClientEvent::Disconnected { id: from, .. }) if from == id));
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    /// With the app away, a finished transfer closes the session unless the phone still mirrors over it.
+    #[tokio::test]
+    async fn a_finished_transfer_leaves_the_session_to_a_running_mirror() {
+        let dir = std::env::temp_dir().join(format!("link-client-mirror-busy-{}", std::process::id()));
+        let (mut actor, id, _desk, _desk_events, _events) = with_session(&dir).await;
+        for (mirroring, live) in [(true, true), (false, false)] {
+            actor.set_mirroring(&id, mirroring);
+            for busy in [true, false] {
+                actor.on_transfer(TransferEvent::Busy { peer: id.clone(), busy }).await;
+            }
+            assert_eq!(actor.sessions.get(&id).is_some_and(SessionHandle::is_live), live, "mirroring: {mirroring}");
+        }
+        drop(std::fs::remove_dir_all(&dir));
     }
 
     #[tokio::test]

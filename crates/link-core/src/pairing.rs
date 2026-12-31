@@ -24,16 +24,22 @@ pub async fn pair_as_client(
     Ok(confirming.on_server_confirm(&expect_confirm(control.recv().await?)?)?)
 }
 
+/// Waits for the client's guess of the secret. Before it arrives the client has tried nothing.
+pub async fn client_guess(control: &mut Control) -> Result<PairSpake, Error> {
+    expect_spake(control.recv().await?)
+}
+
+/// Answers `guess`, from [`client_guess`]; Ok when it proves the secret.
 pub async fn pair_as_server(
     connection: &Connection,
     control: &mut Control,
     secrets: &Secrets,
+    guess: &PairSpake,
     own: &Spki,
     client: &Spki,
 ) -> Result<(), Error> {
     let transcript = pairing::transcript(&connection.exporter()?, own.as_der(), client.as_der());
-    let (confirming, spake) =
-        ServerPairing::new(transcript).on_client_spake(secrets, &expect_spake(control.recv().await?)?)?;
+    let (confirming, spake) = ServerPairing::new(transcript).on_client_spake(secrets, guess)?;
     control.send(Message::PairSpake(spake)).await?;
     let confirm = confirming.on_client_confirm(&expect_confirm(control.recv().await?)?)?;
     control.send(Message::PairConfirm(confirm)).await?;

@@ -1,0 +1,14 @@
+# The phone's touchpad. /dev/uinput stays root's: any program that may open it can type as a keyboard, from inside a
+# Flatpak sandbox with device access too. The service makes a touchpad and takes only fingers.
+[Unit]
+Description=Andromeda Link touchpad
+
+[Socket]
+ListenStream=/run/andromeda-link-touchpad.sock
+SocketMode=0666
+Accept=yes
+MaxConnections=8
+MaxConnectionsPerSource=2
+
+[Install]
+WantedBy=sockets.target

@@ -72,15 +72,42 @@ impl Backend {
     pub fn run(&mut self, action: Action) -> anyhow::Result<()> {
         match self {
             #[cfg(target_os = "linux")]
-            Self::Wayland(backend) => backend.run(action),
+            Self::Wayland(backend) => {
+                backend.queue(action)?;
+                backend.flush()
+            }
             #[cfg(target_os = "linux")]
-            Self::Ei(backend) => backend.run(action),
+            Self::Ei(backend) => {
+                backend.queue(action);
+                backend.flush()
+            }
             #[cfg(target_os = "linux")]
             Self::X11(backend) => backend.run(action),
             #[cfg(target_os = "macos")]
             Self::Mac(backend) => backend.run(action),
             #[cfg(windows)]
             Self::Win(backend) => backend.run(action),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn queue(&mut self, action: Action) -> anyhow::Result<()> {
+        match self {
+            Self::Wayland(backend) => backend.queue(action),
+            Self::Ei(backend) => {
+                backend.queue(action);
+                Ok(())
+            }
+            Self::X11(backend) => backend.run(action),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn flush(&mut self) -> anyhow::Result<()> {
+        match self {
+            Self::Wayland(backend) => backend.flush(),
+            Self::Ei(backend) => backend.flush(),
+            Self::X11(_) => Ok(()),
         }
     }
 
@@ -109,6 +136,61 @@ impl Backend {
             #[cfg(windows)]
             Self::Win(_) => std::future::pending().await,
         }
+    }
+}
+
+/// The buttons phones hold down, as (device id, evdev code): a phone that goes in the middle of a drag sends no release.
+#[derive(Default)]
+pub struct Held(Vec<(String, u32)>);
+
+impl Held {
+    /// Runs `phone`'s action, noting a button it leaves down.
+    pub fn run(&mut self, backend: &mut Backend, phone: &str, action: Action) -> anyhow::Result<()> {
+        self.note(phone, &action);
+        backend.run(action)
+    }
+
+    /// Queues `phone`'s action without flushing the backend socket, so a burst of motion flushes once.
+    #[cfg(target_os = "linux")]
+    pub fn queue(&mut self, backend: &mut Backend, phone: &str, action: Action) -> anyhow::Result<()> {
+        self.note(phone, &action);
+        backend.queue(action)
+    }
+
+    /// Releases the buttons `phone` left down, or every phone's for None.
+    pub fn release(&mut self, backend: &mut Backend, phone: Option<&str>) -> anyhow::Result<()> {
+        for code in self.take(phone) {
+            backend.run(Action::Button { code, pressed: false })?;
+        }
+        Ok(())
+    }
+
+    fn note(&mut self, phone: &str, action: &Action) {
+        let (code, pressed) = match *action {
+            Action::Button { code, pressed } => (code, pressed),
+            Action::Click(code) => (code, false),
+            _ => return,
+        };
+        if !pressed {
+            // The desktop has one of each button, so a release by any phone lets go of it.
+            self.0.retain(|(_, down)| *down != code);
+        } else if !self.0.iter().any(|(held_by, down)| held_by == phone && *down == code) {
+            self.0.push((phone.to_owned(), code));
+        }
+    }
+
+    /// Forgets what `phone` holds, or every phone for None, and returns the buttons no other phone holds.
+    fn take(&mut self, phone: Option<&str>) -> Vec<u32> {
+        let mut gone: Vec<u32> = Vec::new();
+        self.0.retain(|(held_by, code)| {
+            let goes = phone.is_none_or(|phone| held_by == phone);
+            if goes && !gone.contains(code) {
+                gone.push(*code);
+            }
+            !goes
+        });
+        gone.retain(|code| !self.0.iter().any(|(_, down)| down == code));
+        gone
     }
 }
 
@@ -260,5 +342,41 @@ pub fn keysym(c: char) -> Option<u32> {
         _ if point < 0x20 || (0x7f..0xa0).contains(&point) => None,
         _ if point <= 0xff => Some(point),
         _ => Some(0x0100_0000 + point),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Action, Held};
+
+    const LEFT: u32 = 0x110;
+    const RIGHT: u32 = 0x111;
+
+    fn button(code: u32, pressed: bool) -> Action {
+        Action::Button { code, pressed }
+    }
+
+    #[test]
+    fn a_phone_that_goes_lets_go_of_only_its_own_buttons() {
+        let mut held = Held::default();
+        held.note("a", &button(LEFT, true));
+        held.note("a", &Action::Move(5.0, 0.0));
+        held.note("b", &button(RIGHT, true));
+        assert_eq!(held.take(Some("a")), [LEFT]);
+        assert_eq!(held.take(Some("a")), [0_u32; 0], "released once");
+        assert_eq!(held.take(None), [RIGHT]);
+    }
+
+    #[test]
+    fn a_released_button_is_not_released_again_and_one_another_phone_holds_stays_down() {
+        let mut held = Held::default();
+        held.note("a", &button(LEFT, true));
+        held.note("a", &button(LEFT, false));
+        held.note("a", &Action::Click(RIGHT));
+        assert_eq!(held.take(None), [0_u32; 0]);
+        held.note("a", &button(LEFT, true));
+        held.note("b", &button(LEFT, true));
+        assert_eq!(held.take(Some("a")), [0_u32; 0]);
+        assert_eq!(held.take(Some("b")), [LEFT]);
     }
 }

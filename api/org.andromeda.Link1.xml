@@ -449,6 +449,12 @@
       <arg name="device_id" type="s" direction="in"/>
       <arg name="id" type="s" direction="in"/>
     </method>
+    <!-- Every phone notification on show, a phone's oldest first, each as NotificationPosted's arguments without alert:
+         (device_id, id, app, title, text, icon, actions, replies). For a client that starts, or whose notification
+         server restarted, after they were signalled. -->
+    <method name="LiveNotifications">
+      <arg name="notifications" type="a(sssssaya(ssb)as)" direction="out"/>
+    </method>
     <!-- A phone notification to show, or a change to one on show (same id). icon is PNG, empty when absent;
          actions are (id, label, reply), reply meaning the action takes text. An identical re-post is not signalled. -->
     <signal name="NotificationPosted">
@@ -496,6 +502,7 @@
     </signal>
     <!-- The phone offers its hotspot ssid for a transfer, browsing, or mirroring too slow for Bluetooth. Joining takes
          this desktop off its own Wi-Fi, so it joins only after AnswerHotspot allows it; no answer in 30 s declines.
+         A Wi-Fi Direct group this desktop did not request asks too, even where a second interface keeps the Wi-Fi.
          An empty ssid withdraws the question. -->
     <signal name="HotspotRequested">
       <arg name="device_id" type="s"/>
@@ -548,6 +555,11 @@
       <arg name="dy" type="i"/>
       <arg name="detail" type="s"/>
     </signal>
+    <!-- No more input comes from the phone's session: it left, a newer one replaced it, or the phone lost the input
+         grant. link-session lets go of the buttons and fingers it holds down for that phone. -->
+    <signal name="RemoteInputEnded">
+      <arg name="id" type="s"/>
+    </signal>
     <!-- A phone holding the input grant moved its fingers on its touchpad: every finger down now as (id, x, y), the
          position from the pad's top left in 1/100 mm; empty when the last finger lifts. link-session feeds them to a
          uinput touchpad, so the desktop's own touchpad settings and gestures apply. -->
@@ -589,6 +601,12 @@
       <arg name="height" type="u" direction="in"/>
       <arg name="sources" type="a(ss)" direction="in"/>
       <arg name="current" type="u" direction="in"/>
+    </method>
+    <!-- Called by the session after ServeRemoteControl: that stream's sound, Opus units in the same framing, on a
+         socket of its own. The stream's end ends it too. Errors: Failed when the phone is not in remote control. -->
+    <method name="ServeRemoteSound">
+      <arg name="device_id" type="s" direction="in"/>
+      <arg name="stream" type="h" direction="in"/>
     </method>
     <!-- Called by the session or the desktop shell: ends a phone's remote control and tells it why. While remote
          control runs, it emits RemoteControlStopped, which ends the session's screen capture. -->

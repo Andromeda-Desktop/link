@@ -2,6 +2,7 @@ package org.andromeda.link.control
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
@@ -65,16 +66,19 @@ interface RemoteActions {
 
 class RemoteViewModel(
     private val repository: LinkRepository,
+    private val presenter: Presenting,
     private val desktopId: String,
 ) : ViewModel(),
     RemoteActions {
-    private val outbox = Channel<RemoteInput>(Channel.UNLIMITED)
+    private val lock = Any()
+    private val discrete = ArrayDeque<RemoteInput>()
     private val wake = Channel<Unit>(Channel.CONFLATED)
     private var moveX = 0f
     private var moveY = 0f
     private var scrollX = 0f
     private var scrollY = 0f
     private var point: RemoteInput.Point? = null
+    private var pendingTouch: RemoteInput.Touch? = null
     private val _failure = MutableStateFlow<LinkFailure?>(null)
     val failure: StateFlow<LinkFailure?> = _failure
     private val _held = MutableStateFlow<Set<String>>(emptySet())
@@ -112,14 +116,18 @@ class RemoteViewModel(
     }
 
     init {
-        viewModelScope.launch {
-            for (input in outbox) {
-                repository.sendInput(desktopId, input).exceptionOrNull()?.let { _failure.value = it.linkFailure() }
+        viewModelScope.launch(Dispatchers.IO) {
+            // Drain discrete actions in order and coalesce continuous motion/touch off the main thread.
+            // Use the synchronous postInput fast path when connected so 120 Hz pointer/touch updates queue directly
+            // into Rust's FIFO control writer without per-frame Future or main-thread round-trips.
+            for (ignored in wake) {
+                while (true) {
+                    val next = synchronized(lock) { nextToSend() } ?: break
+                    if (!repository.postInput(desktopId, next)) {
+                        repository.sendInput(desktopId, next).exceptionOrNull()?.let { _failure.value = it.linkFailure() }
+                    }
+                }
             }
-        }
-        viewModelScope.launch {
-            // One send per touch frame: the display rate, with the frame's samples summed.
-            for (ignored in wake) flush()
         }
     }
 
@@ -128,14 +136,16 @@ class RemoteViewModel(
         dx: Float,
         dy: Float,
     ) {
-        moveX += dx * POINTER_SPEED
-        moveY += dy * POINTER_SPEED
+        synchronized(lock) {
+            moveX += dx * POINTER_SPEED
+            moveY += dy * POINTER_SPEED
+        }
         wake.trySend(Unit)
     }
 
     /** The pointer to a place on remote control's picture; only the latest of a frame goes. */
     fun point(at: RemoteInput.Point) {
-        point = at
+        synchronized(lock) { point = at }
         wake.trySend(Unit)
     }
 
@@ -144,8 +154,10 @@ class RemoteViewModel(
         dx: Float,
         dy: Float,
     ) {
-        scrollX -= dx
-        scrollY -= dy
+        synchronized(lock) {
+            scrollX -= dx
+            scrollY -= dy
+        }
         wake.trySend(Unit)
     }
 
@@ -160,8 +172,16 @@ class RemoteViewModel(
 
     override fun send(input: RemoteInput) {
         if (input is RemoteInput.Click || input is RemoteInput.Press) tick()
-        flush()
-        outbox.trySend(input)
+        synchronized(lock) {
+            if (input is RemoteInput.Touch && input.contacts.isNotEmpty() && discrete.isEmpty()) {
+                // Coalesce active multi-finger frames while a send is in flight; an empty lift stays discrete so taps never drop.
+                pendingTouch = input
+            } else {
+                flushMotionIntoDiscrete()
+                discrete.addLast(input)
+            }
+        }
+        wake.trySend(Unit)
     }
 
     fun key(key: RemoteKey) = send(RemoteInput.Key(key))
@@ -212,25 +232,52 @@ class RemoteViewModel(
 
     /** The presenter opened or closed: the desktop stays awake meanwhile. Runs even as the view model clears. */
     fun presenting(on: Boolean) {
-        viewModelScope.launch(NonCancellable) { repository.setPresenting(desktopId, on) }
+        viewModelScope.launch(NonCancellable) { presenter.set(desktopId, on) }
     }
 
     fun failureShown() {
         _failure.value = null
     }
 
-    private fun flush() {
-        point?.let { outbox.trySend(it) }
-        point = null
+    private fun nextToSend(): RemoteInput? {
+        if (discrete.isNotEmpty()) return discrete.removeFirst()
+        point?.let {
+            point = null
+            return it
+        }
+        pendingTouch?.let {
+            pendingTouch = null
+            return it
+        }
         val (mx, my) = moveX.roundToInt() to moveY.roundToInt()
         if (mx != 0 || my != 0) {
-            outbox.trySend(RemoteInput.Move(mx, my))
+            moveX -= mx
+            moveY -= my
+            return RemoteInput.Move(mx, my)
+        }
+        val (sx, sy) = scrollX.roundToInt() to scrollY.roundToInt()
+        if (sx != 0 || sy != 0) {
+            scrollX -= sx
+            scrollY -= sy
+            return RemoteInput.Scroll(sx, sy)
+        }
+        return null
+    }
+
+    private fun flushMotionIntoDiscrete() {
+        point?.let { discrete.addLast(it) }
+        point = null
+        pendingTouch?.let { discrete.addLast(it) }
+        pendingTouch = null
+        val (mx, my) = moveX.roundToInt() to moveY.roundToInt()
+        if (mx != 0 || my != 0) {
+            discrete.addLast(RemoteInput.Move(mx, my))
             moveX -= mx
             moveY -= my
         }
         val (sx, sy) = scrollX.roundToInt() to scrollY.roundToInt()
         if (sx != 0 || sy != 0) {
-            outbox.trySend(RemoteInput.Scroll(sx, sy))
+            discrete.addLast(RemoteInput.Scroll(sx, sy))
             scrollX -= sx
             scrollY -= sy
         }

@@ -67,8 +67,8 @@ impl Media {
         }
     }
 
-    pub async fn request(&self, request: Request) {
-        self.requests.request(request).await;
+    pub fn request(&self, request: Request) {
+        self.requests.request(request);
     }
 
     pub async fn on_phone_message(&mut self, hub: &HubHandle, device: &DeviceId, device_name: &str, message: Message) {
@@ -83,7 +83,7 @@ impl Media {
                 phone.players.push((player, i64::try_from(now).unwrap_or(i64::MAX)));
             }
             Message::MediaGone(gone) => phone.players.retain(|(known, _)| known.player != gone.player),
-            Message::MediaCommand(command) => return self.requests.request(Request::Command(command)).await,
+            Message::MediaCommand(command) => return self.requests.request(Request::Command(command)),
             other => return log::warn!("{device}: {} is not media", other.kind()),
         }
         let Some((latest, _)) = phone.lead().cloned() else {

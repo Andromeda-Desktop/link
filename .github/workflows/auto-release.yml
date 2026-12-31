@@ -19,6 +19,12 @@ concurrency:
 
 jobs:
   release:
+    # The checks of a pull request from a fork end here too, and its branch may be named main: only a push to this
+    # repository starts a release.
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

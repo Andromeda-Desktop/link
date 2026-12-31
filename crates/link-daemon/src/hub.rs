@@ -2,8 +2,12 @@
 
 mod bluetooth;
 mod handle;
+#[cfg(all(test, unix))]
+mod lifecycle;
 mod nearby;
 mod remote;
+#[cfg(all(test, unix))]
+pub(crate) mod testing;
 mod transfers;
 
 use std::collections::{HashMap, HashSet};
@@ -38,6 +42,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 /// Android shows its pairing code for 30 s; the window covers it and the user's tap.
 const BT_PAIRING_WINDOW: Duration = Duration::from_secs(60);
+/// How long a phone whose session was replaced has to report its call and its presenter again, which it does at once.
+const CARRIED_FOR: Duration = Duration::from_secs(10);
 /// A slider drag on the desktop moves the phone's slider live, at most this often.
 const DESKTOP_STATUS_EVERY: Duration = Duration::from_millis(150);
 /// How long a desktop's command waits for the phone's `system-result`.
@@ -239,6 +245,11 @@ pub enum Event {
         id: DeviceId,
         input: RemoteInput,
     },
+    /// No more input comes from the phone's session, which left, was replaced, or lost the input grant: what it holds
+    /// down is let go.
+    RemoteInputEnded {
+        id: DeviceId,
+    },
     /// The phone asks for the desktop's screen, or to switch to `source`.
     RemoteRequested {
         id: DeviceId,
@@ -299,6 +310,7 @@ enum Command {
     },
     CancelPairing,
     UsbCables(usize),
+    Port(u16),
     Bluetooth {
         address: String,
         open: watch::Sender<crate::bluetooth::Accept>,
@@ -333,13 +345,15 @@ enum Command {
         spki: Spki,
         name: String,
         window: u64,
+        reply: oneshot::Sender<bool>,
     },
     PairingFailed {
         reason: String,
         window: u64,
     },
-    ReleaseWindow {
+    ClaimWindow {
         window: u64,
+        reply: oneshot::Sender<Result<(), CloseCode>>,
     },
     Connected {
         id: DeviceId,
@@ -394,6 +408,9 @@ enum Command {
     ClipboardPeers {
         reply: oneshot::Sender<Vec<DeviceId>>,
     },
+    LiveNotifications {
+        reply: oneshot::Sender<Vec<(DeviceId, NotificationPosted)>>,
+    },
     DesktopPlayer {
         player: MediaPlayer,
     },
@@ -433,6 +450,12 @@ enum Command {
     ServeRemote {
         id: DeviceId,
         stream: RemoteStream,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    #[cfg_attr(windows, expect(dead_code, reason = "only the Unix Link1 members that pass a descriptor use it"))]
+    ServeRemoteSound {
+        id: DeviceId,
+        socket: crate::local::Handle,
         reply: oneshot::Sender<Result<(), String>>,
     },
     #[cfg_attr(windows, expect(dead_code, reason = "only the Unix Link1 members that pass a descriptor use it"))]
@@ -544,6 +567,9 @@ pub struct Hub {
     media: Media,
     /// Phones with a call ringing or active, during which the desktop's players stay paused.
     in_call: HashSet<DeviceId>,
+    /// Phones whose call or presenter comes from a session that a newer one replaced, until when the phone has time to
+    /// say it still goes on.
+    carried: HashMap<DeviceId, Carried>,
     /// Its own handle, for the exported MPRIS players to reach sessions.
     me: HubHandle,
     commands: mpsc::Receiver<Command>,
@@ -574,6 +600,10 @@ pub struct Hub {
     waiting: Vec<Waiting>,
     /// Phones on Bluetooth already asked for their hotspot by browsing, which does not wait for it.
     hotspot_asked: HashSet<DeviceId>,
+    /// Until when a group a phone names answers this desktop's own request for one.
+    hotspot_due: HashMap<DeviceId, Instant>,
+    /// Until when a phone whose network was not wanted is not asked about again; it goes from its group to its hotspot.
+    hotspot_refused: HashMap<DeviceId, Instant>,
     browsing: browse::Browsing,
     /// Phones whose `adb reverse` reaches this desktop's USB listener; a phone that connects meanwhile gets usb-ready.
     usb_cables: usize,
@@ -647,6 +677,12 @@ enum JoinStep {
     },
 }
 
+struct Carried {
+    call: bool,
+    presenting: bool,
+    deadline: Instant,
+}
+
 struct Waiting {
     peer: DeviceId,
     work: Parked,
@@ -705,6 +741,7 @@ impl Hub {
             notifications,
             media,
             in_call: HashSet::new(),
+            carried: HashMap::new(),
             me: handle.clone(),
             commands,
             session_events,
@@ -722,6 +759,8 @@ impl Hub {
             beacon: None,
             waiting: Vec::new(),
             hotspot_asked: HashSet::new(),
+            hotspot_due: HashMap::new(),
+            hotspot_refused: HashMap::new(),
             browsing: browse::Browsing::default(),
             usb_cables: 0,
             features: HashMap::new(),
@@ -768,6 +807,7 @@ impl Hub {
             let sound_deadline = self.sounds.deadline();
             let camera_deadline = self.cameras.deadline();
             let status_due = self.status_due;
+            let carried_deadline = self.carried.values().map(|carried| carried.deadline).min();
             tokio::select! {
                 result = &mut shutdown => {
                     for (_, nearby) in self.nearby.drain() {
@@ -778,6 +818,7 @@ impl Hub {
                     return result;
                 }
                 () = sleep_until(status_due) => self.flush_desktop_status().await,
+                () = sleep_until(carried_deadline) => self.expire_carried().await,
                 () = sleep_until(mirror_deadline) => {
                     for id in self.mirrors.expire() {
                         self.tell_mirror_stop(&id, "nobody allowed it on the phone in time").await;
@@ -814,7 +855,7 @@ impl Hub {
                     self.tell_mirror_stop(&id, "the viewer closed").await;
                     self.publish();
                 }
-                Some(id) = self.remotes.ended() => log::debug!("{id}: a remote control stream ended"),
+                Some(id) = self.remotes.ended() => self.remote_ended(&id),
                 Some(id) = self.speakers.ended() => {
                     log::info!("{id}: the speaker stream ended");
                     self.speakers.stop(&id);
@@ -854,6 +895,7 @@ impl Hub {
             Command::StartPairing { reply } => drop(reply.send(self.start_pairing())),
             Command::CancelPairing => self.close_window(),
             Command::UsbCables(cables) => self.usb_cables(cables).await,
+            Command::Port(port) => self.set_port(port),
             Command::Bluetooth { address, open, beacon } => self.set_bluetooth(address, open, beacon),
             Command::ConfirmBtPairing { passkey, reply } => {
                 let confirmed =
@@ -873,7 +915,7 @@ impl Hub {
                 }
             }
             Command::Unpair { id, reply } => {
-                let unpaired = self.unpair(&id);
+                let unpaired = self.unpair(&id).await;
                 self.media.disconnected(&id).await;
                 self.forget_notifications(&id).await;
                 let _ = reply.send(unpaired);
@@ -881,13 +923,15 @@ impl Hub {
             Command::SetPaused { id, paused, reply } => drop(reply.send(self.set_paused(&id, paused))),
             Command::Admit { spki, reply } => drop(reply.send(self.admit(&spki))),
             Command::Readmit { spki, reply } => drop(reply.send(self.readmit(&spki))),
-            Command::Paired { spki, name, window } => self.paired(&spki, name, window).await,
+            Command::Paired { spki, name, window, reply } => {
+                let _ = reply.send(self.paired(&spki, name, window).await);
+            }
             Command::PairingFailed { reason, window } => {
                 if self.close_window_if(window) {
                     self.emit(Event::PairingFailed { reason }).await;
                 }
             }
-            Command::ReleaseWindow { window } => self.release_window(window),
+            Command::ClaimWindow { window, reply } => drop(reply.send(self.claim_window(window))),
             Command::Connected { id, hello, session } => self.connected(id, hello, session).await,
             Command::Disconnected { id, stable_id } => self.disconnected(id, stable_id).await,
             Command::SendText { id, to, body, reply } => self.send_text(id, to, body, reply).await,
@@ -895,6 +939,7 @@ impl Hub {
             Command::TakePhoto { id, reply } => self.take_photo(id, reply).await,
             Command::Browse { id, request, reply } => self.browse(id, request, reply).await,
             Command::OpenMirror { id, ask } => self.open_mirror(id, ask).await,
+            Command::ServeRemoteSound { id, socket, reply } => drop(reply.send(self.serve_remote_sound(&id, socket))),
             Command::ServeRemote { id, stream, reply } => drop(reply.send(self.serve_remote(id, stream).await)),
             Command::OpenCapture { id, audio, ask } => self.open_capture(id, audio, ask).await,
             Command::StopCapture { id, audio } => {
@@ -916,6 +961,7 @@ impl Hub {
                     for id in self.remotes.stop_all() {
                         self.tell_remote_stop(&id, "the desktop stopped sharing its screen").await;
                     }
+                    self.mirrors.set_remote_awake(self.remotes.active());
                     self.publish();
                 }
             }
@@ -979,6 +1025,7 @@ impl Hub {
                 self.save();
                 self.publish();
             }
+            Command::LiveNotifications { reply } => drop(reply.send(self.notifications.live())),
             Command::ClipboardPeers { reply } => {
                 let granted = |id: &DeviceId| self.store.peer(id).is_some_and(|peer| peer.grants.clipboard);
                 let peers = self.sessions.iter().filter(|(id, session)| session.is_live() && granted(id));
@@ -1102,7 +1149,7 @@ impl Hub {
     async fn unpaired(&mut self, from: DeviceId) {
         log::info!("{from} unpaired itself");
         self.sessions.remove(&from);
-        self.terminals.close(&from);
+        self.end_session(&from).await;
         self.store.remove(&from);
         self.outbox.forget(from.clone());
         self.messages.forget(&from);
@@ -1146,7 +1193,10 @@ impl Hub {
             }
             Message::Ring(ring) => self.emit(Event::RingRequested { id: from, on: ring.on }).await,
             Message::Call(call) => {
-                self.set_in_call(&from, call.state != CallState::Idle).await;
+                if let Some(carried) = self.carried.get_mut(&from) {
+                    carried.call = false;
+                }
+                self.set_in_call(&from, call.state != CallState::Idle);
                 self.emit(Event::Call { id: from, call }).await;
             }
             Message::Ringing(ringing) => self.emit(Event::PhoneRinging { id: from, on: ringing.on }).await,
@@ -1161,6 +1211,9 @@ impl Hub {
             }
             Message::RemoteInput(input) => self.emit(Event::RemoteInput { id: from, input }).await,
             Message::Presenting(presenting) => {
+                if let Some(carried) = self.carried.get_mut(&from) {
+                    carried.presenting = false;
+                }
                 if presenting.on {
                     self.presenting.insert(from);
                 } else {
@@ -1172,6 +1225,7 @@ impl Hub {
             Message::RemoteStop(stop) => {
                 log::info!("{from}: the phone ended remote control: {:?}", stop.reason);
                 self.remotes.stop(&from);
+                self.mirrors.set_remote_awake(self.remotes.active());
                 self.publish();
                 self.emit(Event::RemoteStopped { id: from }).await;
             }
@@ -1199,7 +1253,7 @@ impl Hub {
     }
 
     /// Pauses the desktop's players when a first phone's call starts, and resumes them when the last one ends.
-    async fn set_in_call(&mut self, id: &DeviceId, calling: bool) {
+    fn set_in_call(&mut self, id: &DeviceId, calling: bool) {
         let before = self.in_call.is_empty();
         if calling {
             self.in_call.insert(id.clone());
@@ -1207,8 +1261,8 @@ impl Hub {
             self.in_call.remove(id);
         }
         match (before, self.in_call.is_empty()) {
-            (true, false) => self.media.request(Request::PauseAll).await,
-            (false, true) => self.media.request(Request::ResumePaused).await,
+            (true, false) => self.media.request(Request::PauseAll),
+            (false, true) => self.media.request(Request::ResumePaused),
             _ => {}
         }
     }
@@ -1223,7 +1277,7 @@ impl Hub {
     /// One session per device: a newer one replaces the older, which a phone that changed networks leaves behind.
     async fn connected(&mut self, id: DeviceId, hello: Hello, session: SessionHandle) {
         let Some(peer) = self.store.peer_mut(&id) else {
-            return session.close(CloseCode::NotPaired);
+            return session.close(self.refusal(&id));
         };
         if peer.paused {
             return session.close(CloseCode::Paused);
@@ -1240,7 +1294,7 @@ impl Hub {
         }
         if let Some(older) = self.sessions.insert(id.clone(), session.clone()) {
             older.close(CloseCode::Done);
-            self.terminals.close(&id);
+            self.replaced(&id).await;
         }
         self.hotspot_asked.remove(&id);
         self.publish();
@@ -1479,13 +1533,25 @@ impl Hub {
         match feature {
             Feature::Commands => self.send_commands(id).await,
             // Tells the phone whether it obeys this desktop's commands, or may send it input.
-            Feature::System | Feature::Input => self.send_capabilities(id).await,
+            Feature::System | Feature::Input => {
+                // The screen and its sound go to the phone under the input grant.
+                if feature == Feature::Input && !granted && self.remotes.running(id) {
+                    self.stop_remote(id, "remote control was turned off on the desktop").await;
+                }
+                self.send_capabilities(id).await;
+                if feature == Feature::Input && !granted {
+                    // A release the phone still sends is dropped now.
+                    self.emit(Event::RemoteInputEnded { id: id.clone() }).await;
+                }
+            }
             Feature::Terminal => {
                 if !granted {
                     self.terminals.revoke(id, self.sessions.get(id));
                 }
                 self.send_capabilities(id).await;
             }
+            // Pulls go straight to the transfer actor, past this hub's grants.
+            Feature::Clipboard if !granted => self.transfers.withdraw_clip(id.clone()).await,
             _ => {}
         }
         true
@@ -1725,25 +1791,76 @@ impl Hub {
         self.transfers.detach(id.clone(), stable_id).await;
         if self.sessions.get(&id).is_some_and(|live| live.stable_id() == stable_id) {
             self.sessions.remove(&id);
-            self.terminals.close(&id);
-            self.hotspot_asked.remove(&id);
-            self.browsing.disconnected(&id);
-            self.messages.disconnected(&id);
-            self.mirrors.fail(&id, crate::mirror::Failure::NotConnected);
-            self.mics.stopped(&id, Some("the phone disconnected".to_owned()));
-            self.sounds.stopped(&id, Some("the phone disconnected".to_owned()));
-            self.cameras.stopped(&id, Some("the phone disconnected".to_owned()));
-            self.speakers.stop(&id);
-            if self.remotes.running(&id) {
-                self.remotes.stop(&id);
-                self.emit(Event::RemoteStopped { id: id.clone() }).await;
-            }
-            self.leave_hotspot(&id).await;
-            self.status.remove(&id);
-            self.presenting.remove(&id);
-            self.media.disconnected(&id).await;
+            self.end_session(&id).await;
+        }
+    }
+
+    /// Ends what hung on phone `id`'s session, already out of `sessions`: every way a session ends without a newer one
+    /// comes through here, so state kept per connected phone is dropped here and nowhere else.
+    async fn end_session(&mut self, id: &DeviceId) {
+        self.end_streams(id).await;
+        self.hotspot_asked.remove(id);
+        self.hotspot_due.remove(id);
+        self.browsing.disconnected(id);
+        self.messages.disconnected(id);
+        self.mirrors.fail(id, crate::mirror::Failure::NotConnected);
+        self.mics.stopped(id, Some("the phone disconnected".to_owned()));
+        self.sounds.stopped(id, Some("the phone disconnected".to_owned()));
+        self.cameras.stopped(id, Some("the phone disconnected".to_owned()));
+        self.speakers.stop(id);
+        self.leave_hotspot(id).await;
+        self.status.remove(id);
+        self.features.remove(id);
+        self.sharing.remove(id);
+        self.carried.remove(id);
+        self.presenting.remove(id);
+        self.media.disconnected(id).await;
+        self.publish();
+        self.end_call(id).await;
+    }
+
+    /// A newer session of phone `id` took the older one's place. Its call and its presenter may go on, so they get
+    /// [`CARRIED_FOR`] to be reported again; without that an end that fell between the two sessions would never come.
+    async fn replaced(&mut self, id: &DeviceId) {
+        self.end_streams(id).await;
+        let (call, presenting) = (self.in_call.contains(id), self.presenting.contains(id));
+        if call || presenting {
+            self.carried.insert(id.clone(), Carried { call, presenting, deadline: Instant::now() + CARRIED_FOR });
+        }
+    }
+
+    /// Ends what cannot outlive one connection of the phone, replaced or not.
+    async fn end_streams(&mut self, id: &DeviceId) {
+        self.terminals.close(id);
+        self.system_waiting.retain(|(phone, _), _| phone != id);
+        if self.remotes.running(id) {
+            self.remotes.stop(id);
+            self.mirrors.set_remote_awake(self.remotes.active());
             self.publish();
-            self.set_in_call(&id, false).await;
+            self.emit(Event::RemoteStopped { id: id.clone() }).await;
+        }
+        self.emit(Event::RemoteInputEnded { id: id.clone() }).await;
+    }
+
+    async fn end_call(&mut self, id: &DeviceId) {
+        if self.in_call.contains(id) {
+            self.set_in_call(id, false);
+            let call = Call { state: CallState::Idle, number: None, name: None, app: None };
+            self.emit(Event::Call { id: id.clone(), call }).await;
+        }
+    }
+
+    /// Ends the calls and presenters the phone did not report again after its session was replaced.
+    async fn expire_carried(&mut self) {
+        let now = Instant::now();
+        let expired: Vec<(DeviceId, Carried)> = self.carried.extract_if(|_, carried| carried.deadline <= now).collect();
+        for (id, carried) in expired {
+            if carried.presenting && self.presenting.remove(&id) {
+                self.publish();
+            }
+            if carried.call {
+                self.end_call(&id).await;
+            }
         }
     }
 
@@ -1758,14 +1875,14 @@ impl Hub {
         true
     }
 
-    fn unpair(&mut self, id: &DeviceId) -> bool {
+    async fn unpair(&mut self, id: &DeviceId) -> bool {
         if self.store.remove(id).is_none() {
             return false;
         }
         if let Some(session) = self.sessions.remove(id) {
             session.close(CloseCode::Unpaired);
+            self.end_session(id).await;
         }
-        self.terminals.close(id);
         self.store.revoked.push(id.clone());
         self.outbox.forget(id.clone());
         self.messages.forget(id);
@@ -1793,6 +1910,15 @@ impl Hub {
         match Advertiser::start(mdns, &self.own.device_id(), self.store.port, pairing) {
             Ok(advertiser) => self.advertiser = Some(advertiser),
             Err(error) => log::warn!("mdns: {error}"),
+        }
+    }
+
+    /// Names `port` in later pairing QR codes and in the mDNS advertisement.
+    fn set_port(&mut self, port: u16) {
+        self.store.port = port;
+        self.save();
+        if let Some(advertiser) = &mut self.advertiser {
+            log_mdns(advertiser.set_port(port));
         }
     }
 
@@ -1964,7 +2090,7 @@ impl Hub {
                 texts,
                 calls,
                 calls_refused,
-                keep_awake: self.mirrors.active() || !self.presenting.is_empty(),
+                keep_awake: self.mirrors.active() || self.remotes.active() || !self.presenting.is_empty(),
                 commands,
                 capabilities,
                 players: self.media.players(),

@@ -157,10 +157,13 @@ impl Client {
     }
 
     /// Tells the desktop that the phone's presenter for it opened or closed, so it stays awake meanwhile; a no-op
-    /// for desktops without `presenting`.
+    /// for desktops without `presenting`. Only an open presenter dials: a desktop forgets it with the session.
     pub async fn presenting(&self, id: DeviceId, on: bool) -> Result<(), Error> {
         let desktops = self.desktops().await?;
-        if !desktops.iter().any(|desktop| desktop.peer.id == id && desktop.peer.has(PRESENTING)) {
+        let takes = |desktop: &DesktopState| {
+            desktop.peer.id == id && desktop.peer.has(PRESENTING) && (on || desktop.link != DesktopLink::Offline)
+        };
+        if !desktops.iter().any(takes) {
             return Ok(());
         }
         self.send(id, Message::Presenting(link_proto::message::Presenting { on })).await
@@ -290,7 +293,21 @@ impl Client {
     /// Sends an unacknowledged message to one desktop, connecting first if needed.
     pub async fn send(&self, id: DeviceId, message: Message) -> Result<(), Error> {
         message.validate()?;
+        if let Some(session) = self.live_session(&id) {
+            return session.send(message).await;
+        }
         self.session(id).await?.send(message).await
+    }
+
+    /// Fast non-blocking send to an already-live session: skips the client actor and send-completion oneshot so
+    /// 120 Hz remote pointer and touch events queue directly into the session's FIFO control writer.
+    #[must_use]
+    pub fn try_post(&self, id: &DeviceId, message: Message) -> bool {
+        self.live_session(id).is_some_and(|session| session.post(message))
+    }
+
+    fn live_session(&self, id: &DeviceId) -> Option<SessionHandle> {
+        self.live_sessions.read().ok()?.get(id).filter(|session| session.is_live()).cloned()
     }
 
     /// Waits for `id`'s session to move from Bluetooth to the phone's hotspot.

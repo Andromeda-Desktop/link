@@ -82,6 +82,13 @@ impl Advertiser {
         }
         Ok(())
     }
+
+    /// Re-announces with `port`.
+    pub fn set_port(&mut self, port: u16) -> Result<(), Error> {
+        register(&self.daemon, &self.id, port, self.pairing)?;
+        self.port = port;
+        Ok(())
+    }
 }
 
 impl Drop for Advertiser {

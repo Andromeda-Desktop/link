@@ -4,6 +4,7 @@
 # legs fails even with the right code; a wrong code fails and burns the window; with multicast dropped on the phone side
 # the phone still reconnects through its last-known address after a daemon restart, and the second reconnect resumes the
 # TLS session; QR pairing works without multicast; D-Bus shows live sessions; unpairing from either side is honoured; a
+# phone unpaired while it was away pairs again at its first attempt; a
 # pairing attempt that outlives its window cannot close the window that replaced it. Every control message the phone saw
 # is validated against api/messages.cddl.
 # Writes results.jsonl, transcript.jsonl, relay.jsonl, linkd.log to $OUT (default ./artifacts/link-pair).
@@ -128,6 +129,13 @@ link Unpair "$PHONE3_ID" > /dev/null
 OUTPUT=$(phone phone3 connect) || fail "unpaired phone errored instead of forgetting"
 echo "$OUTPUT" | grep -q '"forgotten"' || fail "phone3 did not forget the desktop: $OUTPUT"
 record "$(echo "$OUTPUT" | sed 's/^{/{"step":"desktop-unpair-honoured",/')"
+
+# phone4 was unpaired above and has not been back since, so it still thinks it is paired.
+CODE=$(pairing 1)
+OUTPUT=$(phone phone4 pair --code "$CODE" --addr "10.77.0.1:$PORT") || fail "a phone unpaired while away did not pair at once"
+PHONE4_ID=$(devices | grep -o "'[0-9a-f]\{32\}', 'phone4'" | cut -d"'" -f2)
+link Unpair "$PHONE4_ID" > /dev/null
+record "$(echo "$OUTPUT" | sed 's/^{/{"step":"pair-after-unpair-while-away",/')"
 
 OUTPUT=$(phone phone1 unpair) || fail "phone-side unpair"
 record "$(echo "$OUTPUT" | sed 's/^{/{"step":"phone-unpair",/')"

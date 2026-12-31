@@ -1,0 +1,36 @@
+[Unit]
+Description=Andromeda Link touchpad of one session
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStartPre=-+/usr/bin/modprobe -q uinput
+ExecStart=/usr/bin/andromeda-link-touchpad
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+DevicePolicy=closed
+DeviceAllow=/dev/uinput rw
+IPAddressDeny=any
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+MemoryMax=32M
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+TasksMax=8

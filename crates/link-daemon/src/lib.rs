@@ -1,6 +1,7 @@
 //! `andromeda-linkd`: the desktop side of Link. No UI; clients drive it over `org.andromeda.Link1`, on the session bus
 //! or, where there is none, on a Unix socket or a named pipe.
 
+mod asking;
 #[cfg(windows)]
 mod autostart;
 mod bluetooth;
@@ -59,10 +60,11 @@ use std::sync::Arc;
 use anyhow::Context;
 use link_core::identity::Identity;
 use link_core::inbox::Inbox;
+use link_core::path::PathSocket;
 use link_core::proto::CloseCode;
 use link_core::store::Store;
 use link_core::transfer;
-use link_core::transport::PathServer;
+use link_core::transport::{DEFAULT_PORT, PathServer};
 #[cfg(unix)]
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{mpsc, oneshot};
@@ -143,7 +145,10 @@ async fn run() -> anyhow::Result<()> {
     let (hub, handle, snapshots, events) =
         hub::Hub::new(identity.spki().clone(), store, paths, desktop_media, transfers, puncher, mdns.clone());
     #[cfg(windows)]
-    win_net::start(handle.clone(), mdns.clone(), port);
+    win_net::start(handle.clone(), mdns.clone(), endpoint.clone());
+    if port != DEFAULT_PORT {
+        tokio::spawn(take_default_port(server.socket.clone(), handle.clone()));
+    }
     let (bluetooth_ready, bluetooth) = oneshot::channel();
     tokio::spawn({
         let hub = handle.clone();
@@ -153,12 +158,13 @@ async fn run() -> anyhow::Result<()> {
         async move {
             #[cfg_attr(not(target_os = "linux"), expect(unused_mut, reason = "only BlueZ takes LE channels"))]
             let mut bluetooth = bluetooth::Bluetooth::start().await;
+            let accept = bluetooth.unbonded();
             #[cfg(target_os = "linux")]
             {
-                bluetooth.le = l2cap::start(socket, bluetooth.on_radio());
+                bluetooth.le = l2cap::start(socket, bluetooth.on_radio(), accept.subscribe()).await;
             }
             if let Some(address) = &bluetooth.address {
-                hub.set_bluetooth(address.clone(), bluetooth.unbonded(), bluetooth.pairing_beacon()).await;
+                hub.set_bluetooth(address.clone(), accept, bluetooth.pairing_beacon()).await;
             }
             drop(bluetooth_ready.send(bluetooth));
         }
@@ -262,9 +268,6 @@ async fn serve_api(
 /// How long shutdown waits for every session's close to go out before the links under them drop.
 const SHUTDOWN_CLOSE: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// Unassigned at IANA; the ufw profile `Andromeda Link` opens it.
-const DEFAULT_PORT: u16 = 4717;
-
 /// Binds [`DEFAULT_PORT`], the one the firewall opens, else the port of the last run, where phones dial first, else
 /// any. On IPv4 alone where the kernel has no IPv6, as the phone does.
 fn bind(identity: &Identity, last: u16) -> anyhow::Result<PathServer> {
@@ -286,6 +289,31 @@ fn bind(identity: &Identity, last: u16) -> anyhow::Result<PathServer> {
         })
         .or_else(|_| PathServer::bind(identity, addr(0)))
         .context("binding the QUIC endpoint")
+}
+
+/// How often linkd tries [`DEFAULT_PORT`] while another process holds it.
+const PORT_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Listens on [`DEFAULT_PORT`] too once its holder leaves (another user's linkd, such as the login screen's, or one
+/// that is still closing): a firewall drops phones that dial any other port.
+async fn take_default_port(socket: Arc<PathSocket>, hub: hub::HubHandle) {
+    let taken = async {
+        let address = SocketAddr::new(quinn::AsyncUdpSocket::local_addr(&*socket)?.ip(), DEFAULT_PORT);
+        let udp = loop {
+            tokio::time::sleep(PORT_RETRY).await;
+            if let Ok(udp) = std::net::UdpSocket::bind(address) {
+                break udp;
+            }
+        };
+        socket.listen_also(udp)
+    };
+    match taken.await {
+        Ok(()) => {
+            log::info!("port {DEFAULT_PORT} is free; listening on it");
+            hub.set_port(DEFAULT_PORT).await;
+        }
+        Err(error) => log::error!("listening on port {DEFAULT_PORT} too: {error}"),
+    }
 }
 
 /// Never resolves; on each kernel address change it makes the mDNS responder recheck, so after resume or a network

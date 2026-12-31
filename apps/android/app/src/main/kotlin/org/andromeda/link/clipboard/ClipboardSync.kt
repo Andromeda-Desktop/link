@@ -7,10 +7,12 @@ import android.content.Context
 import android.net.Uri
 import android.text.Html
 import androidx.core.content.edit
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ProcessLifecycleOwner
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.andromeda.link.core.data.LinkRepository
 import org.andromeda.link.core.domain.ClipPart
 import org.andromeda.link.core.domain.IncomingClip
@@ -18,7 +20,7 @@ import org.andromeda.link.core.domain.IncomingClip
 /**
  * Desktop to phone: text and HTML are set at once, other types as a `content://` URI [ClipProvider] pulls when an app
  * reads it. A clip set here carries [LABEL], so reading it back never offers it again. With "Clear synced clips" on, a
- * desktop clip is cleared after two minutes unless the clipboard changed since.
+ * desktop clip is cleared after two minutes when it is known to be on the clipboard still: see [mayClear].
  */
 class ClipboardSync(
     private val context: Context,
@@ -78,6 +80,7 @@ class ClipboardSync(
     /** Puts a history entry back on the clipboard; one from a desktop keeps [LABEL], so it is not sent back. */
     fun copyAgain(entry: ClipEntry) {
         val text = entry.text ?: return
+        changedLocally()
         val mimes = listOfNotNull(ClipDescription.MIMETYPE_TEXT_PLAIN, entry.html?.let { ClipDescription.MIMETYPE_TEXT_HTML })
         val label = if (entry.incoming) LABEL else HISTORY_LABEL
         clipboard.setPrimaryClip(ClipData(ClipDescription(label, mimes.toTypedArray()), ClipData.Item(text, entry.html)))
@@ -143,12 +146,24 @@ class ClipboardSync(
         clear =
             if (clearsSynced) {
                 scope.launch {
-                    delay(CLEAR_AFTER_MS)
-                    clipboard.clearPrimaryClip()
+                    var watched = true
+                    withTimeoutOrNull(CLEAR_AFTER_MS) { ClipEvents.mode.collect { if (it is CaptureMode.Off) watched = false } }
+                    clearSynced(watched)
                 }
             } else {
                 null
             }
+    }
+
+    private fun clearSynced(watched: Boolean) {
+        val foreground =
+            ProcessLifecycleOwner
+                .get()
+                .lifecycle.currentState
+                .isAtLeast(Lifecycle.State.STARTED)
+        // Android refuses a read in the background and logs it, which the watcher would take for a new copy.
+        val description = if (foreground || !watched) clipboard.primaryClipDescription else null
+        if (mayClear(description != null, description?.label, watched)) clipboard.clearPrimaryClip()
     }
 
     companion object {
@@ -173,3 +188,13 @@ class ClipboardSync(
             (0 until description.mimeTypeCount).map(description::getMimeType).filter { '*' !in it }
     }
 }
+
+/**
+ * Whether the clipboard still holds the desktop's clip and not a copy of the user's own. When Android shows this app the
+ * clip, its [label] says so. Hidden, only a [ClipboardWatcher] that ran all along knows: it ends the timer at a new copy.
+ */
+internal fun mayClear(
+    shown: Boolean,
+    label: CharSequence?,
+    watched: Boolean,
+): Boolean = if (shown) label == ClipboardSync.LABEL else watched
