@@ -155,9 +155,9 @@ class VideoEncoder private constructor(
             return VideoCodec.entries.filter { codec ->
                 encoders.any { info ->
                     info.supportedTypes.any { it.equals(codec.mime, ignoreCase = true) } &&
-                        info.getCapabilitiesForType(codec.mime).videoCapabilities.let {
+                        info.getCapabilitiesForType(codec.mime).videoCapabilities?.let {
                             it.isSizeSupported(width, height) && it.isSizeSupported(height, width)
-                        }
+                        } ?: false
                 }
             }
         }
@@ -195,7 +195,7 @@ class VideoEncoder private constructor(
                 }
             if (capabilities.profileLevels.any { it.profile == profile }) setInteger(MediaFormat.KEY_PROFILE, profile)
             val modes = capabilities.encoderCapabilities
-            if (modes.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)) {
+            if (modes?.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR) == true) {
                 setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
             }
         }

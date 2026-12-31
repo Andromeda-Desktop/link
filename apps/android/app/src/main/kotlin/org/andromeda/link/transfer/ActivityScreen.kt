@@ -104,15 +104,16 @@ fun ActivityScreen(
     val busy by viewModel.busy.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val resources = LocalResources.current
     var filter by rememberSaveable { mutableStateOf(Filter.All) }
     var openFailure by remember { mutableStateOf<String?>(null) }
     val open: (() -> Intent?) -> Unit = { intent ->
         try {
-            intent()?.let(context::startActivity) ?: run { openFailure = context.getString(R.string.activity_file_gone) }
+            intent()?.let(context::startActivity) ?: run { openFailure = resources.getString(R.string.activity_file_gone) }
         } catch (_: ActivityNotFoundException) {
-            openFailure = context.getString(R.string.activity_no_file_app)
+            openFailure = resources.getString(R.string.activity_no_file_app)
         } catch (error: SecurityException) {
-            openFailure = context.getString(R.string.failure_other, error.message.orEmpty())
+            openFailure = resources.getString(R.string.failure_other, error.message.orEmpty())
         }
     }
     val toast =
