@@ -24,7 +24,7 @@ data class Desktop(
 /** Reconnecting: a session is open but the desktop's heartbeats are late. */
 enum class DesktopLink { Live, Reconnecting, Offline }
 
-/** This phone's switches for one desktop; all but browsing, the screen, messages, the microphone and webcam on after pairing. */
+/** This phone's switches for one desktop; all but browsing, the screen, messages, the microphone, webcam and apps on after pairing. */
 data class Sharing(
     val clipboard: Boolean = true,
     val files: Boolean = true,
@@ -38,6 +38,7 @@ data class Sharing(
     val speaker: Boolean = true,
     val mic: Boolean = false,
     val webcam: Boolean = false,
+    val apps: Boolean = false,
 ) {
     fun allows(feature: Feature): Boolean =
         when (feature) {
@@ -53,12 +54,13 @@ data class Sharing(
             Feature.Speaker -> speaker
             Feature.Mic -> mic
             Feature.Webcam -> webcam
+            Feature.Apps -> apps
         }
 }
 
-enum class Feature { Clipboard, Files, Notifications, Media, Ring, Calls, Browse, Screen, Messages, Speaker, Mic, Webcam }
+enum class Feature { Clipboard, Files, Notifications, Media, Ring, Calls, Browse, Screen, Messages, Speaker, Mic, Webcam, Apps }
 
-/** A desktop asks to turn on [feature] (e.g. `"browse"`). */
+/** A desktop asks to turn on [feature] (`"browse"` or `"apps"`). */
 data class SharingAsk(
     val desktopId: String,
     val feature: String,

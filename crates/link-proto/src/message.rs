@@ -93,6 +93,10 @@ pub const PHOTOS_RECENT: &str = "feature:photos-recent";
 /// video's `video`); older phones close a session on the field.
 pub const PHOTOS_PAGE: &str = "feature:photos-page";
 
+/// A phone's hello carries this when it shows its apps under `/Apps` to desktops whose apps switch is on, and takes a
+/// `sharing-ask` for `apps`.
+pub const APPS: &str = "feature:apps";
+
 /// A hello carries this when its side takes the contacts and text message types; older peers close a session on them.
 pub const MESSAGES: &str = "feature:messages";
 
