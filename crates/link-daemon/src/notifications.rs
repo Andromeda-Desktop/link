@@ -155,6 +155,7 @@ mod tests {
             actions: Vec::new(),
             alert_once,
             replies: Vec::new(),
+            category: String::new(),
         }
     }
 

@@ -117,6 +117,9 @@ pub const NOTIFICATION_SYNC: &str = "feature:notification-sync";
 /// A desktop's hello carries this when its `notification-posted` takes `replies`; older desktops close a session on it.
 pub const NOTIFICATION_REPLIES: &str = "feature:notification-replies";
 
+/// A desktop's hello carries this when its `notification-posted` takes `category`; older desktops close a session on it.
+pub const NOTIFICATION_CATEGORY: &str = "feature:notification-category";
+
 /// Both hellos carry this when the peer takes `clip-offer`'s `sizes`, `origin`, and `at`, and serves each type's own
 /// bytes; older peers close a session on those fields.
 pub const CLIP_ITEMS: &str = "feature:clip-items";

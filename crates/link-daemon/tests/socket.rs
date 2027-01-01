@@ -117,7 +117,8 @@ async fn method_reply_and_signal_cross_the_socket() {
     let live = caller.live_notifications().await.expect("LiveNotifications over the socket");
     let [id, app, title, text] = ["chat", "Messages", "Ann", "Hi"].map(str::to_owned);
     let reply = ("0".to_owned(), "Reply".to_owned(), true);
-    let shown = (PHONE.to_owned(), id, app, title, text, Vec::<u8>::new(), vec![reply], vec!["Yes".to_owned()]);
+    let (icon, replies, category) = (Vec::<u8>::new(), vec!["Yes".to_owned()], String::new());
+    let shown = (PHONE.to_owned(), id, app, title, text, icon, vec![reply], replies, category);
     assert_eq!(live, [shown]);
     drop(daemon);
 }

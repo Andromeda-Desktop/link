@@ -1283,6 +1283,7 @@ private fun PhoneNotification.toFfi() =
         icon = icon,
         actions = actions.map { FfiNotificationButton(it.id, it.label, it.reply) },
         alertOnce = alertOnce,
+        category = category,
         replies = replies,
     )
 

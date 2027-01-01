@@ -18,6 +18,7 @@ const INLINE_REPLY: &str = "inline-reply";
 /// The Andromeda shell sends the reply text as an `ActionInvoked` key; KDE sends `NotificationReplied`.
 const INLINE_REPLY_PREFIX: &str = "inline-reply::";
 /// The `NotificationClosed` reason for a user's dismissal.
+const EXPIRED: u32 = 1;
 const DISMISSED: u32 = 2;
 const MAX_ICON_SIDE: u32 = 256;
 /// Phone notifications on show per phone; older ones fold into one "N more from <phone>".
@@ -40,6 +41,8 @@ pub struct Posted {
     pub actions: Vec<(String, String, bool)>,
     /// False: replace the shown one without a sound.
     pub alert: bool,
+    /// Android's, or empty.
+    pub category: String,
 }
 
 impl From<&link_api::NotificationPostedArgs<'_>> for Posted {
@@ -53,13 +56,14 @@ impl From<&link_api::NotificationPostedArgs<'_>> for Posted {
             icon: args.icon.clone(),
             actions: args.actions.iter().map(|&(id, label, reply)| (id.to_owned(), label.to_owned(), reply)).collect(),
             alert: args.alert,
+            category: args.category.to_owned(),
         }
     }
 }
 
 impl From<LiveNotification> for Posted {
-    fn from((device, id, app, title, text, icon, actions, _): LiveNotification) -> Self {
-        Self { device, id, app, title, text, icon, actions, alert: false }
+    fn from((device, id, app, title, text, icon, actions, _, category): LiveNotification) -> Self {
+        Self { device, id, app, title, text, icon, actions, alert: false, category }
     }
 }
 
@@ -76,8 +80,9 @@ impl Posted {
     }
 }
 
-/// `LiveNotifications`' (device id, id, app, title, text, icon, actions, replies).
-type LiveNotification = (String, String, String, String, String, Vec<u8>, Vec<(String, String, bool)>, Vec<String>);
+/// `LiveNotifications`' (device id, id, app, title, text, icon, actions, replies, category).
+type LiveNotification =
+    (String, String, String, String, String, Vec<u8>, Vec<(String, String, bool)>, Vec<String>, String);
 
 /// The lock's `ActiveChanged` signals, and changes of `NotificationsWhileLocked` and `NotificationsOff`.
 pub type Watches = (
@@ -91,6 +96,8 @@ struct Mirrored {
     id: String,
     reply_action: Option<String>,
     acted: bool,
+    /// Its banner timed out: it no longer counts against [`MAX_SHOWN`].
+    expired: bool,
     icon: Option<PathBuf>,
     /// Order of showing, so the cap folds the oldest.
     seq: u64,
@@ -194,6 +201,7 @@ impl Notifications {
                     id: seen.id.clone(),
                     reply_action: None,
                     acted: false,
+                    expired: false,
                     icon: None,
                     seq: self.next_seq,
                 };
@@ -416,6 +424,9 @@ impl Notifications {
         if !posted.alert {
             hints.insert("suppress-sound", Variant::from(true));
         }
+        if !posted.category.is_empty() {
+            hints.insert("category", Variant::from(posted.category.as_str()));
+        }
         if let Some(path) = &icon {
             hints.insert("image-path", Variant::from(path.to_string_lossy().into_owned()));
         }
@@ -433,8 +444,15 @@ impl Notifications {
         self.next_seq += 1;
         self.seen.insert((posted.device.clone(), posted.id.clone()), posted.digest());
         let device = posted.device.clone();
-        let mirrored =
-            Mirrored { device: posted.device, id: posted.id, reply_action, acted: false, icon, seq: self.next_seq };
+        let mirrored = Mirrored {
+            device: posted.device,
+            id: posted.id,
+            reply_action,
+            acted: false,
+            expired: false,
+            icon,
+            seq: self.next_seq,
+        };
         self.shown.insert(shown, mirrored);
         self.fold(&device).await;
     }
@@ -444,7 +462,7 @@ impl Notifications {
         let mut on_show: Vec<(u64, u32)> = self
             .shown
             .iter()
-            .filter(|(_, mirrored)| mirrored.device == device)
+            .filter(|(_, mirrored)| mirrored.device == device && !mirrored.expired)
             .map(|(shown, mirrored)| (mirrored.seq, *shown))
             .collect();
         if on_show.len() <= MAX_SHOWN {
@@ -561,6 +579,13 @@ impl Notifications {
         self.access_off.values_mut().filter(|notice| **notice == shown).for_each(|notice| *notice = 0);
         if self.count == shown {
             self.count = 0;
+        }
+        // Timed out, it still stands in the server's history: the phone's next post of it takes its place.
+        if reason == EXPIRED
+            && let Some(mirrored) = self.shown.get_mut(&shown)
+        {
+            mirrored.expired = true;
+            return;
         }
         let mirrored = self.forget(shown).await;
         self.save().await;

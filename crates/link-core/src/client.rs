@@ -17,10 +17,11 @@ use link_proto::CloseCode;
 use link_proto::message::{
     CALL_APP, CALLS, CAN_CONTROL, CLIP_CLOCK, CLIP_ITEMS, Call, CameraRequest, Codec, FsRefusal, GROUP_CHANNEL,
     HotspotEnd, LATE_HASH, MAX_PUNCH_ADDRESSES, MAX_SNAPSHOT, MESSAGES, MIRROR_STREAMS, Message, MessagesRefusal,
-    MirrorRequest, MirrorStarted, MirrorStop, NOTIFICATION_REPLIES, NOTIFICATION_SYNC, NetworkKind, NotificationDigest,
-    NotificationPosted, NotificationRemoved, NotificationSnapshot, PRESENTING, PhotoRefusal, Punch, SCREEN_SHAPE,
-    SHARE_OUTBOX, SHARING, STATUS_SIGNAL, STATUS_STORAGE, STATUS_TOGGLES, SYSTEM_CONTROL, ScreenShape, Share, Sharing,
-    SharingAnswer, SharingAsk, Status, SystemCommand, SystemResult, TEXTS_MMS, TransferId, WIFI_DIRECT_JOIN,
+    MirrorRequest, MirrorStarted, MirrorStop, NOTIFICATION_CATEGORY, NOTIFICATION_REPLIES, NOTIFICATION_SYNC,
+    NetworkKind, NotificationDigest, NotificationPosted, NotificationRemoved, NotificationSnapshot, PRESENTING,
+    PhotoRefusal, Punch, SCREEN_SHAPE, SHARE_OUTBOX, SHARING, STATUS_SIGNAL, STATUS_STORAGE, STATUS_TOGGLES,
+    SYSTEM_CONTROL, ScreenShape, Share, Sharing, SharingAnswer, SharingAsk, Status, SystemCommand, SystemResult,
+    TEXTS_MMS, TransferId, WIFI_DIRECT_JOIN,
 };
 use link_proto::session::Role;
 use tokio::sync::{mpsc, oneshot};
@@ -976,11 +977,17 @@ struct Takes {
     sync: bool,
     /// [`NOTIFICATION_REPLIES`]: `replies`.
     replies: bool,
+    /// [`NOTIFICATION_CATEGORY`]: `category`.
+    category: bool,
 }
 
 impl Takes {
     fn of(peer: &Peer) -> Self {
-        Self { sync: peer.has(NOTIFICATION_SYNC), replies: peer.has(NOTIFICATION_REPLIES) }
+        Self {
+            sync: peer.has(NOTIFICATION_SYNC),
+            replies: peer.has(NOTIFICATION_REPLIES),
+            category: peer.has(NOTIFICATION_CATEGORY),
+        }
     }
 }
 
@@ -990,6 +997,7 @@ fn for_desktop(message: Message, takes: Takes) -> Message {
         Message::NotificationPosted(posted) => Message::NotificationPosted(NotificationPosted {
             alert_once: posted.alert_once && takes.sync,
             replies: if takes.replies { posted.replies } else { Vec::new() },
+            category: if takes.category { posted.category } else { String::new() },
             ..posted
         }),
         message => message,
@@ -998,11 +1006,17 @@ fn for_desktop(message: Message, takes: Takes) -> Message {
 
 /// The digest of what [`for_desktop`] sends, as the desktop computes it.
 fn shown_digest(posted: &NotificationPosted, takes: Takes) -> u64 {
-    if takes.replies || posted.replies.is_empty() {
-        posted.digest()
-    } else {
-        NotificationPosted { replies: Vec::new(), ..posted.clone() }.digest()
+    if (takes.replies || posted.replies.is_empty()) && (takes.category || posted.category.is_empty()) {
+        return posted.digest();
     }
+    let mut sent = posted.clone();
+    if !takes.replies {
+        sent.replies.clear();
+    }
+    if !takes.category {
+        sent.category.clear();
+    }
+    sent.digest()
 }
 
 /// Asks the desktop to punch toward this phone's addresses: `observed`, the relay's view of its NAT mapping, first.
@@ -1496,9 +1510,11 @@ mod tests {
                 actions: vec![NotificationButton { id: "0".to_owned(), label: "Reply".to_owned(), reply: true }],
                 alert_once,
                 replies,
+                category: if alert_once { "msg".to_owned() } else { String::new() },
             };
-            for (sync, replies) in [(false, false), (false, true), (true, false), (true, true)] {
-                let takes = Takes { sync, replies };
+            for mix in 0..8_u8 {
+                let (sync, replies, category) = (mix & 1 != 0, mix & 2 != 0, mix & 4 != 0);
+                let takes = Takes { sync, replies, category };
                 let Message::NotificationPosted(sent) = for_desktop(Message::NotificationPosted(posted.clone()), takes)
                 else {
                     unreachable!()
@@ -1506,6 +1522,7 @@ mod tests {
                 assert_eq!(shown_digest(&posted, takes), sent.digest(), "{takes:?}");
                 assert!(sync || !sent.alert_once, "{takes:?}");
                 assert!(replies || sent.replies.is_empty(), "{takes:?}");
+                assert_eq!(sent.category, if category { posted.category.as_str() } else { "" }, "{takes:?}");
                 assert_eq!(sent.replies.len(), if replies { posted.replies.len() } else { 0 }, "{takes:?}");
             }
         }
@@ -1619,6 +1636,7 @@ mod tests {
             actions: Vec::new(),
             alert_once: false,
             replies: Vec::new(),
+            category: String::new(),
         };
         actor.notifications = Some(vec![posted("off"), posted("on")]);
         for (switch, key) in [(false, "off"), (true, "on")] {

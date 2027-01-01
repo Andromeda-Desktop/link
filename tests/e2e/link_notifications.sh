@@ -39,7 +39,7 @@ unset WAYLAND_DISPLAY DISPLAY
 export XDG_RUNTIME_DIR=$RUNTIME
 
 say() { printf '%s\n' "$*" >&3; }
-post() { say "notify {\"id\":\"$1\",\"app\":\"Messages\",\"title\":\"Ann\",\"text\":\"$2\",\"actions\":[{\"id\":\"0\",\"label\":\"Read\",\"reply\":false}]}"; }
+post() { say "notify {\"id\":\"$1\",\"app\":\"Messages\",\"title\":\"Ann\",\"text\":\"$2\",\"category\":\"msg\",\"actions\":[{\"id\":\"0\",\"label\":\"Read\",\"reply\":false}]}"; }
 # The shell's calls, one a line: "notify <id> <text or summary> <quiet|alert>" and "close <id>".
 calls() {
   python3 -c '

@@ -288,6 +288,7 @@ pub fn notification(value: &Value) -> anyhow::Result<NotificationPosted> {
             .iter()
             .map(|reply| reply.as_str().map(str::to_owned).context("a reply that is not text"))
             .collect::<anyhow::Result<_>>()?,
+        category: value["category"].as_str().unwrap_or_default().to_owned(),
     })
 }
 

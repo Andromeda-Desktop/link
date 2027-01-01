@@ -274,6 +274,7 @@ mod tests {
             actions: vec![NotificationButton { id: "0".to_owned(), label: "Reply".to_owned(), reply: true }],
             alert_once: false,
             replies: vec!["On my way".to_owned()],
+            category: "msg".to_owned(),
         }
     }
 

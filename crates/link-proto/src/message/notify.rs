@@ -10,6 +10,7 @@ pub const MAX_ACTIONS: usize = 3;
 pub const MAX_ACTION_LEN: usize = 64;
 /// Suggested replies of one notification, each at most [`MAX_ACTION_LEN`] bytes.
 pub const MAX_REPLIES: usize = 3;
+pub const MAX_CATEGORY_LEN: usize = 64;
 /// Notifications in a snapshot or a pull: 200 of the longest ids fit a frame.
 pub const MAX_SNAPSHOT: usize = 200;
 
@@ -40,6 +41,10 @@ pub struct NotificationPosted {
     /// reply action's `reply_text`. Only to desktops with [`NOTIFICATION_REPLIES`], and only with a reply action.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replies: Vec<String>,
+    /// Android's `Notification.category` ("msg", "alarm", "promo"), empty for none: the desktop decides by it what may
+    /// interrupt. Only to desktops with [`NOTIFICATION_CATEGORY`].
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub category: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,6 +114,9 @@ impl NotificationPosted {
         for reply in &self.replies {
             feed(reply.as_bytes());
         }
+        if !self.category.is_empty() {
+            feed(self.category.as_bytes());
+        }
         hash
     }
 
@@ -125,6 +133,7 @@ impl NotificationPosted {
                 .all(|action| sized(&action.id, 1, MAX_ACTION_LEN) && sized(&action.label, 1, MAX_ACTION_LEN))
             && self.replies.len() <= MAX_REPLIES
             && self.replies.iter().all(|reply| sized(reply, 1, MAX_ACTION_LEN))
+            && sized(&self.category, 0, MAX_CATEGORY_LEN)
             && (self.replies.is_empty() || self.actions.iter().any(|action| action.reply))
     }
 }

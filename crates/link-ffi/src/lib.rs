@@ -195,16 +195,18 @@ pub struct PhoneNotification {
     pub alert_once: bool,
     /// Suggested replies; the core sends them only to desktops that take them.
     pub replies: Vec<String>,
+    /// Android's `Notification.category`, or empty; the core sends it only to desktops that take it.
+    pub category: String,
 }
 
 impl From<PhoneNotification> for message::NotificationPosted {
     fn from(notification: PhoneNotification) -> Self {
-        let PhoneNotification { id, app, title, text, icon, actions, alert_once, replies } = notification;
+        let PhoneNotification { id, app, title, text, icon, actions, alert_once, replies, category } = notification;
         let actions = actions
             .into_iter()
             .map(|action| message::NotificationButton { id: action.id, label: action.label, reply: action.reply })
             .collect();
-        Self { id, app, title, text, icon, actions, alert_once, replies }
+        Self { id, app, title, text, icon, actions, alert_once, replies, category }
     }
 }
 
