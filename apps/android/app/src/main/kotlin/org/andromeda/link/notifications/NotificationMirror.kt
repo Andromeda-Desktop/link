@@ -248,6 +248,7 @@ class NotificationMirror(
             actions = actions,
             alertOnce = alertOnce || (sbn.key in mirrored && notification.flags and Notification.FLAG_ONLY_ALERT_ONCE != 0),
             replies = replies(notification, ranking, actions),
+            category = notification.category.orEmpty().truncateUtf8(NotificationLimits.CATEGORY),
         )
     }
 

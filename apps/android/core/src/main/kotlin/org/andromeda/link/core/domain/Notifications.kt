@@ -19,6 +19,8 @@ class PhoneNotification(
     val alertOnce: Boolean = false,
     /** Suggested replies, only with a reply action; a pick comes back as that action's reply text. */
     val replies: List<String> = emptyList(),
+    /** `Notification.category`, or empty: the desktop decides by it what may interrupt. */
+    val category: String = "",
 )
 
 /** What a desktop asks of a mirrored notification. */
@@ -47,6 +49,7 @@ object NotificationLimits {
     const val ACTION = 64
     const val ACTIONS = 3
     const val REPLIES = 3
+    const val CATEGORY = 64
     const val ICON = 16 * 1024
 }
 

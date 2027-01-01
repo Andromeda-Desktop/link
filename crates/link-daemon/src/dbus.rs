@@ -955,6 +955,7 @@ impl Link {
         actions: Vec<(String, String, bool)>,
         alert: bool,
         replies: Vec<String>,
+        category: &str,
     ) -> zbus::Result<()>;
 
     #[zbus(signal)]
@@ -1439,8 +1440,8 @@ fn wire_name(value: &impl serde::Serialize) -> String {
     }
 }
 
-/// (device id, id, app, title, text, icon, actions, replies), an action as (id, label, takes a reply).
-type LiveNotification = (String, String, String, String, String, Vec<u8>, Vec<Action>, Vec<String>);
+/// (device id, id, app, title, text, icon, actions, replies, category), an action as (id, label, takes a reply).
+type LiveNotification = (String, String, String, String, String, Vec<u8>, Vec<Action>, Vec<String>, String);
 type Action = (String, String, bool);
 
 fn actions(buttons: Vec<NotificationButton>) -> Vec<Action> {
@@ -1449,7 +1450,8 @@ fn actions(buttons: Vec<NotificationButton>) -> Vec<Action> {
 
 fn live_notification((device, live): (DeviceId, NotificationPosted)) -> LiveNotification {
     let icon = live.icon.unwrap_or_default();
-    (device.to_string(), live.id, live.app, live.title, live.text, icon, actions(live.actions), live.replies)
+    let actions = actions(live.actions);
+    (device.to_string(), live.id, live.app, live.title, live.text, icon, actions, live.replies, live.category)
 }
 
 async fn emit_posted(
@@ -1471,6 +1473,7 @@ async fn emit_posted(
         actions,
         alert,
         posted.replies,
+        &posted.category,
     )
     .await
 }
