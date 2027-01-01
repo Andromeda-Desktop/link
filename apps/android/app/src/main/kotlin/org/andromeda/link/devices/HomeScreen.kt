@@ -78,6 +78,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import org.andromeda.link.AppContainer
 import org.andromeda.link.R
+import org.andromeda.link.core.data.LocalNetwork
 import org.andromeda.link.core.domain.Desktop
 import org.andromeda.link.core.domain.DesktopLink
 import org.andromeda.link.core.domain.DesktopPlayer
@@ -165,18 +166,21 @@ fun HomeScreen(
     val pickOpen by remember { derivedStateOf { pick.value.open } }
     val context = LocalContext.current
     val resources = LocalResources.current
-    val notificationPermission =
-        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            if (granted) viewModel.notificationsAllowed()
+    val permissions =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
+            if (granted[Manifest.permission.POST_NOTIFICATIONS] == true) viewModel.notificationsAllowed()
         }
     val paired = state.desktops.isNotEmpty()
-    // Asked once a desktop is paired, the first moment one can send this phone anything to notify about.
+    // Asked once a desktop is paired, the first moment one can send this phone anything to notify about. The local
+    // network was asked for before pairing, but an update from a Link made for Android 16 lost it.
     LaunchedEffect(paired) {
-        val needed =
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
-                PackageManager.PERMISSION_GRANTED
-        if (paired && needed) notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        val wanted =
+            buildList {
+                addAll(LocalNetwork.permissions)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        val missing = wanted.filter { ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED }
+        if (paired && missing.isNotEmpty()) permissions.launch(missing.toTypedArray())
     }
     LifecycleResumeEffect(Unit) {
         picker.refresh()

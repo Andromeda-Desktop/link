@@ -137,8 +137,7 @@ async fn pump_video(socket: crate::local::Stream, sender: &MirrorSender) -> anyh
     let read_loop = async {
         let mut socket = socket;
         let mut configured = false;
-        let result = loop {
-            let Some(mut unit) = read_unit(&mut socket).await? else { break Ok(()) };
+        while let Some(mut unit) = read_unit(&mut socket).await? {
             if unit.flags & MIRROR_CONFIG != 0 {
                 crate::low_delay::rewrite(&mut unit.data);
                 unit.flags |= MIRROR_KEYFRAME;
@@ -151,9 +150,6 @@ async fn pump_video(socket: crate::local::Stream, sender: &MirrorSender) -> anyh
             while let Some(next_unit) = pending.take() {
                 let outcome = {
                     let mut state = queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if state.closed {
-                        return Ok(());
-                    }
                     let stalled = state.units.len() >= PREEMPT_QUEUE
                         || state.sending_since.is_some_and(|at| at.elapsed() >= PREEMPT_STALL);
                     if keyframe && stalled {
@@ -178,10 +174,10 @@ async fn pump_video(socket: crate::local::Stream, sender: &MirrorSender) -> anyh
                     None => space.notified().await,
                 }
             }
-        };
+        }
         queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner).closed = true;
         ready.notify_one();
-        result
+        anyhow::Ok(())
     };
 
     let write_loop = async {
@@ -205,19 +201,14 @@ async fn pump_video(socket: crate::local::Stream, sender: &MirrorSender) -> anyh
                 ready.notified().await;
                 continue;
             };
-            let sent = sender.send(&unit).await;
+            sender.send(&unit).await?;
             queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner).sending_since = None;
-            if let Err(error) = sent {
-                queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner).closed = true;
-                space.notify_one();
-                return Err(anyhow::Error::from(error));
-            }
         }
     };
 
-    let (read_res, write_res) = tokio::join!(read_loop, write_loop);
-    write_res?;
-    read_res
+    // An error of either side ends both; the socket's end lets the queued units go out first.
+    tokio::try_join!(read_loop, write_loop)?;
+    Ok(())
 }
 
 async fn pump_direct(mut socket: crate::local::Stream, sender: &MirrorSender) -> anyhow::Result<()> {
@@ -261,6 +252,23 @@ mod tests {
 
         speakers.start(id.clone(), async {});
         assert_eq!(speakers.ended().await, Some(id));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_broken_unit_from_the_session_ends_the_pump() -> anyhow::Result<()> {
+        use tokio::io::AsyncWriteExt as _;
+
+        let rig = crate::hub::testing::Rig::new("remote-broken-unit");
+        let (session, _hello, _phone) = rig.session().await;
+        let sender = MirrorSender::open(&session, link_core::mirror::VideoKind::Mirror, 16, 16, None, true).await?;
+        let (ours, mut theirs) = tokio::net::UnixStream::pair()?;
+        let mut remotes = Remotes::default();
+        remotes.serve(rig.id.clone(), ours, sender);
+        // A length over the limit; the socket stays open.
+        theirs.write_all(&[0xff; 13]).await?;
+        assert_eq!(tokio::time::timeout(Duration::from_secs(5), remotes.ended()).await?, Some(rig.id.clone()));
         Ok(())
     }
 

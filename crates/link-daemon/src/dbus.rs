@@ -622,12 +622,12 @@ impl Link {
         Ok((total, rows))
     }
 
-    /// Asks the user on the phone to turn on `feature` for this desktop; only `"browse"`.
+    /// Asks the user on the phone to turn on `feature` for this desktop: `"browse"` or `"apps"`.
     async fn ask_sharing(&self, device_id: String, feature: String) -> Result<(), LinkError> {
         let id = DeviceId::parse(&device_id).map_err(|_| LinkError::Rejected("not a device id".to_owned()))?;
         match self.hub.ask_sharing(id, feature).await {
             Ok(()) => Ok(()),
-            Err(AskFailure::Rejected) => Err(LinkError::Rejected("only browse may be asked".to_owned())),
+            Err(AskFailure::Rejected) => Err(LinkError::Rejected("only browse and apps may be asked".to_owned())),
             Err(AskFailure::NotConnected) => Err(LinkError::NotConnected(format!("{device_id} is not connected"))),
             Err(AskFailure::Update) => Err(LinkError::Refused("update".to_owned())),
             Err(AskFailure::Failed(reason)) => Err(LinkError::Failed(reason)),
@@ -2002,9 +2002,9 @@ mod tests {
             localsend,
             localsend_signals: mpsc::unbounded_channel().1,
         };
-        let (hub, handle, snapshots, events) =
+        let (mut hub, handle, snapshots, events) =
             Hub::new(desk.spki().clone(), store, paths, desktop_media, hub_transfers, server.puncher.clone(), None);
-        tokio::spawn(hub.run(std::future::pending()));
+        tokio::spawn(async move { hub.run(std::future::pending()).await });
         let (server_sock, client_sock) = tokio::net::UnixStream::pair().expect("pair");
         let (_nearby_tx, nearby) = watch::channel(Vec::new());
         let link = Link::new(handle.clone(), snapshots.clone(), nearby.clone(), None);

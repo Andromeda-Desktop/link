@@ -1,7 +1,48 @@
 use super::{
-    Admission, Arc, Attempt, CloseCode, DeviceId, Event, Hub, Instant, PairingUri, Peer, Secret, Secrets, Spki, WINDOW,
-    Window, generate_secrets, net, watch,
+    Admission, Arc, Attempt, CloseCode, DeviceId, Event, HashMap, Hub, Instant, PairingUri, Peer, Secret, Secrets,
+    Spki, WINDOW, Window, generate_secrets, net, watch,
 };
+
+/// How many different wrong codes a report takes before it is dropped, so that its code is not guessed.
+const WRONG_CODES: usize = 3;
+
+/// The code each phone reported while Android pairs Bluetooth with it.
+#[derive(Default)]
+pub(super) struct Passkeys(HashMap<DeviceId, Passkey>);
+
+struct Passkey {
+    code: u32,
+    until: Instant,
+    wrong: Vec<u32>,
+}
+
+impl Passkeys {
+    pub(super) fn report(&mut self, id: DeviceId, code: u32, until: Instant) {
+        self.0.insert(id, Passkey { code, until, wrong: Vec::new() });
+    }
+
+    pub(super) fn forget(&mut self, id: &DeviceId) {
+        self.0.remove(id);
+    }
+
+    /// Takes the report of `code`. A miss counts against every report once per code, since the agent's call repeats.
+    pub(super) fn confirm(&mut self, code: u32) -> bool {
+        let now = Instant::now();
+        self.0.retain(|_, passkey| now < passkey.until);
+        let reported = self.0.iter().find(|(_, passkey)| passkey.code == code).map(|(id, _)| id.clone());
+        if let Some(id) = reported {
+            self.0.remove(&id);
+            return true;
+        }
+        self.0.retain(|_, passkey| {
+            if !passkey.wrong.contains(&code) {
+                passkey.wrong.push(code);
+            }
+            passkey.wrong.len() < WRONG_CODES
+        });
+        false
+    }
+}
 
 impl Hub {
     /// Names the adapter in later pairing QR codes and opens it to unbonded devices while a phone is paired and during

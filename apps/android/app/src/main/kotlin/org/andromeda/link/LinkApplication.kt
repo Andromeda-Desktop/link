@@ -24,6 +24,7 @@ import org.andromeda.link.clipboard.LogAccess
 import org.andromeda.link.clipboard.ScreenshotWatcher
 import org.andromeda.link.control.PhoneSpeaker
 import org.andromeda.link.control.Presenting
+import org.andromeda.link.core.data.InstalledApps
 import org.andromeda.link.core.data.LinkRepository
 import org.andromeda.link.core.data.MediaAccess
 import org.andromeda.link.core.data.MediaLibrary
@@ -43,6 +44,7 @@ import org.andromeda.link.notifications.TransferNotifier
 import org.andromeda.link.notifications.showTrashPrompt
 import org.andromeda.link.presence.BluetoothBonding
 import org.andromeda.link.presence.CompanionLink
+import org.andromeda.link.presence.LocalNetworkAccess
 import org.andromeda.link.presence.PhoneControl
 import org.andromeda.link.presence.Presence
 import org.andromeda.link.presence.StatusReporter
@@ -76,6 +78,7 @@ class AppContainer(
     private val transferNotifier = TransferNotifier(application)
     val repository = LinkRepository(application, deviceName(application))
     val presence = Presence(application, repository, scope)
+    val localNetwork = LocalNetworkAccess(application, repository, scope, presence::redial)
     val clipHistory = ClipHistory(File(application.filesDir, "clips.json"))
     val clipboard = ClipboardSync(application, repository, clipHistory, scope)
     val clipboardWatcher = ClipboardWatcher(application, clipboard, scope)
@@ -88,7 +91,7 @@ class AppContainer(
     private val widget = DesktopWidget(application, repository, scope)
     val ringer = Ringer(application, repository, scope)
     val screen = ScreenMirror(application, repository, scope)
-    private val speaker = PhoneSpeaker(repository, scope)
+    private val speaker = PhoneSpeaker(application, repository, presence.maySound, scope)
     val presenting = Presenting(repository::setPresenting)
     val mic = PhoneMic(application, repository, scope)
     val webcam = PhoneWebcam(application, repository, scope)
@@ -100,6 +103,7 @@ class AppContainer(
     val files = PhoneFiles(application)
     val sharingRequests = SharingRequests(application, repository, ::updateBrowseRoots, scope)
     private val library = MediaLibrary(application) { showTrashPrompt(application, it) }
+    private val installedApps = InstalledApps(application)
     private val contacts = PhoneContacts(application) { scope.launch { repository.contactsChanged() } }
     private val texts = PhoneTexts(application) { scope.launch { repository.textsChanged() } }
     private val callLog = PhoneCallLog(application) { scope.launch { repository.callsChanged() } }
@@ -109,6 +113,7 @@ class AppContainer(
         UpdateJob.schedule(application)
         LogAccess.load(application)
         presence.start()
+        localNetwork.start()
         clipboard.start()
         screenshots.start()
         phoneControl.start()
@@ -166,7 +171,7 @@ class AppContainer(
     private suspend fun updateBrowseRoots() {
         val roots = if (files.allFiles()) mapOf("Storage" to files.root.absolutePath) else emptyMap()
         val library = library.takeIf { files.mediaAccess() != MediaAccess.None }
-        repository.setBrowseRoots(roots, library)
+        repository.setBrowseRoots(roots, library, installedApps)
     }
 }
 

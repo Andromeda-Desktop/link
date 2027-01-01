@@ -23,7 +23,7 @@ use link_core::outbox::{self, Outbox, OutboxActor, Seen, Sent};
 use link_core::path::LinkKind;
 use link_core::proto::CloseCode;
 use link_core::proto::message::{
-    CALLS, CAMERA, CAN_CONTROL, CAN_INPUT, CAN_TERMINAL, CAPABILITIES, CLIP_CLOCK, CLIP_ITEMS, CONTROL, Call,
+    APPS, CALLS, CAMERA, CAN_CONTROL, CAN_INPUT, CAN_TERMINAL, CAPABILITIES, CLIP_CLOCK, CLIP_ITEMS, CONTROL, Call,
     CallState, Capabilities, DesktopStatus, FEATURE, FS_STAT, FS_WRITE, Facing, FsRefusal, Hello, Hotspot, HotspotEnd,
     HotspotJoined, LATE_HASH, MAX_SYSTEM_ERROR_LEN, MESSAGES, MediaPlayer, Message, MessagesRefusal,
     NotificationPosted, NotificationPull, PHONE_TOGGLES, PHOTOS_PAGE, PHOTOS_RECENT, PhotoMedia, PhotoRefusal, Ping,
@@ -590,8 +590,8 @@ pub struct Hub {
     nearby: HashMap<DeviceId, Nearby>,
     /// Spare-interface lookups and joins, off the actor.
     joining: JoinSet<JoinStep>,
-    /// The code a phone with a session reported while Android pairs Bluetooth with it, until when it counts.
-    bt_pairing: Option<(u32, Instant)>,
+    /// The codes phones with a session reported while Android pairs Bluetooth with them.
+    bt_pairing: bluetooth::Passkeys,
     /// This desktop's Bluetooth adapter, named in the QR code, and the deadline that keeps it open to pairing.
     bluetooth: Option<(String, watch::Sender<crate::bluetooth::Accept>)>,
     /// True while the adapter advertises the pairing window over LE.
@@ -754,7 +754,7 @@ impl Hub {
             open: HashMap::new(),
             nearby: HashMap::new(),
             joining: JoinSet::new(),
-            bt_pairing: None,
+            bt_pairing: bluetooth::Passkeys::default(),
             bluetooth: None,
             beacon: None,
             waiting: Vec::new(),
@@ -788,8 +788,24 @@ impl Hub {
         (hub, handle, snapshots_rx, events_rx)
     }
 
+    /// [`Hub::run`] beside the `rest` of the daemon: when that ends first, the hub shuts down as it does on a signal.
+    pub async fn run_beside(
+        &mut self,
+        rest: impl std::future::Future<Output = anyhow::Result<()>>,
+    ) -> anyhow::Result<()> {
+        let (over, ended) = oneshot::channel();
+        let mut serving = std::pin::pin!(self.run(async { ended.await? }));
+        tokio::select! {
+            result = &mut serving => result,
+            result = rest => {
+                drop(over.send(result));
+                serving.await
+            }
+        }
+    }
+
     /// Runs until `shutdown` ends, then leaves any phone hotspot or group this desktop joined.
-    pub async fn run(mut self, shutdown: impl std::future::Future<Output = anyhow::Result<()>>) -> anyhow::Result<()> {
+    pub async fn run(&mut self, shutdown: impl std::future::Future<Output = anyhow::Result<()>>) -> anyhow::Result<()> {
         tokio::pin!(shutdown);
         if let Some(outbox) = self.outbox_actor.take() {
             tokio::spawn(outbox.run());
@@ -897,11 +913,7 @@ impl Hub {
             Command::UsbCables(cables) => self.usb_cables(cables).await,
             Command::Port(port) => self.set_port(port),
             Command::Bluetooth { address, open, beacon } => self.set_bluetooth(address, open, beacon),
-            Command::ConfirmBtPairing { passkey, reply } => {
-                let confirmed =
-                    self.bt_pairing.take().is_some_and(|(code, until)| code == passkey && Instant::now() < until);
-                let _ = reply.send(confirmed);
-            }
+            Command::ConfirmBtPairing { passkey, reply } => drop(reply.send(self.bt_pairing.confirm(passkey))),
             Command::AnswerHotspot { id, allow } => {
                 let asked = match self.nearby.get_mut(&id) {
                     Some(Nearby::Joining { asked, .. }) => asked.take(),
@@ -1121,7 +1133,7 @@ impl Hub {
                 let until = Instant::now() + BT_PAIRING_WINDOW;
                 self.open_bluetooth_until(until);
                 if let Some(passkey) = pairing.passkey {
-                    self.bt_pairing = Some((passkey, until));
+                    self.bt_pairing.report(from, passkey, until);
                 }
             }
             SessionEvent::Message { from, message: Message::Sharing(sharing) } => {
@@ -1151,6 +1163,7 @@ impl Hub {
         self.sessions.remove(&from);
         self.end_session(&from).await;
         self.store.remove(&from);
+        self.bt_pairing.forget(&from);
         self.outbox.forget(from.clone());
         self.messages.forget(&from);
         self.save();
@@ -1377,9 +1390,15 @@ impl Hub {
         let Some(session) = self.sessions.get(&id).filter(|session| session.is_live()).cloned() else {
             return drop(reply.send(Err(browse::Failure::NotConnected)));
         };
-        // The phone answers a text's picture part under Messages (phone_requires), every other request under Browse.
-        let needs =
-            if matches!(request, browse::Request::TextPart { .. }) { Feature::Messages } else { Feature::Browse };
+        // The phone answers a text's picture part under Messages (phone_requires), its apps under Apps, every other
+        // request under Browse.
+        let needs = match &request {
+            browse::Request::TextPart { .. } => Feature::Messages,
+            request => request.path().map_or(Feature::Browse, link_core::browse::path_feature),
+        };
+        if needs == Feature::Apps && !self.phone_has(&id, APPS) {
+            return drop(reply.send(Err(browse::Failure::Refused(FsRefusal::NotFound))));
+        }
         if !self.shares(&id, needs) {
             return drop(reply.send(Err(browse::Failure::Refused(FsRefusal::NotAllowed))));
         }
@@ -1590,13 +1609,15 @@ impl Hub {
     }
 
     async fn ask_sharing(&self, id: &DeviceId, feature: String) -> Result<(), AskFailure> {
-        if feature != Feature::Browse.as_str() {
-            return Err(AskFailure::Rejected);
-        }
+        let needs = match Feature::parse(&feature) {
+            Some(Feature::Browse) => SHARING_ASK,
+            Some(Feature::Apps) => APPS,
+            _ => return Err(AskFailure::Rejected),
+        };
         let Some(session) = self.sessions.get(id).filter(|session| session.is_live()) else {
             return Err(AskFailure::NotConnected);
         };
-        if !self.phone_has(id, SHARING_ASK) {
+        if !self.phone_has(id, needs) {
             return Err(AskFailure::Update);
         }
         session.send(Message::SharingAsk(SharingAsk { feature })).await.map_err(|error| match error {
@@ -1803,6 +1824,7 @@ impl Hub {
         self.hotspot_due.remove(id);
         self.browsing.disconnected(id);
         self.messages.disconnected(id);
+        self.drop_waiting(id);
         self.mirrors.fail(id, crate::mirror::Failure::NotConnected);
         self.mics.stopped(id, Some("the phone disconnected".to_owned()));
         self.sounds.stopped(id, Some("the phone disconnected".to_owned()));
@@ -1884,6 +1906,7 @@ impl Hub {
             self.end_session(id).await;
         }
         self.store.revoked.push(id.clone());
+        self.bt_pairing.forget(id);
         self.outbox.forget(id.clone());
         self.messages.forget(id);
         self.save();

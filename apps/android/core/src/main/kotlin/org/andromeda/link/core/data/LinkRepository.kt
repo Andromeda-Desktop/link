@@ -87,6 +87,7 @@ import org.andromeda.link.ffi.LinkException
 import org.andromeda.link.ffi.MirrorCodec
 import org.andromeda.link.ffi.MirrorSession
 import org.andromeda.link.ffi.OutgoingFile
+import org.andromeda.link.ffi.PhoneApps
 import org.andromeda.link.ffi.PhoneCamera
 import org.andromeda.link.ffi.PhoneLibrary
 import org.andromeda.link.ffi.PhoneMessages
@@ -600,7 +601,8 @@ class LinkRepository(
     suspend fun setBrowseRoots(
         roots: Map<String, String>,
         library: PhoneLibrary?,
-    ): Result<Unit> = call { it.setBrowseRoots(roots.map { (name, path) -> BrowseRoot(name, path) }, library) }
+        apps: PhoneApps?,
+    ): Result<Unit> = call { it.setBrowseRoots(roots.map { (name, path) -> BrowseRoot(name, path) }, library, apps) }
 
     suspend fun setMessages(messages: PhoneMessages?): Result<Unit> = call { it.setMessages(messages) }
 
@@ -713,7 +715,8 @@ class LinkRepository(
         try {
             Result.success(block(client()))
         } catch (error: LinkException) {
-            Result.failure(LinkFailureException(error.toFailure()))
+            val blocked = error is LinkException.Unreachable && !LocalNetwork.allowed(context)
+            Result.failure(LinkFailureException(if (blocked) LinkFailure.LocalNetworkBlocked else error.toFailure()))
         }
 
     private suspend fun client(): LinkClient =
@@ -739,6 +742,8 @@ class LinkRepository(
         }
 
     private suspend fun follow(client: LinkClient) {
+        // A process Android started in the background shows no screen that would ask for the list.
+        refresh()
         while (true) {
             val event = client.nextEvent() ?: return
             val started = SystemClock.elapsedRealtime()
@@ -1058,6 +1063,7 @@ private fun FfiDesktop.toDomain() =
                 sharing.speaker,
                 sharing.mic,
                 sharing.webcam,
+                sharing.apps,
             ),
         bluetoothAddress = bluetoothAddress,
         btPairing = btPairing,
@@ -1260,6 +1266,7 @@ private fun Feature.toFfi(): FfiFeature =
         Feature.Speaker -> FfiFeature.SPEAKER
         Feature.Mic -> FfiFeature.MIC
         Feature.Webcam -> FfiFeature.WEBCAM
+        Feature.Apps -> FfiFeature.APPS
     }
 
 private fun VideoCodec.toFfi() =

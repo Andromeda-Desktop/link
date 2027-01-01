@@ -64,6 +64,19 @@ pub enum Request {
 
 impl Request {
     /// Whether it changes the phone's storage, which needs `feature:fs-write` there and the Files grant here.
+    /// The path it is about, when it is about one.
+    pub fn path(&self) -> Option<&str> {
+        match self {
+            Self::List { path }
+            | Self::Stat { path }
+            | Self::Read { path, .. }
+            | Self::Thumb { path, .. }
+            | Self::Write { path, .. }
+            | Self::Delete { path } => Some(path),
+            Self::TextPart { .. } | Self::Recent { .. } | Self::Find { .. } => None,
+        }
+    }
+
     pub fn writes(&self) -> bool {
         matches!(self, Self::Write { .. } | Self::Delete { .. })
     }

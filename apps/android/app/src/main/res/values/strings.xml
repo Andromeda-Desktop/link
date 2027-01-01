@@ -43,6 +43,16 @@
     <string name="failure_wrong_code">The code didn\'t match. Start pairing again on the desktop.</string>
     <string name="failure_unpaired">The desktop removed this phone. Pair again to reconnect.</string>
     <string name="failure_unreachable">Couldn\'t reach the desktop. Make sure both are on the same network and the desktop\'s firewall allows Andromeda Link (on the desktop: sudo ufw allow \"Andromeda Link\").</string>
+    <string name="failure_local_network">Couldn\'t reach the desktop: Android keeps Link off your Wi-Fi. Allow Nearby devices for Link in the phone\'s settings.</string>
+    <string name="local_network_blocked_title">Link needs your Wi-Fi again</string>
+    <string name="local_network_blocked_text">Android 17 keeps apps off your home network until you allow them. Tap to allow Link.</string>
+    <string name="onboarding_local_network_title">Reach your desktop</string>
+    <string name="onboarding_local_network_body">Link talks straight to your desktop over your own Wi-Fi. Android 17 asks you before an app may use it.</string>
+    <string name="onboarding_local_network_p1">It works without an internet connection</string>
+    <string name="onboarding_local_network_p2">Without it, Link only connects over Bluetooth or Tailscale</string>
+    <string name="settings_grant_local_network">Local network</string>
+    <string name="speaker_waits_title">%1$s wants to play its sound here</string>
+    <string name="speaker_waits_text">Android keeps it silent until you open Link. Tap to hear it.</string>
     <string name="failure_rejected">Can\'t send this: %1$s</string>
     <string name="scan_again">Scan again</string>
     <string name="trash_prompt_title">Move a photo to the trash?</string>
@@ -383,6 +393,7 @@
     <string name="device_can_open">%1$s can open</string>
     <string name="device_control">Control</string>
     <string name="device_open_files">Files on this phone</string>
+    <string name="device_open_apps">Apps on this phone</string>
     <string name="device_open_screen">This phone\'s screen</string>
     <string name="device_control_system">Control system</string>
     <string name="device_control_system_hint">Volume, brightness, lock, sleep, Do not disturb</string>
@@ -397,6 +408,8 @@
     <string name="device_bt_away">Connect over Wi-Fi once to pair Bluetooth</string>
     <string name="sharing_ask_files_title">%1$s wants to open your files</string>
     <string name="sharing_ask_files_body">Turns on Files on this phone for %1$s.</string>
+    <string name="sharing_ask_apps_title">%1$s wants to see your apps</string>
+    <string name="sharing_ask_apps_body">%1$s can then list the apps on this phone and copy them, to run them there. What is in them stays here.</string>
     <string name="sharing_ask_allow">Allow</string>
     <string name="sharing_ask_deny">Don\'t allow</string>
     <string name="device_touchpad_hint">Use this phone as the desktop\'s mouse and keyboard</string>

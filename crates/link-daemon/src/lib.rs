@@ -54,7 +54,7 @@ mod win_media;
 #[cfg(windows)]
 mod win_net;
 
-use std::net::{Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
 use anyhow::Context;
@@ -142,7 +142,7 @@ async fn run() -> anyhow::Result<()> {
     let (desktop_media, media_requests) = desktop_media::channel();
     wifi_direct::remove_stale().await;
     let mdns = link_core::discovery::responder().inspect_err(|error| log::warn!("mdns: {error}")).ok();
-    let (hub, handle, snapshots, events) =
+    let (mut hub, handle, snapshots, events) =
         hub::Hub::new(identity.spki().clone(), store, paths, desktop_media, transfers, puncher, mdns.clone());
     #[cfg(windows)]
     win_net::start(handle.clone(), mdns.clone(), endpoint.clone());
@@ -150,7 +150,8 @@ async fn run() -> anyhow::Result<()> {
         tokio::spawn(take_default_port(server.socket.clone(), handle.clone()));
     }
     let (bluetooth_ready, bluetooth) = oneshot::channel();
-    tokio::spawn({
+    let (restored, mut adapter_restored) = mpsc::channel(1);
+    let bluetooth_start = tokio::spawn({
         let hub = handle.clone();
         #[cfg(target_os = "linux")]
         let socket = server.socket.clone();
@@ -158,7 +159,7 @@ async fn run() -> anyhow::Result<()> {
         async move {
             #[cfg_attr(not(target_os = "linux"), expect(unused_mut, reason = "only BlueZ takes LE channels"))]
             let mut bluetooth = bluetooth::Bluetooth::start().await;
-            let accept = bluetooth.unbonded();
+            let accept = bluetooth.unbonded(restored);
             #[cfg(target_os = "linux")]
             {
                 bluetooth.le = l2cap::start(socket, bluetooth.on_radio(), accept.subscribe()).await;
@@ -220,19 +221,26 @@ async fn run() -> anyhow::Result<()> {
         drop(tokio::time::timeout(SHUTDOWN_CLOSE, closing.wait_idle()).await);
         stopped
     };
-    let result = tokio::select! {
-        result = hub.run(stop) => result,
-        () = follow_addresses(mdns) => Ok(()),
-        () = transfer_actor.run() => Ok(()),
-        result = listener.run() => result,
-        result = serve_api(transport, api, (events, qs_events), media_requests) => result,
-        () = localsend_actor.run() => Ok(()),
-        result = quick_share.run() => result,
-        () = session => Ok(()),
+    let rest = async {
+        tokio::select! {
+            result = stop => result,
+            () = follow_addresses(mdns) => Ok(()),
+            () = transfer_actor.run() => Ok(()),
+            result = listener.run() => result,
+            result = serve_api(transport, api, (events, qs_events), media_requests) => result,
+            () = localsend_actor.run() => Ok(()),
+            result = quick_share.run() => result,
+            () = session => Ok(()),
+        }
     };
+    let result = Box::pin(hub.run_beside(rest)).await;
+    drop(hub);
+    bluetooth_start.abort();
     endpoint.close(quinn::VarInt::from_u32(0), b"shutdown");
-    // A connection whose only path was a link dropped above drains only at its idle timeout.
-    drop(tokio::time::timeout(SHUTDOWN_CLOSE, endpoint.wait_idle()).await);
+    // A connection whose only path was a link dropped above drains only at its idle timeout. The hub's end also closes
+    // the adapter to unbonded devices, which would stay open if the process left first.
+    let ended = async { tokio::join!(endpoint.wait_idle(), adapter_restored.recv()) };
+    drop(tokio::time::timeout(SHUTDOWN_CLOSE, ended).await);
     result
 }
 
@@ -269,9 +277,16 @@ async fn serve_api(
 const SHUTDOWN_CLOSE: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Binds [`DEFAULT_PORT`], the one the firewall opens, else the port of the last run, where phones dial first, else
-/// any.
+/// any. On IPv4 alone where the kernel has no IPv6, as the phone does.
 fn bind(identity: &Identity, last: u16) -> anyhow::Result<PathServer> {
-    let addr = |port| SocketAddr::from((Ipv6Addr::UNSPECIFIED, port));
+    let any: IpAddr = match std::net::UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)) {
+        Ok(_) => Ipv6Addr::UNSPECIFIED.into(),
+        Err(error) => {
+            log::info!("no IPv6 here ({error}); listening on IPv4 alone");
+            Ipv4Addr::UNSPECIFIED.into()
+        }
+    };
+    let addr = |port| SocketAddr::from((any, port));
     PathServer::bind(identity, addr(DEFAULT_PORT))
         .or_else(|error| {
             log::warn!("port {DEFAULT_PORT}: {error}; choosing another");

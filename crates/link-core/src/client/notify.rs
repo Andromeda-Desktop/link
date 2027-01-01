@@ -5,6 +5,11 @@ use super::{
     for_desktop, messages, shown_digest, slot, stops_of,
 };
 
+/// The switch a desktop may ask the user to turn on by the name `feature`; None for the others.
+fn asked(feature: &str) -> Option<Feature> {
+    Feature::parse(feature).filter(|feature| matches!(feature, Feature::Browse | Feature::Apps))
+}
+
 impl ClientActor {
     /// Keeps a post or removal, then sends it to each desktop that takes notifications; returns how many.
     pub(super) async fn notify(&mut self, message: Message) -> usize {
@@ -84,14 +89,19 @@ impl ClientActor {
         }
     }
 
-    /// Answers a browse request off the actor, when this desktop's browse switch is on.
+    /// Answers a browse request off the actor, when this desktop's switch for what it asks about is on: the apps switch
+    /// under `/Apps`, else the browse switch.
     pub(super) async fn browse(&mut self, from: &DeviceId, request: Message) {
         let Some(handle) = self.sessions.get(from).cloned() else { return };
         let Some(req) = browse::request_id(&request) else { return };
-        let allowed = self.phone.desktops().iter().any(|peer| peer.id == *from && peer.grants.browse);
+        let path = browse::request_path(&request).unwrap_or("/");
+        let Some(grants) = self.phone.desktops().iter().find(|peer| peer.id == *from).map(|peer| peer.grants) else {
+            return;
+        };
+        let allowed = grants.allows(browse::path_feature(path));
         let refusal = if !allowed {
             Some(FsRefusal::NotAllowed)
-        } else if self.phone.browse_roots().is_empty() {
+        } else if self.phone.browse_roots().is_empty(path) {
             Some(FsRefusal::Denied)
         } else if self.browsing.len() >= browse::MAX_IN_FLIGHT {
             Some(FsRefusal::Busy)
@@ -105,7 +115,9 @@ impl ClientActor {
             return;
         }
         drop(self.slot.apply(slot::Event::Used { peer: from.clone() }, Instant::now(), self.idle()));
-        drop(self.browsing.spawn(browse::answer(self.phone.browse_roots().clone(), handle, request)));
+        let roots = self.phone.browse_roots().clone();
+        let roots = if grants.apps { roots } else { roots.without_apps() };
+        drop(self.browsing.spawn(browse::answer(roots, handle, request)));
     }
 
     /// Answers a contacts or texts request off the actor, when this desktop's messages switch is on.
@@ -196,12 +208,9 @@ impl ClientActor {
 
     pub(super) async fn sharing_ask(&mut self, from: DeviceId, ask: SharingAsk) {
         let Some(peer) = self.phone.desktops().iter().find(|peer| peer.id == from) else { return };
-        let reply = if ask.feature != Feature::Browse.as_str() {
-            Some(false)
-        } else if peer.grants.browse {
-            Some(true)
-        } else {
-            None
+        let reply = match asked(&ask.feature) {
+            None => Some(false),
+            Some(feature) => peer.grants.allows(feature).then_some(true),
         };
         if let Some(allowed) = reply {
             if let Some(handle) = self.sessions.get(&from) {
@@ -220,7 +229,7 @@ impl ClientActor {
     pub(super) async fn answer_sharing(&mut self, id: &DeviceId, feature: &str, allowed: bool) -> Result<(), Error> {
         Message::SharingAnswer(SharingAnswer { feature: feature.to_owned(), allowed: false }).validate()?;
         self.sharing_asks.remove(&(id.clone(), feature.to_owned()));
-        let target = (feature == Feature::Browse.as_str()).then_some(Feature::Browse);
+        let target = asked(feature);
         if allowed && let Some(target) = target {
             self.set_sharing(id, target, true).await?;
         }

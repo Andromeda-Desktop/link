@@ -24,6 +24,10 @@ fn main() -> anyhow::Result<()> {
         Some(path) => PathBuf::from(path),
         None => PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?).join("Phone"),
     };
+    // fuser gives each thread a 16 MiB buffer whose first page is used: huge pages turn that page into 2 MiB.
+    if let Err(error) = nix::sys::prctl::set_thp_disable(true) {
+        log::warn!("huge pages stay on: {error}");
+    }
     prepare(&mountpoint)?;
     let owner = std::fs::metadata(&mountpoint)?;
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build()?;

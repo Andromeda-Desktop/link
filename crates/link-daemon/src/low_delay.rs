@@ -348,7 +348,7 @@ mod tests {
         rewrite(&mut one);
         let mut many = hex(PHONE).repeat(1000);
         rewrite(&mut many);
-        assert!(many == one.repeat(1000));
+        assert_eq!(many, one.repeat(1000));
     }
 
     #[test]

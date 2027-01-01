@@ -15,12 +15,16 @@ import org.andromeda.link.LinkApplication
 import org.andromeda.link.R
 import org.andromeda.link.capture.desktopName
 import org.andromeda.link.core.data.MediaAccess
+import org.andromeda.link.core.domain.SharingAsk
 import org.andromeda.link.ui.kit.Capsule
 import org.andromeda.link.ui.kit.CapsuleKind
 import org.andromeda.link.ui.kit.Sheet
 import org.andromeda.link.ui.theme.LinkTheme
 
-/** Prompts the user to turn on Files (`browse`) for a desktop, asking for All files access first when missing. */
+/**
+ * Prompts the user to turn on Files (`browse`) for a desktop, asking for All files access first when missing, or Apps
+ * (`apps`), which needs no access from Android.
+ */
 class SharingAskActivity : ComponentActivity() {
     private val container get() = (application as LinkApplication).container
     private val requests get() = container.sharingRequests
@@ -52,7 +56,8 @@ class SharingAskActivity : ComponentActivity() {
             return
         }
         val desktopId = intent.getStringExtra(SharingRequests.EXTRA_DESKTOP)
-        if (desktopId == null) {
+        val feature = feature()
+        if (desktopId == null || feature == null) {
             finish()
             return
         }
@@ -67,8 +72,8 @@ class SharingAskActivity : ComponentActivity() {
                     Sheet(
                         open = true,
                         onDismiss = { finish() },
-                        title = stringResource(R.string.sharing_ask_files_title, name),
-                        subtitle = stringResource(R.string.sharing_ask_files_body, name),
+                        title = stringResource(SharingRequests.titleOf(feature), name),
+                        subtitle = stringResource(SharingRequests.bodyOf(feature), name),
                     ) {
                         Capsule(
                             stringResource(R.string.sharing_ask_allow),
@@ -89,9 +94,12 @@ class SharingAskActivity : ComponentActivity() {
         }
     }
 
+    private fun feature() = intent.getStringExtra(SharingRequests.EXTRA_FEATURE)
+
     private fun allow() {
         val permissions = PhoneFiles.allFilesPermissions
         when {
+            feature() == SharingRequests.FEATURE_APPS -> finishWith(true)
             container.files.allFiles() -> finishWith(true)
             permissions.isNotEmpty() -> askFiles.launch(permissions)
             else -> {
@@ -104,7 +112,8 @@ class SharingAskActivity : ComponentActivity() {
     private fun finishWith(allowed: Boolean) {
         if (answered) return
         answered = true
-        intent.getStringExtra(SharingRequests.EXTRA_DESKTOP)?.let { requests.answer(it, allowed) }
+        val (desktopId, feature) = intent.getStringExtra(SharingRequests.EXTRA_DESKTOP) to feature()
+        if (desktopId != null && feature != null) requests.answer(desktopId, feature, allowed)
         finish()
     }
 
@@ -114,11 +123,12 @@ class SharingAskActivity : ComponentActivity() {
 
         fun intent(
             context: Context,
-            desktopId: String,
+            ask: SharingAsk,
             asked: Boolean,
         ): Intent =
             Intent(context, SharingAskActivity::class.java)
-                .putExtra(SharingRequests.EXTRA_DESKTOP, desktopId)
+                .putExtra(SharingRequests.EXTRA_DESKTOP, ask.desktopId)
+                .putExtra(SharingRequests.EXTRA_FEATURE, ask.feature)
                 .putExtra(EXTRA_ASKED, asked)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }

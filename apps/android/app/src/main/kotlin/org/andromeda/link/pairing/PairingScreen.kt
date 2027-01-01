@@ -68,6 +68,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import org.andromeda.link.AppContainer
 import org.andromeda.link.R
+import org.andromeda.link.core.data.LocalNetwork
 import org.andromeda.link.core.domain.Desktop
 import org.andromeda.link.ui.kit.BackKey
 import org.andromeda.link.ui.kit.Capsule
@@ -100,12 +101,18 @@ fun PairingScreen(
     BackHandler(typing && !state.busy && state.link == null) { typing = false }
     BackHandler(state.link != null && !state.busy, viewModel::dismissLink)
     val failure = state.failure?.text(LocalResources.current)
+    val context = LocalContext.current
+    // Refused, it still pairs over Bluetooth or Tailscale, and a failure names what is missing.
+    val pairWithLink = rememberGrantRequest { viewModel.pairWithLink() }
+    val confirm = {
+        if (LocalNetwork.allowed(context)) viewModel.pairWithLink() else pairWithLink(LocalNetwork.permissions.toTypedArray())
+    }
     Box(modifier) {
         Screen(background = LinkTheme.scheme.solidRegular) {
             Column(Modifier.fillMaxSize().imePadding().navigationBarsPadding()) {
                 when {
                     state.busy -> Busy()
-                    state.link != null -> LinkConfirmation(failure, viewModel::pairWithLink, viewModel::dismissLink)
+                    state.link != null -> LinkConfirmation(failure, confirm, viewModel::dismissLink)
                     typing -> CodeEntry(state, failure, viewModel::updateCode, viewModel::pairWithCode) { typing = false }
                     else -> Scan(failure, onBack, viewModel::pairScanned, viewModel::scanAgain) { typing = true }
                 }
@@ -127,13 +134,16 @@ private fun ColumnScope.Scan(
         mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
     }
     // Pairing falls back to Bluetooth when no IP path answers, and a typed code scans for the desktop over
-    // Bluetooth LE: both need Nearby devices from Android 12.
+    // Bluetooth LE: both need Nearby devices from Android 12. The local network is in the same group from Android 17.
     val wanted =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            arrayOf(Manifest.permission.CAMERA, Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN)
-        } else {
-            arrayOf(Manifest.permission.CAMERA)
-        }
+        buildList {
+            add(Manifest.permission.CAMERA)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                add(Manifest.permission.BLUETOOTH_CONNECT)
+                add(Manifest.permission.BLUETOOTH_SCAN)
+            }
+            addAll(LocalNetwork.permissions)
+        }.toTypedArray()
     val ask =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
             granted = it[Manifest.permission.CAMERA] ?: granted

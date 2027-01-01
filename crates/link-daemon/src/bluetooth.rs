@@ -67,14 +67,16 @@ pub type Connection = std::os::fd::OwnedFd;
 pub enum Connection {}
 
 impl Bluetooth {
-    /// Opens the adapter to unbonded devices as each [`Accept`] asks; the test socket needs no radio.
+    /// Opens the adapter to unbonded devices as each [`Accept`] asks; the test socket needs no radio. `restored` is
+    /// dropped once the sender is gone and the adapter has its own setting back.
     #[cfg_attr(not(target_os = "linux"), expect(clippy::unused_self, reason = "only BlueZ refuses unbonded devices"))]
-    pub fn unbonded(&self) -> watch::Sender<Accept> {
+    pub fn unbonded(&self, restored: mpsc::Sender<()>) -> watch::Sender<Accept> {
         #[cfg(target_os = "linux")]
         if self.radio {
-            return accept_unbonded();
+            return accept_unbonded(restored);
         }
         // macOS asks the user itself when an unpaired device connects.
+        drop(restored);
         watch::channel(Accept::default()).0
     }
 
@@ -267,39 +269,74 @@ impl Accept {
 #[cfg(target_os = "linux")]
 /// Keeps the adapter's `Connectable` as each [`Accept`] sent asks, turning it back on when something else turns it
 /// off or the adapter powers on again. Restores the setting only if it was the one to change it.
-pub fn accept_unbonded() -> watch::Sender<Accept> {
-    let (tx, mut rx) = watch::channel(Accept::default());
+fn accept_unbonded(restored: mpsc::Sender<()>) -> watch::Sender<Accept> {
+    let (tx, rx) = watch::channel(Accept::default());
     tokio::spawn(async move {
-        let mut opened = false;
-        let mut adapter: Option<Adapter> = None;
-        loop {
-            let (want, until) = rx.borrow_and_update().at(Instant::now());
-            if (want || opened) && adapter.is_none() {
-                adapter = Adapter::watch()
-                    .await
-                    .inspect_err(|error| log::info!("Bluetooth: the adapter's Connectable: {error}"))
-                    .ok();
-            }
-            if let Some(found) = &adapter {
-                if want {
-                    if let Ok(was) = connectable(&found.proxy, true).await {
-                        opened |= !was;
-                    }
-                } else if opened {
-                    drop(connectable(&found.proxy, false).await);
-                    opened = false;
-                }
-            }
-            let retry = want && adapter.is_none();
-            tokio::select! {
-                changed = rx.changed() => if changed.is_err() { break },
-                () = sleep_until(until) => {}
-                () = tokio::time::sleep(ADAPTER_RETRY), if retry => {}
-                change = next_change(&mut adapter) => if change.is_none() { adapter = None },
-            }
-        }
+        keep_connectable(rx, BluezRadio(None)).await;
+        drop(restored);
     });
     tx
+}
+
+/// The adapter's `Connectable`, as [`keep_connectable`] sees it.
+#[cfg(target_os = "linux")]
+trait Radio: Send {
+    /// Sets it and returns what it was; None when that failed.
+    fn set(&mut self, on: bool) -> impl Future<Output = Option<bool>> + Send;
+    /// Resolves when something else may have changed it.
+    fn changed(&mut self) -> impl Future<Output = ()> + Send;
+}
+
+/// The system's adapter, looked for again after `bluetoothd` leaves.
+#[cfg(target_os = "linux")]
+struct BluezRadio(Option<Adapter>);
+
+#[cfg(target_os = "linux")]
+impl Radio for BluezRadio {
+    async fn set(&mut self, on: bool) -> Option<bool> {
+        if self.0.is_none() {
+            self.0 = Adapter::watch()
+                .await
+                .inspect_err(|error| log::info!("Bluetooth: the adapter's Connectable: {error}"))
+                .ok();
+        }
+        let adapter = self.0.as_ref()?;
+        connectable(&adapter.proxy, on)
+            .await
+            .inspect_err(|error| log::info!("Bluetooth: the adapter's Connectable: {error}"))
+            .ok()
+    }
+
+    async fn changed(&mut self) {
+        if next_change(&mut self.0).await.is_none() {
+            self.0 = None;
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn keep_connectable(mut rx: watch::Receiver<Accept>, mut radio: impl Radio) {
+    // This task turned it on and has not yet turned it back off.
+    let mut opened = false;
+    loop {
+        let (want, until) = rx.borrow_and_update().at(Instant::now());
+        let mut failed = false;
+        if want || opened {
+            match radio.set(want).await {
+                Some(was) => opened = want && (opened || !was),
+                None => failed = true,
+            }
+        }
+        tokio::select! {
+            changed = rx.changed() => if changed.is_err() { break },
+            () = sleep_until(until) => {}
+            () = tokio::time::sleep(ADAPTER_RETRY), if failed => {}
+            () = radio.changed() => {}
+        }
+    }
+    if opened {
+        radio.set(false).await;
+    }
 }
 
 /// Waits until [`Accept`] is `want`; false when the hub is gone, which ends whoever follows it.
@@ -495,5 +532,74 @@ mod tests {
         assert!(tokio::time::timeout(Duration::from_secs(600), accepting(&mut rx, false)).await.is_err());
         drop(tx);
         assert!(!accepting(&mut rx, false).await, "the hub is gone");
+    }
+
+    /// An adapter that starts off, records every set and refuses the next `refuse` of them.
+    #[cfg(target_os = "linux")]
+    #[derive(Clone, Default)]
+    struct FakeRadio(std::sync::Arc<std::sync::Mutex<FakeState>>);
+
+    #[cfg(target_os = "linux")]
+    #[derive(Default)]
+    struct FakeState {
+        on: bool,
+        refuse: u32,
+        sets: Vec<bool>,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl super::Radio for FakeRadio {
+        fn set(&mut self, on: bool) -> impl Future<Output = Option<bool>> + Send {
+            let mut state = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.sets.push(on);
+            let was = if state.refuse > 0 {
+                state.refuse -= 1;
+                None
+            } else {
+                Some(std::mem::replace(&mut state.on, on))
+            };
+            std::future::ready(was)
+        }
+
+        fn changed(&mut self) -> impl Future<Output = ()> + Send {
+            std::future::pending()
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl FakeRadio {
+        /// Refuses the next `refuse` sets, and returns the ones seen since the last call and whether it is on.
+        fn take(&self, refuse: u32) -> (Vec<bool>, bool) {
+            let mut state = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.refuse = refuse;
+            (std::mem::take(&mut state.sets), state.on)
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_restore_is_tried_again_and_leaving_restores_once() {
+        use super::{ADAPTER_RETRY, keep_connectable};
+        let radio = FakeRadio::default();
+        let (tx, rx) = tokio::sync::watch::channel(Accept::default());
+        let task = tokio::spawn(keep_connectable(rx, radio.clone()));
+        let soon = Duration::from_millis(1);
+        tx.send_replace(Accept { paired: true, until: None });
+        tokio::time::sleep(soon).await;
+        assert_eq!(radio.take(1), (vec![true], true));
+        tx.send_replace(Accept::default());
+        tokio::time::sleep(soon).await;
+        assert_eq!(radio.take(0), (vec![false], true), "the restore was refused");
+        tokio::time::sleep(ADAPTER_RETRY).await;
+        assert_eq!(radio.take(0), (vec![false], false), "not tried again");
+        tokio::time::sleep(ADAPTER_RETRY * 3).await;
+        assert_eq!(radio.take(0), (vec![], false), "tried again after it worked");
+
+        tx.send_replace(Accept { paired: true, until: None });
+        tokio::time::sleep(soon).await;
+        radio.take(0);
+        drop(tx);
+        assert!(task.await.is_ok());
+        assert_eq!(radio.take(0), (vec![false], false), "left the adapter open");
     }
 }

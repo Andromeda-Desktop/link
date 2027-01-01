@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use link_core::apps::{App, Apps};
 use link_core::browse::{Library, LibraryItem, RecentBatch, RecentItem};
 use link_core::messages::Messages;
 use link_core::proto::message::PhotoMedia;
@@ -76,6 +77,34 @@ impl Library for Folders {
     /// A folder has no trash: the file goes.
     fn trash(&self, path: &Path) -> bool {
         fs::remove_file(path).is_ok()
+    }
+}
+
+/// Installed apps by package. A `version` file beside the APKs is the version, else 1.
+pub struct Packages(pub PathBuf);
+
+impl Apps for Packages {
+    fn list(&self) -> Vec<App> {
+        let Ok(entries) = fs::read_dir(&self.0) else { return Vec::new() };
+        entries
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().is_dir())
+            .filter_map(|entry| {
+                let (package, dir) = (entry.file_name().into_string().ok()?, entry.path());
+                let text = |name| fs::read_to_string(dir.join(name)).ok().map(|text| text.trim().to_owned());
+                let version = text("version").unwrap_or_else(|| "1".to_owned());
+                let mut files: Vec<PathBuf> =
+                    fs::read_dir(&dir).ok()?.filter_map(|file| Some(file.ok()?.path())).collect();
+                files.retain(|file| file.extension().is_some_and(|ext| ext == "apk"));
+                files.sort();
+                let (name, version_code) = (text("label").unwrap_or_else(|| package.clone()), 1);
+                Some(App { package, name, version, version_code, files })
+            })
+            .collect()
+    }
+
+    fn icon(&self, package: &str, _px: u16) -> Option<Vec<u8>> {
+        fs::read(self.0.join(package).join("icon.png")).ok()
     }
 }
 

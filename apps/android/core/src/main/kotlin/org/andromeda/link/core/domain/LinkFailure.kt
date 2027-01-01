@@ -8,6 +8,9 @@ sealed interface LinkFailure {
 
     data object Unreachable : LinkFailure
 
+    /** Unreachable while Android keeps this app off the network the phone is on. */
+    data object LocalNetworkBlocked : LinkFailure
+
     /** The share breaks a rule (empty, too long, a link that is not http or https). */
     data class Rejected(
         val reason: String,

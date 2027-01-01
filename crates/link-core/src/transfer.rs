@@ -45,6 +45,8 @@ const REDIAL_FOR: Duration = Duration::from_secs(10 * 60);
 /// session, so one that stays silent lost the transfer, as when its process restarted: only the receiver keeps
 /// transfers on disk.
 const RESUME_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long an accepted transfer waits for its first stream while none of the sender's other transfers is streaming.
+const STREAM_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_OPEN_PER_PEER: usize = 8;
 const CHUNK: usize = 256 * 1024;
 /// Disk reads and writes go in batches of this size to the blocking pool, off the thread that drives QUIC.
@@ -150,6 +152,7 @@ struct Out {
 struct In {
     state: Incoming,
     record: Record,
+    /// When to give up on the user's answer to the offer, or once accepted on the sender's first stream.
     deadline: Option<Instant>,
     /// Accepted before the live session, whose sender has yet to resume it: when to give it up.
     resume_by: Option<Instant>,
@@ -483,6 +486,9 @@ impl TransferActor {
         self.update_busy(&peer);
         for incoming in self.incoming.values_mut().filter(|incoming| incoming.record.peer == peer) {
             incoming.resume_by = incoming.state.is_accepted().then(|| Instant::now() + RESUME_TIMEOUT);
+            if incoming.state.is_accepted() {
+                incoming.deadline = None;
+            }
         }
         let resumable: Vec<TransferId> =
             self.outgoing.iter().filter(|(_, out)| out.peer == peer).map(|(id, _)| *id).collect();
@@ -517,6 +523,9 @@ impl TransferActor {
         });
         for incoming in self.incoming.values_mut().filter(|incoming| incoming.record.peer == *peer) {
             incoming.resume_by = None;
+            if incoming.state.is_accepted() {
+                incoming.deadline = None;
+            }
         }
         let withdrawn: Vec<TransferId> = self
             .outgoing
@@ -676,7 +685,7 @@ impl TransferActor {
             return true;
         }
         incoming.state.accept();
-        incoming.deadline = None;
+        incoming.deadline = Some(Instant::now() + STREAM_TIMEOUT);
         log::info!("{peer}: accepted transfer {id}");
         self.send_to(&peer, Message::OfferReply(OfferReply { transfer: id, accepted: true, reason: None })).await;
         true
@@ -900,6 +909,12 @@ impl TransferActor {
                     Err(Error::Closed(_) | Error::Timeout | Error::Connection(_)) => {
                         log::info!("{peer}: sending file {file} of {id} stopped with the connection");
                     }
+                    // The receiver's `cancel` travels on another stream and can arrive after this.
+                    Err(Error::StreamCancelled) => {
+                        log::info!("{peer}: cancelled transfer {id}");
+                        self.finish_outgoing(id, Status::Cancelled);
+                        return;
+                    }
                     Err(error) => {
                         log::info!("{peer}: sending file {file} of {id} failed: {error}");
                         self.send_to(&peer, Message::Cancel(TransferRef { transfer: id })).await;
@@ -1000,6 +1015,7 @@ impl TransferActor {
             }
         };
         incoming.resume_by = None;
+        incoming.deadline = None;
         let Some(record) = incoming.record.files.iter().find(|file| file.id == header.file) else { return };
         let part = record.part.clone();
         *next_seq += 1;
@@ -1025,6 +1041,8 @@ impl TransferActor {
         }
         incoming.running.remove(&file);
         let peer = incoming.record.peer.clone();
+        self.restart_stream_waits(&peer);
+        let Some(incoming) = self.incoming.get_mut(&id) else { return };
         let Some(record) = incoming.record.file_mut(file) else { return };
         let ok = match end {
             Received::Paused { durable } => {
@@ -1158,22 +1176,41 @@ impl TransferActor {
         incoming.chain(outgoing).chain(away).chain(self.next_expiry()).chain(self.clips.next_deadline()).min()
     }
 
-    /// Unanswered offers: the receiver declines them, the sender gives up. Accepted transfers whose sender did not
-    /// resume them end on both sides, and those no session came back for expire.
+    /// `peer`'s accepted transfers without a stream get the whole wait again, since its running streams take the room
+    /// theirs would open in.
+    fn restart_stream_waits(&mut self, peer: &DeviceId) {
+        let until = Instant::now() + STREAM_TIMEOUT;
+        for incoming in self.incoming.values_mut().filter(|incoming| incoming.record.peer == *peer) {
+            if incoming.state.is_accepted() && incoming.deadline.is_some() {
+                incoming.deadline = Some(until);
+            }
+        }
+    }
+
+    /// Unanswered offers: the receiver declines them, the sender gives up. Accepted transfers whose sender opened no
+    /// stream or did not resume them end on both sides, and those no session came back for expire.
     async fn deadlines(&mut self) {
         self.clip_deadlines();
         let now = Instant::now();
         let due = |deadline: Option<Instant>| deadline.is_some_and(|deadline| deadline <= now);
-        let unanswered_in: Vec<(TransferId, DeviceId)> = self
+        let due_in: Vec<(TransferId, DeviceId, bool)> = self
             .incoming
             .iter()
             .filter(|(_, incoming)| due(incoming.deadline))
-            .map(|(id, incoming)| (*id, incoming.record.peer.clone()))
+            .map(|(id, incoming)| (*id, incoming.record.peer.clone(), incoming.state.is_accepted()))
             .collect();
-        for (id, peer) in unanswered_in {
-            log::info!("{peer}: no answer to transfer {id}");
-            self.send_to(&peer, Message::OfferReply(declined(id))).await;
-            self.finish_incoming(id, Status::Declined);
+        for (id, peer, accepted) in due_in {
+            if !accepted {
+                log::info!("{peer}: no answer to transfer {id}");
+                self.send_to(&peer, Message::OfferReply(declined(id))).await;
+                self.finish_incoming(id, Status::Declined);
+            } else if self.incoming.values().any(|other| other.record.peer == peer && !other.running.is_empty()) {
+                self.restart_stream_waits(&peer);
+            } else {
+                log::info!("{peer}: sent nothing of transfer {id}");
+                self.send_to(&peer, Message::Cancel(TransferRef { transfer: id })).await;
+                self.finish_incoming(id, Status::Failed);
+            }
         }
         let abandoned: Vec<(TransferId, DeviceId)> = self
             .incoming
@@ -1268,6 +1305,9 @@ impl TransferActor {
         }
         self.inbox.discard(&incoming.record);
         let peer = incoming.record.peer;
+        if !incoming.running.is_empty() {
+            self.restart_stream_waits(&peer);
+        }
         log::info!("{peer}: transfer {id} from it: {}", status.as_str());
         let files = incoming
             .record
@@ -1637,6 +1677,82 @@ mod tests {
         drop(std::fs::remove_dir_all(&dir));
     }
 
+    /// Accepts, first streams, stream ends and waits in any order: an accepted transfer ends once it got no stream for
+    /// [`STREAM_TIMEOUT`] in which the sender had none running, and one that got a stream never does.
+    #[tokio::test]
+    #[expect(clippy::expect_used, reason = "a failed step fails the test")]
+    async fn only_an_accepted_transfer_that_gets_no_stream_times_out() {
+        let mut seed = 0xbb67_ae85_84ca_a73b_u64;
+        let mut next = move |bound: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % bound
+        };
+        let dir = std::env::temp_dir().join(format!("link-transfer-unstarted-{}", std::process::id()));
+        let key = || crate::identity::Identity::generate().expect("key");
+        for run in 0..100 {
+            let (mut actor, _events) = actor(&dir.join(run.to_string()));
+            let (peer, ids) = (device(), [1, 2, 3].map(|n| TransferId([n; 16])));
+            let (near, far) = crate::transport::connected(&key(), &key()).await.expect("connected");
+            let (near, far) = (crate::wire::Connection::from(near), crate::wire::Connection::from(far));
+            let mut streams = Vec::new();
+            for _ in 0..6 {
+                let mut theirs = far.open_uni().await.expect("stream");
+                theirs.write_all(&[0]).await.expect("write");
+                streams.push((theirs, near.accept_uni().await.expect("incoming")));
+            }
+            let mut used = Vec::new();
+            tokio::time::pause();
+            for id in ids {
+                actor.on_offer(&peer, offer(id, 1)).await.expect("offer");
+            }
+            // Per transfer not yet seen to end: whether it got a stream, and since when it waits once accepted.
+            let mut waiting = ids.map(|_| Some((false, None::<Instant>)));
+            for _ in 0..30 {
+                let at = usize::try_from(next(3)).unwrap_or(0);
+                let id = ids[at];
+                let running = actor.incoming.get(&id).and_then(|incoming| incoming.running.get(&0)).map(|run| run.1);
+                match (next(4), &mut waiting[at]) {
+                    (0, Some((_, since @ None))) if actor.incoming.contains_key(&id) => {
+                        assert!(actor.decide(id, true).await);
+                        *since = Some(Instant::now());
+                    }
+                    (1, Some((got, Some(_)))) if running.is_none() && !streams.is_empty() => {
+                        let (theirs, recv) = streams.remove(0);
+                        used.push(theirs);
+                        let header = FileData { transfer: id, file: 0, offset: 0 };
+                        actor.on_header(&peer, recv, Ok(Envelope::new(0, Message::FileData(header))));
+                        *got = true;
+                    }
+                    (2, _) => {
+                        let Some(seq) = running else { continue };
+                        actor.on_received(id, 0, seq, Received::Paused { durable: 0 }).await;
+                        for (_, since) in waiting.iter_mut().flatten() {
+                            *since = since.map(|_| Instant::now());
+                        }
+                    }
+                    (3, _) => {
+                        tokio::time::advance(Duration::from_secs(next(40) + 1)).await;
+                        actor.deadlines().await;
+                        let streaming = actor.incoming.values().any(|incoming| !incoming.running.is_empty());
+                        for (id, state) in ids.iter().zip(&mut waiting) {
+                            let Some((got, Some(since))) = *state else { continue };
+                            let alive = got || streaming || since.elapsed() < STREAM_TIMEOUT;
+                            assert_eq!(actor.incoming.contains_key(id), alive, "run {run}: {got} {streaming}");
+                            if !alive {
+                                *state = None;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            tokio::time::resume();
+        }
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
     /// A peer that lost its session with a transfer open counts as busy for a while, then no more; the transfer waits
     /// on, counts again in the next session, and expires on its own when none comes.
     #[tokio::test]
@@ -1755,6 +1871,39 @@ mod tests {
             }
             assert_eq!(failed, !kept, "{message}");
         }
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    /// A receiver that cancels drops the file's stream, and the sender can see that before the `cancel` message.
+    #[tokio::test]
+    #[expect(clippy::expect_used, reason = "a failed step fails the test")]
+    async fn a_receivers_cancel_seen_first_on_the_stream_is_a_cancel() {
+        let dir = std::env::temp_dir().join(format!("link-transfer-stream-cancel-{}", std::process::id()));
+        let (mut actor, mut events) = actor(&dir);
+        let (peer, id) = (device(), TransferId([1; 16]));
+        actor.outgoing.insert(id, sending(&peer, id, 2));
+
+        let key = || crate::identity::Identity::generate().expect("key");
+        let (near, far) = crate::transport::connected(&key(), &key()).await.expect("connected");
+        let (near, far) = (crate::wire::Connection::from(near), crate::wire::Connection::from(far));
+        let mut stream = near.open_uni().await.expect("stream");
+        let chunk = vec![0; CHUNK];
+        stream.write_all(&chunk).await.expect("write");
+        drop(far.accept_uni().await.expect("stream"));
+        let error = loop {
+            if let Err(error) = stream.write_all(&chunk).await {
+                break error;
+            }
+        };
+
+        actor.task_ended(TaskEnd::Sent { id, file: 0, seq: 1, result: Err(error) }).await;
+        let mut ended = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if let TransferEvent::Finished { id, status, .. } = event {
+                ended.push((id, status));
+            }
+        }
+        assert_eq!(ended, [(id, Status::Cancelled)]);
         drop(std::fs::remove_dir_all(&dir));
     }
 }

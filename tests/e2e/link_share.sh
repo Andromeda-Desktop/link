@@ -56,8 +56,9 @@ signal_count() { grep -cF "string \"$1\"" "$OUT/signals.txt" || true; }
 exited() { ! kill -0 "$1" 2> /dev/null || grep -q '^State:.*Z' "/proc/$1/status"; }
 say() { printf '%s\n' "$*" >&3; }
 doctor() { "$BIN/andromeda-linkd" doctor | awk -v id="$ID" '$NF == id'; }
-blackhole() { in_phone tc qdisc add dev p0 root netem loss 100%; }
-clear_path() { in_phone tc qdisc del dev p0 root; }
+# Both directions: a retry of the desktop that still reaches the phone restarts the phone's idle timer.
+blackhole() { in_phone tc qdisc add dev p0 root netem loss 100%; tc qdisc add dev d0 root netem loss 100%; }
+clear_path() { in_phone tc qdisc del dev p0 root; tc qdisc del dev d0 root; }
 
 start_linkd
 PORT=$(port)

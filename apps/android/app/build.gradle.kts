@@ -1,16 +1,15 @@
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
 }
 
 android {
     namespace = "org.andromeda.link"
-    compileSdk = 36
+    compileSdk { version = release(37) { minorApiLevel = 1 } }
     defaultConfig {
         applicationId = "org.andromeda.link"
         minSdk = 29
-        targetSdk = 36
+        targetSdk = 37
         // The release workflow sets these from the tag and run number.
         versionCode = System.getenv("LINK_VERSION_CODE")?.toInt() ?: 1
         versionName = System.getenv("LINK_VERSION_NAME") ?: "0.1.0"
@@ -30,6 +29,7 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             if (keystore != null) signingConfig = signingConfigs.getByName("release")
         }

@@ -67,6 +67,10 @@ struct Cli {
     /// A folder whose subfolders the `Photos` root shows as albums, standing in for Android's media store.
     #[arg(long)]
     photos: Option<PathBuf>,
+    /// A folder standing in for Android's package manager: each subfolder is an app named by its package, with its
+    /// `.apk` files, its `label` and its `icon.png`.
+    #[arg(long)]
+    apps: Option<PathBuf>,
     /// A JSON array of `{"name", "numbers"}`, the contacts a desktop with the messages switch on sees.
     #[arg(long)]
     contacts: Option<PathBuf>,
@@ -199,7 +203,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         .collect::<Option<Vec<_>>>()
         .context("--browse-root is <name>=<path>")?;
     let library = cli.photos.map(|dir| Arc::new(library::Folders(dir)) as Arc<dyn link_core::browse::Library>);
-    phone.set_browse_roots(link_core::browse::Roots::new(roots, library));
+    let apps = cli.apps.map(|dir| Arc::new(library::Packages(dir)) as Arc<dyn link_core::apps::Apps>);
+    phone.set_browse_roots(link_core::browse::Roots::new(roots, library).with_apps(apps));
     if let Some(hotspot) = cli.hotspot {
         let (ssid, passphrase) = hotspot.split_once(':').context("--hotspot is <ssid>:<passphrase>")?;
         let hotspot = Hotspot { ssid: ssid.to_owned(), passphrase: passphrase.to_owned().into(), mhz: None };

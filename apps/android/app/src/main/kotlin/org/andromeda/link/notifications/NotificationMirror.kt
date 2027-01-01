@@ -356,15 +356,15 @@ class NotificationMirror(
     }
 
     /** An action may open an activity; since Android 14 the sender must allow that from the background. */
-    private fun backgroundStart(): Bundle? =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            ActivityOptions
-                .makeBasic()
-                .setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
-                .toBundle()
-        } else {
-            null
-        }
+    private fun backgroundStart(): Bundle? {
+        val mode =
+            when {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA -> ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                else -> return null
+            }
+        return ActivityOptions.makeBasic().setPendingIntentBackgroundActivityStartMode(mode).toBundle()
+    }
 
     @Suppress("DEPRECATION")
     private fun appInfo(notification: Notification): ApplicationInfo? = notification.extras.getParcelable(EXTRA_APP_INFO)

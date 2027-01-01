@@ -1,26 +1,42 @@
 # A release whose failed jobs never got a hosted runner (macOS capacity: such a job ends with no steps) runs those jobs
-# again, up to 3 attempts; the tag stays, so the re-run publishes the release that failed.
+# again, up to 20 attempts; the tag stays, so the re-run publishes the release that failed. release.yml's last job
+# starts this: GitHub sends no workflow_run event for a run the workflow token started, as auto-release.yml does.
+# A push's checks on main get the same, because auto-release.yml waits for them.
 name: release-retry
 
 on:
   workflow_run:
-    workflows: [release]
+    workflows: [window, windows]
     types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      run:
+        description: The id of the release run
+        required: true
 
 permissions:
   actions: write
 
 jobs:
   retry:
-    if: github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'cancelled'
+    # A cancelled run was replaced by a newer push. A fork's branch may be named main too.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'failure' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RUN: ${{ github.event.workflow_run.id }}
+          RUN: ${{ inputs.run || github.event.workflow_run.id }}
         run: |
-          unacquired=$(gh run view "$RUN" --json status,attempt,jobs --jq '.status == "completed" and .attempt < 3
+          # The job that started this is part of the run, so the run ends a moment later.
+          until [[ $(gh run view "$RUN" --json status --jq .status) == completed ]]; do sleep 10; done
+          unacquired=$(gh run view "$RUN" --json attempt,jobs --jq '.attempt < 20
             and ([.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")] | length > 0
             and all(.steps | length == 0))')
           if [[ $unacquired == true ]]; then
