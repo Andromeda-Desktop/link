@@ -5,7 +5,9 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.filter
@@ -51,7 +53,8 @@ sealed interface ViewerPhase {
 
 /**
  * One desktop's screen on this phone: [open] asks for it, [select] switches sources, [leave] ends it. The view model
- * outlives the screen, which survives rotation this way.
+ * outlives the screen, which survives rotation this way. Nothing streams while the screen is out of view: [hidden] ends
+ * the stream after [AWAY_MS], and [shown] asks for the same source again.
  */
 class ViewerViewModel(
     private val repository: RemoteScreens,
@@ -61,6 +64,9 @@ class ViewerViewModel(
     private val _state = MutableStateFlow(ViewerState())
     val state: StateFlow<ViewerState> = _state
     private var open = false
+    private var paused = false
+    private var away: Job? = null
+    private var stopping: Job? = null
 
     init {
         viewModelScope.launch {
@@ -78,8 +84,34 @@ class ViewerViewModel(
         if (open) return
         open = true
         _state.value = ViewerState()
+        ask(null)
+    }
+
+    fun shown() {
+        away?.cancel()
+        if (!paused) return
+        paused = false
+        ask(_state.value.current)
+    }
+
+    fun hidden() {
+        away?.cancel()
+        away =
+            viewModelScope.launch {
+                delay(AWAY_MS)
+                if (!open || paused || _state.value.phase is ViewerPhase.Ended) return@launch
+                paused = true
+                val stream = _state.value.stream
+                _state.update { it.copy(phase = ViewerPhase.Waiting) }
+                stop(stream)
+            }
+    }
+
+    private fun ask(source: Int?) {
         viewModelScope.launch {
-            repository.startRemote(desktopId, null).exceptionOrNull()?.let { error ->
+            stopping?.join()
+            if (!open || paused) return@launch
+            repository.startRemote(desktopId, source).exceptionOrNull()?.let { error ->
                 enter(ViewerPhase.Ended(null, error.linkFailure()))
             }
         }
@@ -88,13 +120,20 @@ class ViewerViewModel(
     fun leave() {
         if (!open) return
         open = false
+        paused = false
+        away?.cancel()
         val stream = _state.value.stream
         _state.value = ViewerState()
+        stop(stream)
+    }
+
+    private fun stop(stream: RemoteEvent.Stream?) {
         // Not the view model's scope: the stop must reach the desktop after the screen is gone.
-        CoroutineScope(SupervisorJob() + background).launch {
-            stream?.video?.stop()
-            repository.stopRemote(desktopId)
-        }
+        stopping =
+            CoroutineScope(SupervisorJob() + background).launch {
+                stream?.video?.stop()
+                repository.stopRemote(desktopId)
+            }
     }
 
     fun select(source: Int) {
@@ -113,9 +152,9 @@ class ViewerViewModel(
 
     fun setTouchpad(on: Boolean) = _state.update { it.copy(touchpad = on) }
 
-    /** The one place the phase changes. A stream that arrives after [leave] is stopped, never shown. */
+    /** The one place the phase changes. A stream that arrives after [leave] or while hidden is stopped, never shown. */
     private suspend fun enter(next: ViewerPhase) {
-        if (!open) {
+        if (!open || paused) {
             (next as? ViewerPhase.Streaming)?.stream?.video?.stop()
             return
         }
@@ -126,4 +165,9 @@ class ViewerViewModel(
     }
 
     override fun onCleared() = leave()
+
+    private companion object {
+        /** Long enough for a rotation or a glance at another app. */
+        const val AWAY_MS = 2_000L
+    }
 }
