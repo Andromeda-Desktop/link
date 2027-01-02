@@ -62,6 +62,9 @@ class ScreenCapture : Service() {
     private var resizing = false
     private var stream: MirrorStream? = null
 
+    /** Nobody sees the mirror on the desktop; see [attach]. */
+    private var paused = false
+
     @Volatile
     private var rate: MirrorRate? = null
     private var audio: MirrorAudio? = null
@@ -160,6 +163,7 @@ class ScreenCapture : Service() {
         Log.i(TAG, "mirroring in $mime")
         var encoder = encoder(mime, width, height) ?: return
         display = mirrorDisplay(projection, width, height, encoder.surface)
+        attach()
         sendShape(desktop)
         val audio = MirrorAudio(this, projection)
         this.audio = audio
@@ -178,7 +182,7 @@ class ScreenCapture : Service() {
             encoder.release()
             encoder = encoder(mime, turnedWidth, turnedHeight) ?: return
             display?.resize(turnedWidth, turnedHeight, resources.displayMetrics.densityDpi)
-            display?.surface = encoder.surface
+            attach()
             resizing = false
             Log.i(TAG, "resized: ${turnedWidth}x$turnedHeight")
             sendShape(desktop)
@@ -313,6 +317,21 @@ class ScreenCapture : Service() {
         }
     }
 
+    /** Gives the display the encoder's surface, or none while [paused]: Android then draws no second picture at all. */
+    @Synchronized
+    private fun attach() {
+        if (!stopping) display?.surface = if (paused) null else encoder?.surface
+    }
+
+    @Synchronized
+    private fun pause(paused: Boolean) {
+        if (this.paused == paused) return
+        this.paused = paused
+        Log.i(TAG, if (paused) "the picture pauses" else "the picture goes on")
+        attach()
+        if (!paused) keyframe()
+    }
+
     private fun keyframe() {
         encoder?.keyframe()
     }
@@ -407,6 +426,14 @@ class ScreenCapture : Service() {
 
         fun requestKeyframe() {
             instance?.keyframe()
+        }
+
+        /** Whether [desktop]'s window is out of sight. */
+        fun pause(
+            desktop: String,
+            paused: Boolean,
+        ) {
+            instance?.takeIf { it.desktop == desktop && it.mode == CaptureMode.Mirror }?.pause(paused)
         }
 
         fun reportLag(lagMs: Int) {

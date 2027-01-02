@@ -34,6 +34,12 @@ sealed interface MirrorCommand {
         val lagMs: Int,
     ) : MirrorCommand
 
+    /** Whether the desktop's window is out of sight: no video while [paused]; the sound goes on. */
+    data class Paused(
+        override val desktopId: String,
+        val paused: Boolean,
+    ) : MirrorCommand
+
     data class Stopped(
         override val desktopId: String,
         val reason: String?,

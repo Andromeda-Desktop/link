@@ -148,6 +148,9 @@ pub const SCREEN_SHAPE: &str = "feature:screen-shape";
 /// A phone's hello carries this when it takes `mirror-lag`; desktops send older phones none.
 pub const MIRROR_LAG: &str = "feature:mirror-lag";
 
+/// A phone's hello carries this when it takes `mirror-pause`; desktops send older phones none.
+pub const MIRROR_PAUSE: &str = "feature:mirror-pause";
+
 /// A phone's hello carries this when it takes `usb-ready`; desktops send older phones none.
 pub const USB: &str = "feature:usb";
 
@@ -648,6 +651,7 @@ pub enum Message {
     MirrorInput(MirrorInput),
     MirrorKeyframe,
     MirrorLag(MirrorLag),
+    MirrorPause(MirrorPause),
     MirrorData(MirrorData),
     /// The header of a desktop-to-phone stream of Opus units (48 kHz stereo) in mirroring's framing.
     SpeakerData,
@@ -778,6 +782,7 @@ impl Message {
             Self::MirrorInput(_) => "mirror-input",
             Self::MirrorKeyframe => "mirror-keyframe",
             Self::MirrorLag(_) => "mirror-lag",
+            Self::MirrorPause(_) => "mirror-pause",
             Self::MirrorData(_) => "mirror-data",
             Self::SpeakerData => "speaker-data",
             Self::MicRequest => "mic-request",
@@ -901,6 +906,7 @@ impl Message {
             Self::MirrorStarted(body) | Self::CameraStarted(body) => Value::serialized(body),
             Self::ScreenShape(body) => Value::serialized(body),
             Self::MirrorLag(body) => Value::serialized(body),
+            Self::MirrorPause(body) => Value::serialized(body),
             Self::MirrorStop(body) | Self::RemoteStop(body) | Self::CameraStop(body) => Value::serialized(body),
             Self::MirrorInput(body) => Value::serialized(body),
             Self::MirrorData(body) | Self::CameraData(body) => Value::serialized(body),
@@ -1050,6 +1056,7 @@ impl Message {
             "mirror-started" => Self::MirrorStarted(body.deserialized()?),
             "screen-shape" => Self::ScreenShape(body.deserialized()?),
             "mirror-lag" => Self::MirrorLag(body.deserialized()?),
+            "mirror-pause" => Self::MirrorPause(body.deserialized()?),
             "mirror-stop" => Self::MirrorStop(body.deserialized()?),
             "mirror-input" => Self::MirrorInput(body.deserialized()?),
             "mirror-data" => Self::MirrorData(body.deserialized()?),
@@ -1126,6 +1133,7 @@ impl Message {
             Self::Unpair
             | Self::HotspotRequest
             | Self::MirrorKeyframe
+            | Self::MirrorPause(_)
             | Self::CameraKeyframe
             | Self::CameraSwitch
             | Self::SpeakerData

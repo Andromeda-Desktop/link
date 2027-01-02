@@ -78,6 +78,7 @@ class ScreenMirror(
                     else -> askForControl()
                 }
             is MirrorCommand.Keyframe -> ScreenCapture.requestKeyframe()
+            is MirrorCommand.Paused -> ScreenCapture.pause(command.desktopId, command.paused)
             is MirrorCommand.Lag -> ScreenCapture.reportLag(command.lagMs)
             is MirrorCommand.Stopped -> {
                 notifications.cancel(requestNotification(CaptureMode.Mirror))

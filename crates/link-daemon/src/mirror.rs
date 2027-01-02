@@ -8,9 +8,10 @@ use link_core::identity::DeviceId;
 use link_core::mirror::{MirrorReceiver, MirrorStream};
 use link_core::proto::message::{
     CameraRequest, Codec, Facing, MAX_MIRROR_LAG_MS, MIRROR_AUDIO, MIRROR_CONFIG, MIRROR_END, Message, MirrorLag,
+    MirrorPause,
 };
 use link_core::session::SessionHandle;
-use tokio::io::AsyncWriteExt as _;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::{oneshot, watch};
 use tokio::task::{Id, JoinSet};
 use tokio::time::Instant;
@@ -24,6 +25,8 @@ const CAMERA_HEIGHT: u32 = 720;
 
 /// How often a phone that takes `mirror-lag` hears how late its video arrives.
 const LAG_REPORT: Duration = Duration::from_millis(500);
+/// How long a viewer is out of sight before the phone pauses.
+const HIDE_AFTER: Duration = Duration::from_secs(1);
 
 #[cfg_attr(windows, expect(dead_code, reason = "only the Unix Link1 members that pass a descriptor use it"))]
 pub struct Opened {
@@ -126,6 +129,13 @@ impl Capture {
     }
 }
 
+/// What the phone of a screen mirror takes besides the stream's end.
+pub struct Phone {
+    pub session: SessionHandle,
+    pub takes_lag: bool,
+    pub takes_pause: bool,
+}
+
 #[derive(Default)]
 pub struct Mirrors {
     waiting: HashMap<DeviceId, (Ask, Instant)>,
@@ -222,9 +232,9 @@ impl Mirrors {
         self.wifi_awake(self.active());
     }
 
-    /// The phone's video stream: handed to the request waiting for it, or refused. `lag` is the session of a phone
-    /// that takes `mirror-lag` reports.
-    pub fn stream(&mut self, from: DeviceId, stream: &MirrorStream, lag: Option<SessionHandle>) {
+    /// The phone's video stream: handed to the request waiting for it, or refused. `phone` gets a screen
+    /// mirror's reports.
+    pub fn stream(&mut self, from: DeviceId, stream: &MirrorStream, phone: Option<Phone>) {
         let Some(mut receiver) = stream.take() else { return };
         let Some((Ask { codecs, reply }, _)) = self.waiting.remove(&from) else {
             log::info!("{from}: refusing a mirror stream nobody asked for");
@@ -255,7 +265,7 @@ impl Mirrors {
         let id = from.clone();
         let (stop, stopped) = oneshot::channel();
         self.start(from, stop, async move {
-            if let Err(error) = pump(&mut receiver, ours, stopped, lag).await {
+            if let Err(error) = pump(&mut receiver, ours, stopped, phone).await {
                 log::info!("{id}: mirroring ended: {error}");
             }
             receiver.stop();
@@ -350,22 +360,43 @@ async fn power_save(on: bool) -> bool {
 
 /// Copies the phone's units to the viewer. When the phone ends the stream or stops mirroring, a last empty unit
 /// flagged [`MIRROR_END`] follows; a viewer whose socket closes without it lost the stream and may open it again.
+/// The viewer writes 0 on the socket when nobody sees it and 1 when it shows again; its close ends the pump.
 async fn pump(
     receiver: &mut MirrorReceiver,
-    mut viewer: crate::local::Stream,
+    viewer: crate::local::Stream,
     mut stopped: oneshot::Receiver<()>,
-    session: Option<SessionHandle>,
+    phone: Option<Phone>,
 ) -> anyhow::Result<()> {
     let mut report = tokio::time::interval(LAG_REPORT);
     report.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut lag = Lag::new(Instant::now());
+    let (mut says, mut viewer) = tokio::io::split(viewer);
+    let mut said = [0; 16];
+    let mut sight = Sight::default();
+    let told = phone.as_ref().filter(|phone| phone.takes_pause);
     loop {
         let unit = tokio::select! {
             unit = receiver.next() => unit?,
             _ = &mut stopped => None,
-            _ = report.tick(), if session.is_some() => {
-                if let (Some(session), Some(lag_ms)) = (&session, lag.report(Instant::now()))
-                    && let Err(error) = session.send(Message::MirrorLag(MirrorLag { lag_ms })).await
+            count = says.read(&mut said) => {
+                let Some(last) = count?.checked_sub(1).and_then(|last| said.get(last)) else { return Ok(()) };
+                if told.is_some() {
+                    sight.said(*last != 0, Instant::now());
+                }
+                continue;
+            }
+            () = tokio::time::sleep_until(sight.due().unwrap_or_else(Instant::now)), if sight.due().is_some() => {
+                let paused = sight.settle();
+                lag.last_arrival = None;
+                lag.window_best_us = None;
+                if let Some(phone) = told {
+                    phone.session.send(Message::MirrorPause(MirrorPause { paused })).await?;
+                }
+                continue;
+            }
+            _ = report.tick(), if !sight.paused && phone.as_ref().is_some_and(|phone| phone.takes_lag) => {
+                if let (Some(phone), Some(lag_ms)) = (&phone, lag.report(Instant::now()))
+                    && let Err(error) = phone.session.send(Message::MirrorLag(MirrorLag { lag_ms })).await
                 {
                     log::debug!("mirror lag report: {error}");
                 }
@@ -384,6 +415,40 @@ async fn pump(
     }
     viewer.write_all(&header(0, 0, MIRROR_END)?).await?;
     Ok(())
+}
+
+/// Whether someone sees the viewer, and what the phone was told last. Out of sight counts after [`HIDE_AFTER`], so a
+/// glance at another workspace stops nothing; back in sight counts at once.
+#[derive(Default)]
+struct Sight {
+    paused: bool,
+    hidden_since: Option<Instant>,
+    shown_at: Option<Instant>,
+}
+
+impl Sight {
+    fn said(&mut self, shown: bool, now: Instant) {
+        if shown {
+            self.hidden_since = None;
+            self.shown_at = self.paused.then_some(now);
+        } else {
+            self.shown_at = None;
+            self.hidden_since = (!self.paused).then(|| self.hidden_since.unwrap_or(now));
+        }
+    }
+
+    /// When the phone must be told of a change; None while it knows.
+    fn due(&self) -> Option<Instant> {
+        self.shown_at.or(self.hidden_since.map(|since| since + HIDE_AFTER))
+    }
+
+    /// Takes the change that is due, and returns whether the phone pauses.
+    fn settle(&mut self) -> bool {
+        self.paused = self.hidden_since.is_some();
+        self.hidden_since = None;
+        self.shown_at = None;
+        self.paused
+    }
 }
 
 /// How late video units arrive: arrival minus capture time (the phone's clock), minus the least such value seen, which
@@ -472,6 +537,39 @@ mod tests {
         assert_eq!(mics.ended().await, Some(id.clone()));
         assert!(!mics.busy(&id) && !mics.active(), "the phone still counts as mirroring");
         Ok(())
+    }
+
+    /// For any sequence of hides, shows and waits: at most one change is due, what the phone was told last is what the
+    /// viewer said last once nothing is due, and no message repeats the one before.
+    #[test]
+    fn the_phone_ends_up_told_what_the_viewer_said_last() {
+        for run in 0..4_u32.pow(7) {
+            let (mut sight, mut now, mut shown, mut told) = (Sight::default(), Instant::now(), true, false);
+            let mut tell = |sight: &mut Sight, now: Instant| {
+                while sight.due().is_some_and(|due| due <= now) {
+                    let paused = sight.settle();
+                    assert_ne!(paused, told, "run {run}: the phone was told twice");
+                    told = paused;
+                }
+                told
+            };
+            for step in 0..7 {
+                match run / 4_u32.pow(step) % 4 {
+                    0 => shown = false,
+                    1 => shown = true,
+                    2 => now += ms(400),
+                    _ => now += HIDE_AFTER,
+                }
+                if run / 4_u32.pow(step) % 4 < 2 {
+                    sight.said(shown, now);
+                }
+                if tell(&mut sight, now) {
+                    assert!(!shown, "run {run}: paused in sight");
+                }
+            }
+            assert_eq!(tell(&mut sight, now + HIDE_AFTER), !shown, "run {run}");
+            assert_eq!(sight.due(), None, "run {run}");
+        }
     }
 
     #[test]

@@ -74,6 +74,10 @@ namespace linkapp {
     // touch-down, touch-move or touch-up at x, y in 1/10000 of the video.
     void mirrorTouch(const std::string& action, std::int32_t x, std::int32_t y);
     void setMirrorTarget(int width, int height);
+    // Whether someone can see the mirror; the phone sends no picture while not.
+    void setMirrorShown(bool shown) {
+      if (m_decoder) m_decoder->setShown(shown);
+    }
     [[nodiscard]] int mirrorFps() const { return m_decoder ? m_decoder->fps() : 0; }
     void setOnMirrorFrame(std::function<void(MirrorDecoder::Frame)> frame) { m_mirrorFrame = std::move(frame); }
     // The UI could not import a dmabuf frame: the decoder sends RGBA instead.

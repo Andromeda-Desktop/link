@@ -45,6 +45,8 @@ namespace linkapp {
 
     // The size frames are scaled to, in pixels; 0 keeps the video size.
     void setTarget(int width, int height);
+    // Whether someone can see the picture: the phone sends none while not. UI thread.
+    void setShown(bool shown);
     // The UI could not import a dmabuf frame: send RGBA frames from now on.
     void refuseDmabuf() { m_rgbaOnly = true; }
     // Decoded frames in the last full second.
@@ -54,6 +56,7 @@ namespace linkapp {
     void run();
 
     int m_fd;
+    bool m_shown = true; // what linkd was told last; a stream starts as shown
     MirrorCodec m_codec;
     std::function<void(Frame)> m_frame;
     std::function<void(std::string)> m_ended;

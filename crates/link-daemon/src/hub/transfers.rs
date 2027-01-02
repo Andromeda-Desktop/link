@@ -1,5 +1,5 @@
 use super::{Backend, DeviceId, Event, Hub, Share, Signal, Source, TransferEvent, TransferId};
-use link_core::proto::message::MIRROR_LAG;
+use link_core::proto::message::{MIRROR_LAG, MIRROR_PAUSE};
 
 impl Hub {
     /// Consent and grants are the hub's: an offer from a device without the files grant is declined, one from an
@@ -76,8 +76,12 @@ impl Hub {
                 return;
             }
             TransferEvent::Mirror { from, stream } => {
-                let lag = self.sessions.get(&from).filter(|_| self.phone_has(&from, MIRROR_LAG)).cloned();
-                self.mirrors.stream(from, &stream, lag);
+                let phone = self.sessions.get(&from).map(|session| crate::mirror::Phone {
+                    session: session.clone(),
+                    takes_lag: self.phone_has(&from, MIRROR_LAG),
+                    takes_pause: self.phone_has(&from, MIRROR_PAUSE),
+                });
+                self.mirrors.stream(from, &stream, phone);
                 return self.publish();
             }
         };

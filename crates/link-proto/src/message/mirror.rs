@@ -57,6 +57,14 @@ pub struct MirrorLag {
     pub lag_ms: u32,
 }
 
+/// Desktop to phone, only when its hello has [`MIRROR_PAUSE`]: nobody sees the mirror now (`paused`), so the phone films
+/// and encodes nothing until the next one without it, which starts with a keyframe. Its sound goes on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MirrorPause {
+    pub paused: bool,
+}
+
 /// Phone to desktop, once the user allowed capture: the video that follows on a `mirror-data` stream is this size,
 /// in `codec`, one of the request's `codecs`, or H.264 when absent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

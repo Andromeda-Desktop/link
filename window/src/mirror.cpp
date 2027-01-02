@@ -103,6 +103,15 @@ namespace linkapp {
 
   void LinkApp::showMirrorFrame(MirrorDecoder::Frame frame) {
     if (m_renderer == nullptr) return;
+    if (ShownTimers& window = m_window->shownTimers(); !window.shown()) {
+      m_client->setMirrorShown(false);
+      if (!m_mirrorBack.active()) {
+        m_mirrorBack.startRepeating(window, std::chrono::seconds(1), [this] {
+          m_client->setMirrorShown(true);
+          m_mirrorBack.stop();
+        });
+      }
+    }
     TextureManager& textures = m_renderer->textureManager();
     bool uploaded = false;
     if (frame.dmabuf.fd >= 0) {

@@ -154,6 +154,7 @@ pub(super) fn translate(event: ClientEvent, runtime: &tokio::runtime::Handle, cl
                     meta: input.meta,
                 },
                 Message::MirrorKeyframe => LinkEvent::MirrorKeyframeRequested { desktop_id },
+                Message::MirrorPause(pause) => LinkEvent::MirrorPaused { desktop_id, paused: pause.paused },
                 Message::MirrorLag(lag) => LinkEvent::MirrorLag { desktop_id, lag_ms: lag.lag_ms },
                 Message::Commands(list) => LinkEvent::CommandsChanged {
                     desktop_id,

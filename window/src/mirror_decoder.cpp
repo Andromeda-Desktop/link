@@ -46,7 +46,12 @@ namespace linkapp {
   }
 
   MirrorDecoder::MirrorDecoder(int fd, MirrorCodec codec, std::function<void(Frame)> frame, std::function<void(std::string)> ended)
-      : m_fd(fd), m_codec(codec), m_frame(std::move(frame)), m_ended(std::move(ended)), m_thread([this] { run(); }) {}
+      : m_fd(fd), m_codec(codec), m_frame(std::move(frame)), m_ended(std::move(ended)), m_thread([this] { run(); }) {
+#ifndef MSG_NOSIGNAL
+    const int on = 1;
+    ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
+#endif
+  }
 
   MirrorDecoder::~MirrorDecoder() {
     ::shutdown(m_fd, SHUT_RDWR); // wakes the worker's read
@@ -57,6 +62,18 @@ namespace linkapp {
   void MirrorDecoder::setTarget(int width, int height) {
     m_targetW = width;
     m_targetH = height;
+  }
+
+  void MirrorDecoder::setShown(bool shown) {
+    if (shown == m_shown) return;
+    const char byte = shown ? 1 : 0;
+#ifdef MSG_NOSIGNAL
+    constexpr int kFlags = MSG_DONTWAIT | MSG_NOSIGNAL;
+#else
+    constexpr int kFlags = MSG_DONTWAIT; // macOS has SO_NOSIGPIPE, set by the constructor
+#endif
+    // Never waits: a linkd that does not read this leaves the socket's buffer to fill.
+    if (::send(m_fd, &byte, 1, kFlags) == 1) m_shown = shown;
   }
 
   void MirrorDecoder::run() {

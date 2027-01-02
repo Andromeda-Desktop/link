@@ -833,6 +833,7 @@ class LinkRepository(
                         ),
                     )
                 is LinkEvent.MirrorKeyframeRequested -> _mirrorCommands.emit(MirrorCommand.Keyframe(event.desktopId))
+                is LinkEvent.MirrorPaused -> _mirrorCommands.emit(MirrorCommand.Paused(event.desktopId, event.paused))
                 is LinkEvent.MirrorLag -> _mirrorCommands.emit(MirrorCommand.Lag(event.desktopId, event.lagMs.toInt()))
                 is LinkEvent.MirrorStopped -> _mirrorCommands.emit(MirrorCommand.Stopped(event.desktopId, event.reason))
                 is LinkEvent.RemoteStarted ->

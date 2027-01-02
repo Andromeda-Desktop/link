@@ -164,7 +164,9 @@
          closes without it lost the stream), then the bytes; closing it tells the phone to stop. On Bluetooth the request first
          waits up to 60 s for the session to move to the phone's hotspot. Errors: .NotConnected, .Refused with the
          phone's reason (its screen switch is off, declined on the phone), .Failed when the hotspot did not come up
-         ("mirroring needs Wi-Fi"), a phone already mirroring, or no answer in time. -->
+         ("mirroring needs Wi-Fi"), a phone already mirroring, or no answer in time. The viewer may write on the stream:
+         one byte 0 when its window goes out of sight and 1 when it shows again. The video then stops, the sound goes
+         on; a stream starts as shown, and a phone without feature:mirror-pause keeps sending. -->
     <method name="OpenMirror">
       <arg name="device_id" type="s" direction="in"/>
       <arg name="stream" type="h" direction="out"/>
