@@ -40,6 +40,11 @@ sealed interface MirrorCommand {
         val paused: Boolean,
     ) : MirrorCommand
 
+    /** The desktop's session ended, or a new one took its place: a mirror of the old one is gone. */
+    data class SessionOver(
+        override val desktopId: String,
+    ) : MirrorCommand
+
     data class Stopped(
         override val desktopId: String,
         val reason: String?,

@@ -43,6 +43,7 @@ pub async fn stream(
     let (sender, codec) = client.start_mirror(desktop, source.width, source.height, encoders).await?;
     anyhow::ensure!(codec.is_some() == hevc, "the desktop did not ask for HEVC, which --mirror-file holds");
     let mut ticker = tokio::time::interval(FRAME);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     for (index, unit) in units.iter().cycle().enumerate() {
         ticker.tick().await;
         if paused.wait_for(|paused| !paused).await.is_err() {

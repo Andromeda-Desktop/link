@@ -63,6 +63,7 @@ class ScreenCapture : Service() {
     private var stream: MirrorStream? = null
 
     /** Nobody sees the mirror on the desktop; see [attach]. */
+    @Volatile
     private var paused = false
 
     @Volatile
@@ -328,6 +329,7 @@ class ScreenCapture : Service() {
         if (this.paused == paused) return
         this.paused = paused
         Log.i(TAG, if (paused) "the picture pauses" else "the picture goes on")
+        if (!paused) rate?.resume()
         attach()
         if (!paused) keyframe()
     }
@@ -434,6 +436,15 @@ class ScreenCapture : Service() {
             paused: Boolean,
         ) {
             instance?.takeIf { it.desktop == desktop && it.mode == CaptureMode.Mirror }?.pause(paused)
+        }
+
+        /** [desktop]'s session ended or is a new one: a paused capture sends nothing that would fail, so it ends here. */
+        fun sessionOver(
+            context: Context,
+            desktop: String,
+        ) {
+            val capture = instance?.takeIf { it.desktop == desktop && it.paused } ?: return
+            Handler(context.mainLooper).post { capture.finish(tellDesktop = false, reason = null) }
         }
 
         fun reportLag(lagMs: Int) {

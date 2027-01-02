@@ -27,6 +27,15 @@ class MirrorRate(
     @Volatile
     private var report = 0L to 0L
 
+    @Volatile
+    private var resumed = false
+
+    /** The picture goes on after a pause without units or reports, which is no lag. */
+    fun resume() {
+        report = 0L to 0L
+        resumed = true
+    }
+
     /** The desktop received the video [lagUs] late, reported at [nowUs]. */
     fun reported(
         lagUs: Long,
@@ -59,7 +68,9 @@ class MirrorRate(
         floorUs = minOf(floorUs, transit)
         val lag = transit - floorUs
         if (lag > SKIP_LAG_US) skipping = true
-        if (windowStartUs == 0L) {
+        if (windowStartUs == 0L || resumed) {
+            resumed = false
+            windowWorstUs = 0
             windowStartUs = nowUs
             calmSinceUs = nowUs
         }

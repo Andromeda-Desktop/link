@@ -47,6 +47,15 @@ class MirrorRateTest {
     }
 
     @Test
+    fun aPauseIsNoLag() {
+        val rate = MirrorRate(max, min)
+        run(rate, 1_000_000, 4_000_000) { 10_000 }
+        rate.resume()
+        assertEquals(emptyList<Int>(), run(rate, 34_000_000, 37_000_000) { 10_000 })
+        assertEquals(max, rate.bitrate)
+    }
+
+    @Test
     fun aDesktopWithoutReportsLeavesAQuickSendAlone() {
         assertEquals(emptyList<Int>(), run(MirrorRate(max, min), 1_000_000, 10_000_000))
     }
