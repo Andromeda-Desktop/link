@@ -110,7 +110,7 @@ namespace linkapp {
         });
     m_proxy->uponSignal("NotificationPosted")
         .onInterface(kInterface)
-        .call([this](const std::string& device, const std::string& id, const std::string& app, const std::string& title,
+        .callWithOptionalTail<std::string>([this](const std::string& device, const std::string& id, const std::string& app, const std::string& title,
                      const std::string& text, const std::vector<std::uint8_t>&,
                      const std::vector<bus::Struct<std::string, std::string, bool>>& actions, bool,
                      const std::vector<std::string>& replies) {
