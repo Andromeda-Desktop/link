@@ -80,7 +80,17 @@ pub fn main(mut args: impl Iterator<Item = String>) -> anyhow::Result<()> {
         #[cfg(target_os = "macos")]
         None => bluetooth::with_main_run_loop(move || runtime.block_on(run()))?,
         #[cfg(not(target_os = "macos"))]
-        None => runtime.block_on(run()),
+        None => {
+            let ended = runtime.block_on(run());
+            #[cfg(target_os = "linux")]
+            if let Err(error) = &ended
+                && error.is::<sealed::KeyUnreadable>()
+            {
+                log::error!("{error:#}");
+                std::process::exit(link_api::KEY_UNREADABLE);
+            }
+            ended
+        }
         Some("doctor") => runtime.block_on(doctor()),
         Some("pair") => runtime.block_on(pair::pair()),
         Some(other) => anyhow::bail!("unknown command {other:?}; the commands are doctor and pair"),

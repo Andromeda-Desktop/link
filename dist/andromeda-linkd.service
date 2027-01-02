@@ -4,6 +4,8 @@ PartOf=andromeda-session.target
 After=andromeda-session.target
 # The login screen's session would take the port and the Bluetooth profile from the user's.
 ConditionUser=!@system
+# What stops it can pass after minutes (a TPM that refuses the key), so it never gives up, only waits longer.
+StartLimitIntervalSec=0
 
 [Service]
 Type=dbus
@@ -11,6 +13,9 @@ BusName=org.andromeda.Link1
 Slice=background.slice
 ExecStart=/usr/bin/andromeda-linkd
 Restart=on-failure
+RestartSec=2
+RestartSteps=5
+RestartMaxDelaySec=5min
 StateDirectory=andromeda-link
 StateDirectoryMode=0700
 # Well above what it needs; a peer that finds a way to fill its memory ends it, not the user's programs.

@@ -11,6 +11,8 @@ mod awake;
 mod camera;
 mod clipboard;
 mod input;
+#[cfg(target_os = "linux")]
+mod key_notice;
 mod link;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -409,6 +411,7 @@ async fn run() -> anyhow::Result<()> {
 #[expect(clippy::too_many_lines, reason = "one select arm per event source")]
 async fn run() -> anyhow::Result<()> {
     let bus = zbus::Connection::session().await?;
+    tokio::spawn(key_notice::run(bus.clone()));
     let link = link::Link::connect(&bus).await?;
     let mut notifications = Notifications::connect(&bus, link.clone()).await?;
     // Subscribed before the backends start, so signals sent while a portal dialog waits are queued, not lost.
