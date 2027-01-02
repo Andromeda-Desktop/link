@@ -94,6 +94,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -246,6 +247,10 @@ fun ViewerScreen(
         onBack()
     }
     LaunchedEffect(Unit) { viewModel.open() }
+    LifecycleStartEffect(viewModel) {
+        viewModel.shown()
+        onStopOrDispose { viewModel.hidden() }
+    }
     var mode by rememberSaveable { mutableStateOf(ViewerMode.Pad) }
     val go = { next: ViewerMode -> mode = mode.to(next) }
     BackHandler {
