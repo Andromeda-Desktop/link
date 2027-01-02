@@ -88,5 +88,39 @@ int main() {
                && read["p1"]["name"].get<std::string>() == "Pixel",
         "a{sa{sv}} does not round-trip");
   }
+  {
+    // Both deployed NotificationPosted layouts reach one handler. Keep typed Reply and suggested replies intact.
+    using Actions = std::vector<Struct<std::string, std::string, bool>>;
+    using Strings = std::vector<std::string>;
+    using Bytes = std::vector<std::uint8_t>;
+    using linkapp::bus::Message;
+    using linkapp::bus::dispatchWithOptionalTail;
+    Writer wire;
+    for (const char* text : {"phone", "id", "app", "who", "body"}) wire.put(std::string(text));
+    wire.put(Bytes{1, 2});
+    wire.put(Actions{{"reply", "Reply", true}});
+    wire.put(true);
+    wire.put(Strings{"Thanks!"});
+    Message legacy{.signature = "sssssaya(ssb)bas", .body = wire.bytes()};
+    wire.put(std::string("msg"));
+    Message modern{.signature = "sssssaya(ssb)bass", .body = wire.bytes()};
+    int delivered = 0;
+    auto receive = [&](const std::string& device, const std::string& id, const std::string&, const std::string&,
+                       const std::string&, const Bytes& icon, const Actions& actions, bool alert, const Strings& replies) {
+      ++delivered;
+      expect(device == "phone" && id == "id" && icon == Bytes{1, 2} && alert, "notification fields changed");
+      expect(actions.size() == 1 && actions[0].get<0>() == "reply" && actions[0].get<2>() && replies == Strings{"Thanks!"},
+             "reply action or suggestions lost");
+    };
+    expect(dispatchWithOptionalTail<std::string>(modern, receive), "current NotificationPosted was rejected");
+    expect(dispatchWithOptionalTail<std::string>(legacy, receive), "legacy NotificationPosted was rejected");
+    modern.body.pop_back();
+    expect(!dispatchWithOptionalTail<std::string>(modern, receive), "truncated category accepted");
+    modern.signature = "sssssaya(ssb)basu";
+    expect(!dispatchWithOptionalTail<std::string>(modern, receive), "unexpected tail type accepted");
+    legacy.body.push_back(0);
+    expect(!dispatchWithOptionalTail<std::string>(legacy, receive), "trailing bytes accepted");
+    expect(delivered == 2, "notifications missing, duplicated, or delivered on bad input");
+  }
   return failures == 0 ? 0 : 1;
 }

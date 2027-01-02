@@ -393,6 +393,9 @@ namespace linkapp::bus {
     // F takes the signal's values.
     template <typename F>
     void call(F handler);
+    // For a versioned signal that appended one field. Deliver the common values; validate the tail when present.
+    template <typename Tail, typename F>
+    void callWithOptionalTail(F handler);
 
   private:
     Link& m_link;
@@ -468,6 +471,40 @@ namespace linkapp::bus {
           return;
         }
         std::apply([&](auto&... value) { handler(std::move(value)...); }, *values);
+      }(static_cast<Args*>(nullptr));
+    });
+  }
+
+  template <typename Tail, typename F>
+  bool dispatchWithOptionalTail(Message& message, F& handler) {
+    using Args = typename Callable<F>::Args;
+    return [&]<typename... A>(std::tuple<A...>*) {
+      static const auto common = signaturesOf<A...>();
+      static const auto current = common + signatureOf<Tail>();
+      const bool hasTail = message.signature == current;
+      if (!hasTail && message.signature != common) return false;
+
+      Args values;
+      Reader reader(message.body.data(), message.body.size(), 0, &message.fds);
+      std::apply([&reader](auto&... value) { (reader.get(value), ...); }, values);
+      if (hasTail) {
+        Tail tail{};
+        reader.get(tail);
+      }
+      if (!reader.ok() || !reader.atEnd()) return false;
+      std::apply(handler, std::move(values));
+      return true;
+    }(static_cast<Args*>(nullptr));
+  }
+
+  template <typename Tail, typename F>
+  void SignalSubscription::callWithOptionalTail(F handler) {
+    using Args = typename Callable<F>::Args;
+    m_link.m_signals[m_iface + '\n' + m_member].push_back([handler = std::move(handler), member = m_member](Message& message) mutable {
+      if (dispatchWithOptionalTail<Tail>(message, handler)) return;
+      [&]<typename... A>(std::tuple<A...>*) {
+        const auto common = signaturesOf<A...>();
+        logSignalMismatch(member, message.signature, common + " or " + common + signatureOf<Tail>());
       }(static_cast<Args*>(nullptr));
     });
   }
