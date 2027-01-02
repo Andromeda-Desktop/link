@@ -7,11 +7,23 @@ use std::path::Path;
 use anyhow::Context;
 use link_core::identity::Identity;
 
-/// Loads the key from `sealed`; otherwise loads `plain`, or makes a new key, and seals it. When sealing fails, the key
-/// stays in `plain` at mode 0600, the reason is logged, and the next start tries again.
+/// The sealed key exists and the system does not open it, which can pass: a TPM refuses for a while. A new key would
+/// unpair every phone, so the daemon ends with [`link_api::KEY_UNREADABLE`] and is started again.
+#[derive(Debug)]
+pub struct KeyUnreadable;
+
+impl std::fmt::Display for KeyUnreadable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the sealed device key cannot be read")
+    }
+}
+
+/// Loads the key from `sealed`, or fails with [`KeyUnreadable`]; otherwise loads `plain`, or makes a new key, and
+/// seals it. When sealing fails, the key stays in `plain` at mode 0600, the reason is logged, and the next start tries
+/// again.
 pub fn load(sealed: &Path, plain: &Path) -> anyhow::Result<Identity> {
     if sealed.exists() {
-        let pkcs8 = unseal(sealed).with_context(|| format!("unsealing {}", sealed.display()))?;
+        let pkcs8 = unseal(sealed).with_context(|| format!("unsealing {}", sealed.display())).context(KeyUnreadable)?;
         return Ok(Identity::from_pkcs8(pkcs8)?);
     }
     let fresh = !plain.exists();

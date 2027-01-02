@@ -1,11 +1,13 @@
 //! The calls `link-session` makes to `andromeda-linkd` over `org.andromeda.Link1`.
 
+use std::collections::HashMap;
 #[cfg(unix)]
 use std::io::{Seek, SeekFrom, Write};
 #[cfg(unix)]
 use std::os::fd::AsFd;
 
 use link_api::Link1Proxy;
+use zbus::proxy::MethodFlags;
 
 #[derive(Clone)]
 pub struct Link {
@@ -94,8 +96,26 @@ impl Link {
         if let Some(profile) = &state.profile {
             values.push(("profile", zbus::Variant::from(profile.as_str())));
         }
-        let map = values.iter().map(|(key, value)| (*key, value)).collect();
-        log_failure("SetDesktopStatus", self.proxy.set_desktop_status(map).await);
+        let map: HashMap<&str, &zbus::Variant<'_>> = values.iter().map(|(key, value)| (*key, value)).collect();
+        self.report("SetDesktopStatus", &(map,)).await;
+    }
+
+    /// Tells a running daemon; one that is down is not started for it, and hears everything when it is back. With a
+    /// start per report, a daemon that cannot run would be started at every change of the desktop.
+    async fn report<B: serde::Serialize + zbus::DynamicType>(&self, method: &str, body: &B) {
+        let sent: zbus::Result<Option<()>> =
+            self.proxy.inner().call_with_flags(method, MethodFlags::NO_AUTO_START, body).await;
+        match sent {
+            Err(zbus::Error::MethodError(name, ..))
+                if matches!(
+                    name.as_str(),
+                    "org.freedesktop.DBus.Error.ServiceUnknown" | "org.freedesktop.DBus.Error.NameHasNoOwner"
+                ) =>
+            {
+                log::debug!("{method}: andromeda-linkd is not running");
+            }
+            sent => log_failure(method, sent.map(drop)),
+        }
     }
 
     /// Answers a phone's `SystemCommand` `serial`; `error` is for the user, None when it was done.
@@ -110,7 +130,7 @@ impl Link {
 
     /// Tells the daemon what this session can do; it forgets them when this process leaves the bus.
     pub async fn report_capabilities(&self, capabilities: &[&str]) {
-        log_failure("SetSessionCapabilities", self.proxy.set_session_capabilities(capabilities).await);
+        self.report("SetSessionCapabilities", &(capabilities,)).await;
     }
 }
 

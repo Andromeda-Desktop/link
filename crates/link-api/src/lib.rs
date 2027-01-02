@@ -13,6 +13,8 @@ pub const PATH: &str = "/org/andromeda/Link1";
 pub const SOCKET_ENV: &str = "ANDROMEDA_LINK_SOCKET";
 /// The frame rate `OpenCamera` asks the phone for; a camera reader needs a fixed rate to agree on a format.
 pub const CAMERA_FPS: u32 = 30;
+/// How `andromeda-linkd` ends when the system does not open its sealed key (`EX_CONFIG`); link-session tells the user.
+pub const KEY_UNREADABLE: i32 = 78;
 
 mod generated {
     #![allow(clippy::pedantic, reason = "zbus_xmlgen output")]

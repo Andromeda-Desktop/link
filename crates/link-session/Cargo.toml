@@ -18,6 +18,7 @@ futures-util.workspace = true
 link-api.workspace = true
 log.workspace = true
 rustix = { workspace = true, features = ["event", "net", "time"] }
+serde.workspace = true
 tokio = { workspace = true, features = ["net", "process"] }
 zbus.workspace = true
 
@@ -28,7 +29,6 @@ gstreamer-app = "0.25"
 link-video.workspace = true
 pipewire = { version = "0.10.1", features = ["v0_3_49"] }
 reis = { version = "0.7", features = ["tokio"] }
-serde.workspace = true
 serde_json.workspace = true
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
