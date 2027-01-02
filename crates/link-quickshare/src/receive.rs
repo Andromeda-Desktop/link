@@ -205,7 +205,9 @@ async fn transfer(
                     if slot.written != slot.size {
                         return Err(Error::Protocol("file shorter than announced"));
                     }
-                    let file = slot.file.take().ok_or(Error::Protocol("chunk after the last one"))?;
+                    let mut file = slot.file.take().ok_or(Error::Protocol("chunk after the last one"))?;
+                    // Sync alone does not report a write that failed.
+                    file.flush().await?;
                     file.sync_all().await?;
                     published.push(publish(&slot.part, &slot.target)?);
                     open -= 1;
