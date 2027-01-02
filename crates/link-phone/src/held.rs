@@ -12,12 +12,14 @@ use link_core::proto::message::{
     RunCommand, SystemResult,
 };
 use serde_json::{Value, json};
+use tokio::sync::watch;
 
 pub struct Held {
     client: Client,
     desktop: DeviceId,
     mirror: Option<crate::mirror::Source>,
     mirroring: Option<tokio::task::JoinHandle<()>>,
+    mirror_paused: watch::Sender<bool>,
     notifications: BTreeMap<String, NotificationPosted>,
     /// The phone's own players, which act on the desktop's commands as a real player would.
     players: BTreeMap<String, MediaPlayer>,
@@ -31,6 +33,7 @@ impl Held {
             desktop,
             mirror,
             mirroring: None,
+            mirror_paused: watch::Sender::new(false),
             notifications: BTreeMap::new(),
             players: BTreeMap::new(),
             ringing: false,
@@ -115,13 +118,18 @@ impl Held {
                     return;
                 };
                 let (client, desktop) = (self.client.clone(), from.clone());
+                self.mirror_paused.send_replace(false);
+                let paused = self.mirror_paused.subscribe();
                 if let Some(old) = self.mirroring.replace(tokio::spawn(async move {
-                    if let Err(error) = crate::mirror::stream(client, desktop, source).await {
+                    if let Err(error) = crate::mirror::stream(client, desktop, source, paused).await {
                         log::info!("mirroring ended: {error:#}");
                     }
                 })) {
                     old.abort();
                 }
+            }
+            ClientEvent::Message { message: Message::MirrorPause(pause), .. } => {
+                self.mirror_paused.send_replace(pause.paused);
             }
             ClientEvent::Message { message: Message::MirrorStop(_), .. } => {
                 if let Some(running) = self.mirroring.take() {
@@ -318,6 +326,7 @@ pub fn describe(from: &DeviceId, message: &Message) -> Value {
             "event": "mirror-input", "desktop": from, "action": input.action, "x": input.x, "y": input.y,
             "x2": input.x2, "y2": input.y2, "ms": input.ms, "text": input.text,
         }),
+        Message::MirrorPause(pause) => json!({ "event": "mirror-pause", "desktop": from, "paused": pause.paused }),
         Message::MirrorStop(stop) => json!({ "event": "mirror-stop", "desktop": from, "reason": stop.reason }),
         Message::Commands(list) => json!({ "event": "commands", "desktop": from, "commands": list.commands }),
         Message::Ping(ping) => json!({ "event": "ping", "desktop": from, "message": ping.message }),

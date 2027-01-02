@@ -273,6 +273,11 @@ pub enum LinkEvent {
         desktop_id: String,
         lag_ms: u32,
     },
+    /// Whether the desktop's viewer is out of sight: film and encode nothing while `paused`; the sound goes on.
+    MirrorPaused {
+        desktop_id: String,
+        paused: bool,
+    },
     /// The desktop asks for this phone's microphone: answer with [`LinkClient::start_mic`] once the user allows it,
     /// or [`LinkClient::stop_mic`].
     MicRequested {

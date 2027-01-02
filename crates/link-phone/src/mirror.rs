@@ -9,6 +9,7 @@ use link_core::client::Client;
 use link_core::identity::DeviceId;
 use link_core::mirror::Unit;
 use link_core::proto::message::{Codec, MIRROR_CONFIG, MIRROR_KEYFRAME};
+use tokio::sync::watch;
 
 const FRAME_US: u64 = 33_333;
 const FRAME: Duration = Duration::from_micros(FRAME_US);
@@ -27,8 +28,13 @@ pub struct Source {
     pub height: u32,
 }
 
-/// Streams until the desktop goes or the task is aborted.
-pub async fn stream(client: Client, desktop: DeviceId, source: Source) -> anyhow::Result<()> {
+/// Streams until the desktop goes or the task is aborted, and sends nothing while `paused`.
+pub async fn stream(
+    client: Client,
+    desktop: DeviceId,
+    source: Source,
+    mut paused: watch::Receiver<bool>,
+) -> anyhow::Result<()> {
     let ext = source.file.extension().and_then(|ext| ext.to_str());
     let hevc = matches!(ext, Some("h265" | "hevc"));
     let units = units(&std::fs::read(&source.file).context("reading --mirror-file")?, hevc);
@@ -37,8 +43,12 @@ pub async fn stream(client: Client, desktop: DeviceId, source: Source) -> anyhow
     let (sender, codec) = client.start_mirror(desktop, source.width, source.height, encoders).await?;
     anyhow::ensure!(codec.is_some() == hevc, "the desktop did not ask for HEVC, which --mirror-file holds");
     let mut ticker = tokio::time::interval(FRAME);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     for (index, unit) in units.iter().cycle().enumerate() {
         ticker.tick().await;
+        if paused.wait_for(|paused| !paused).await.is_err() {
+            break;
+        }
         let pts_us = u64::try_from(index)? * FRAME_US;
         sender.send(&Unit { pts_us, flags: unit.0, data: unit.1.clone() }).await?;
     }

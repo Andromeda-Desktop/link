@@ -250,6 +250,7 @@ pub fn feature_of(message: &Message) -> Option<Feature> {
         | Message::MirrorInput(_)
         | Message::MirrorKeyframe
         | Message::MirrorLag(_)
+        | Message::MirrorPause(_)
         | Message::SoundRequest
         | Message::SoundStop
         | Message::SoundData => Some(Feature::Screen),

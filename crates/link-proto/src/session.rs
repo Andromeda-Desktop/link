@@ -126,6 +126,7 @@ fn receives(role: Role, message: &Message) -> bool {
         | Message::CameraKeyframe
         | Message::CameraSwitch
         | Message::MirrorLag(_)
+        | Message::MirrorPause(_)
         | Message::UsbReady
         | Message::FsList(_)
         | Message::FsRead(_)

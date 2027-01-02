@@ -9,7 +9,7 @@ envelope = hello-msg / pair-spake-msg / pair-confirm-msg / unpair-msg / share-ms
   hotspot-request-msg / hotspot-msg / hotspot-joined-msg / hotspot-end-msg / punch-msg /
   wifi-direct-ready-msg / wifi-direct-msg / bt-pairing-msg /
   mirror-request-msg / mirror-started-msg / screen-shape-msg / mirror-stop-msg / mirror-input-msg /
-  mirror-keyframe-msg / mirror-lag-msg / mirror-data-msg / speaker-data-msg / mic-request-msg / mic-stop-msg / mic-data-msg /
+  mirror-keyframe-msg / mirror-lag-msg / mirror-pause-msg / mirror-data-msg / speaker-data-msg / mic-request-msg / mic-stop-msg / mic-data-msg /
   sound-request-msg / sound-stop-msg / sound-data-msg /
   camera-request-msg / camera-started-msg / camera-stop-msg / camera-keyframe-msg / camera-switch-msg / camera-data-msg /
   usb-ready-msg /
@@ -280,6 +280,9 @@ mirror-keyframe-msg = { type: "mirror-keyframe", id: uint, body: {} }
 ; the least late video unit of the last half second arrived, past the mirror's least late unit; with no unit, how
 ; long ago the last one arrived. The phone lowers its bitrate while it is high.
 mirror-lag-msg = { type: "mirror-lag", id: uint, body: { lag_ms: 0..60000 } }
+; Desktop to phone, only when the phone's hello has feature:mirror-pause: paused while nobody sees the mirror. The phone
+; then sends no video, and starts again with a keyframe at paused: false. Sound goes on. A mirror starts unpaused.
+mirror-pause-msg = { type: "mirror-pause", id: uint, body: { paused: bool } }
 mirror-data-msg = { type: "mirror-data", id: uint, body: { width: 1..4096, height: 1..4096, ? gop: uint .ge 1,
   ? codec: mirror-codec } }
 

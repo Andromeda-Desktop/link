@@ -2,7 +2,7 @@
 //! u64 presentation time in microseconds, a flags byte, then the bytes: H.264 in Annex B form, or with the audio flag
 //! one Opus packet of 48 kHz stereo.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io::Write as _;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -213,6 +213,7 @@ pub fn to_luma(socket: UnixStream, codec: Codec, out: &Path, count: u32) -> anyh
 /// A reopened mirror gets a new pipeline into the same picture.
 pub struct Display {
     pub picture: gtk4::Picture,
+    shown: Cell<bool>,
     running: RefCell<Option<Running>>,
 }
 
@@ -224,7 +225,7 @@ struct Running {
 
 impl Display {
     pub fn new() -> Self {
-        Self { picture: gtk4::Picture::new(), running: RefCell::default() }
+        Self { picture: gtk4::Picture::new(), shown: Cell::new(true), running: RefCell::default() }
     }
 
     /// Shows `socket`'s stream in place of the current one; `ended` gets each end of stream or error.
@@ -261,7 +262,27 @@ impl Display {
         pipeline.set_state(gst::State::Playing)?;
         feed(socket.try_clone()?, src, Sound::Speakers, None, true);
         *self.running.borrow_mut() = Some(Running { pipeline, socket, _watch: watch });
+        if !self.shown.get() {
+            self.tell_shown();
+        }
         Ok(())
+    }
+
+    /// Whether someone can see the window: the phone films nothing meanwhile, and a reopened mirror hears it again.
+    pub fn set_shown(&self, shown: bool) {
+        if self.shown.replace(shown) != shown {
+            self.tell_shown();
+        }
+    }
+
+    /// Never waits: a daemon that does not read this leaves the socket's buffer to fill.
+    fn tell_shown(&self) {
+        let running = self.running.borrow();
+        let Some(running) = running.as_ref() else { return };
+        let flags = rustix::net::SendFlags::DONTWAIT | rustix::net::SendFlags::NOSIGNAL;
+        if let Err(error) = rustix::net::send(&running.socket, &[u8::from(self.shown.get())], flags) {
+            log::debug!("telling the daemon whether the window shows: {error}");
+        }
     }
 
     /// Closes the socket, which tells the daemon and then the phone to stop.

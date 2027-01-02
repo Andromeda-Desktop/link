@@ -112,6 +112,10 @@ pub fn window(
     window.set_titlebar(Some(&header));
     add_keys(&window, &send);
     follow_size(&window, &picture, &size);
+    {
+        let display = display.clone();
+        window.connect_suspended_notify(move |window| display.set_shown(!window.is_suspended()));
+    }
     let viewer = Rc::new(Viewer {
         bus: bus.clone(),
         device: device.to_owned(),

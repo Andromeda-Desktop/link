@@ -475,6 +475,7 @@ namespace linkapp {
       int fence = -1; // signals once no submitted paint samples the frame; -1: already done
     };
     std::vector<RetiredFrame> m_mirrorRetired;
+    ShownTimer m_mirrorBack;          // ticks as the window shows again, only while the phone is paused
     Image* m_mirrorImage = nullptr;   // of the last build, null off the Mirror page
     Label* m_mirrorStat = nullptr;
     bool m_touching = false;          // a primary press on the video is down

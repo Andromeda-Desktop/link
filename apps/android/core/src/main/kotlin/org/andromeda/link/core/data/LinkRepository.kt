@@ -754,6 +754,7 @@ class LinkRepository(
                 }
                 is LinkEvent.Connected -> {
                     setPaused(event.desktopId, false)
+                    _mirrorCommands.emit(MirrorCommand.SessionOver(event.desktopId))
                     // The desktop list, not the event, says whether it came over Bluetooth.
                     refresh()
                     _connections.emit(event.desktopId)
@@ -761,6 +762,7 @@ class LinkRepository(
                 is LinkEvent.Link -> setLink(event.desktopId, if (event.live) DesktopLink.Live else DesktopLink.Reconnecting)
                 is LinkEvent.Disconnected -> {
                     setLink(event.desktopId, DesktopLink.Offline)
+                    _mirrorCommands.emit(MirrorCommand.SessionOver(event.desktopId))
                     _desktopPlayers.update { list -> list.filter { it.desktopId != event.desktopId } }
                     _capabilities.update { it - event.desktopId }
                 }
@@ -833,6 +835,7 @@ class LinkRepository(
                         ),
                     )
                 is LinkEvent.MirrorKeyframeRequested -> _mirrorCommands.emit(MirrorCommand.Keyframe(event.desktopId))
+                is LinkEvent.MirrorPaused -> _mirrorCommands.emit(MirrorCommand.Paused(event.desktopId, event.paused))
                 is LinkEvent.MirrorLag -> _mirrorCommands.emit(MirrorCommand.Lag(event.desktopId, event.lagMs.toInt()))
                 is LinkEvent.MirrorStopped -> _mirrorCommands.emit(MirrorCommand.Stopped(event.desktopId, event.reason))
                 is LinkEvent.RemoteStarted ->
